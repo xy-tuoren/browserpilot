@@ -102,6 +102,7 @@ export function disconnectTransport(): void {
     ws = null
   }
   bgState.transportMode = 'disconnected'
+  bgState.runtimeDaemon = null
   updateBadge()
 }
 
@@ -138,6 +139,7 @@ function handleTransportDisconnected(source: 'native' | 'websocket', wsOpened = 
   }
   if (bgState.transportMode === source) {
     bgState.transportMode = 'disconnected'
+    bgState.runtimeDaemon = null
     if (heartbeatTimer) {
       clearInterval(heartbeatTimer)
       heartbeatTimer = null
@@ -181,7 +183,21 @@ async function handleBridgeMessage(msg: BridgeMessage): Promise<void> {
   if (msg.type === 'pong') return
   if (msg.type === 'event') {
     if (msg.event === 'bridge.ready') {
+      if (typeof msg.params?.daemonHttpUrl === 'string' && typeof msg.params?.daemonToken === 'string') {
+        bgState.runtimeDaemon = {
+          httpUrl: msg.params.daemonHttpUrl,
+          token: msg.params.daemonToken,
+          version: typeof msg.params.version === 'string' ? msg.params.version : undefined,
+          clientId: typeof msg.params.clientId === 'string' ? msg.params.clientId : undefined,
+        }
+      }
       const ver = typeof msg.params?.version === 'string' ? ` (daemon v${msg.params.version})` : ''
+      sendEvent('config.updated', {
+        approvalMode: bgState.config.approvalMode,
+        profileLabel: bgState.config.profileLabel || undefined,
+        paused: bgState.config.paused,
+        config: bgState.config,
+      })
       logActivity('bridge.ready', 'ok', `Connected via ${bgState.transportMode === 'native' ? 'Native Messaging' : 'WebSocket'}${ver}`)
       updateBadge()
       broadcastUiUpdate()

@@ -67,6 +67,7 @@ const BOOLEAN_FLAGS = new Set([
   'collapse-others',
   'down',
   'up',
+  'local',
   'help',
   'version',
 ])
@@ -138,6 +139,8 @@ Usage:
   browserpilot doctor [--json]                           Diagnose extension, Native Messaging, Chrome, ffmpeg & daemon
   browserpilot daemon start | stop | restart | status | run | use <client|browser> | install-service | uninstall-service
   browserpilot clients                                   List connected browsers/profiles (* = active default)
+  browserpilot agents [test <id>] [--json]               Detect or connectivity-test local CLI agents (ACP / JSONL / custom)
+  browserpilot ask "<prompt>" [--agent <id>] [--local] [--tab <id>] [-s <id>]  Ask a local CLI agent to act on Chrome
   browserpilot mcp [--full] [--caps <groups>] [--http [--port 19889]] [--cdp <url>]  Start MCP server (stdio or Streamable HTTP)
   browserpilot connect-cdp <url>                         Attach daemon directly to a --remote-debugging-port Chrome
   browserpilot launch [--headless] [--port N] [--profile <dir>|--ephemeral] | status | stop  Launch/manage isolated Chrome for CI & local dev
@@ -158,7 +161,7 @@ Direct Quick Commands (pass --browser <name> | --profile <label> | --client <id>
   browserpilot find "<query>" [--limit <N>] [--viewport] [--tab <id>]
   browserpilot gif <start|frame|stop|clear|status|export> [outputPath] [--label <str>] [--width <N>] [--delay <ms>] [--tab <id>]
   browserpilot shortcut <list|save|get|run|delete> [name] [flow.json] [--code <js>] [--desc <str>]
-  browserpilot schedule <list|add|remove|run-now> [name] [--every 30m] [--flow <path>] [--shortcut <name>] [--code <js>] [--headed]
+  browserpilot schedule <list|add|remove|run-now> [name] [--every 30m] [--flow <path>] [--shortcut <name>] [--code <js>] [--agent-prompt "<prompt>"] [--agent <id>] [--headed]
   browserpilot memory <list|get|set|delete|clear> [domain] [key] [value] [--note <str>]
   browserpilot open <url> [--tab-group <name>]
   browserpilot close <tabId>

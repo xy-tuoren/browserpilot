@@ -6,11 +6,23 @@ import {
   type ExtensionState,
 } from '@browserpilot/protocol'
 import { MESSAGES, resolveLang } from './i18n.js'
+import { daemonFetchJson, safeSendMessage } from './sidepanel/api.js'
+import { SidePanelChatController } from './sidepanel/chat.js'
+import { SidePanelWorkflowsController } from './sidepanel/manage.js'
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 let state: ExtensionState | null = null
-let activeTab: 'activity' | 'record' | 'security' | 'errors' | 'network' = 'activity'
+let activeTab: 'chat' | 'activity' | 'workflows' | 'record' | 'security' | 'errors' | 'network' = 'chat'
 let codeFormat: CodegenFormat = 'playwright'
+
+const chatCtrl = new SidePanelChatController()
+const workflowsCtrl = new SidePanelWorkflowsController(
+  () => chatCtrl.getDetectedAgents(),
+  () => void chatCtrl.refreshShortcuts(),
+  () => void chatCtrl.loadAgentsAndShortcuts(true),
+)
+chatCtrl.init()
+workflowsCtrl.init()
 
 function downloadFlowJson(name: string, steps: Array<Record<string, unknown>>): void {
   const payload = JSON.stringify({ name, steps }, null, 2) + '\n'
@@ -33,14 +45,6 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-function safeSendMessage<T = unknown>(message: unknown): Promise<T | null> {
-  try {
-    return Promise.resolve(chrome.runtime.sendMessage(message) as Promise<T>).catch(() => null)
-  } catch {
-    return Promise.resolve(null)
-  }
-}
-
 function renderRecordPanel(next: ExtensionState): void {
   const lang = resolveLang(next.config.language)
   const t = MESSAGES[lang]
@@ -56,7 +60,10 @@ function renderRecordPanel(next: ExtensionState): void {
   assertBtn.classList.toggle('active-pill', Boolean(cg.assertMode))
 
   $('rec-clear').textContent = t.recordClear
+  $('rec-save-sc').textContent = t.saveAsShortcut
   $('rec-export').textContent = t.exportFlow
+  $<HTMLInputElement>('rec-sc-name').placeholder = t.shortcutNamePh
+  $('rec-sc-confirm').textContent = t.save
   $('rec-code-heading').textContent = t.recordCodeHeading
   $('rec-steps-heading').textContent = `${t.recordHeading} (${cg.steps.length})`
   $('rec-copy').textContent = t.recordCopy
@@ -198,7 +205,9 @@ function render(next: ExtensionState): void {
 
   $('sp-pick').textContent = t.pickElement
   $('sp-detach-all').textContent = t.detachAll
+  $('tab-chat').textContent = t.tabChat
   $('tab-activity').textContent = t.tabActivity
+  $('tab-workflows').textContent = t.tabWorkflows
   $('tab-record').textContent = next.codegen?.active ? `● ${t.tabRecord}` : t.tabRecord
   $('tab-security').textContent =
     (next.config.approvalMode && next.config.approvalMode !== 'off') ||
@@ -210,8 +219,16 @@ function render(next: ExtensionState): void {
   $('lbl-tab-network').textContent = t.tabNetwork
   $('tabs-heading').textContent = t.activeTabsHeading
   $('sp-organize-tabs').textContent = t.organizeTabs
+  $('act-save-sc').textContent = t.saveAsShortcut
+  $<HTMLInputElement>('act-sc-name').placeholder = t.shortcutNamePh
+  $('act-sc-confirm').textContent = t.save
   $('act-export').textContent = t.exportFlow
   $('act-clear').textContent = t.clearActivity
+
+  const errs = next.recentErrors ?? []
+  const nets = next.recentFailedRequests ?? []
+  chatCtrl.onStateChanged(lang, next.connected, { errors: errs, failedRequests: nets })
+  workflowsCtrl.setLanguage(lang)
 
   const statusEl = $('sp-status')
   if (next.config.paused) {
@@ -228,25 +245,35 @@ function render(next: ExtensionState): void {
     $('sp-pause').textContent = t.pause
   }
 
-  const errs = next.recentErrors ?? []
-  const nets = next.recentFailedRequests ?? []
   $('err-count').textContent = String(errs.length)
   $('net-count').textContent = String(nets.length)
 
+  $('tab-chat').classList.toggle('active', activeTab === 'chat')
   $('tab-activity').classList.toggle('active', activeTab === 'activity')
+  $('tab-workflows').classList.toggle('active', activeTab === 'workflows')
   $('tab-record').classList.toggle('active', activeTab === 'record')
   $('tab-security').classList.toggle('active', activeTab === 'security')
   $('tab-errors').classList.toggle('active', activeTab === 'errors')
   $('tab-network').classList.toggle('active', activeTab === 'network')
 
+  const isChatTab = activeTab === 'chat'
+  const isWorkflowsTab = activeTab === 'workflows'
   const isRecordTab = activeTab === 'record'
   const isSecurityTab = activeTab === 'security'
-  $('tabs-section').style.display = isRecordTab || isSecurityTab ? 'none' : ''
-  $('feed-section').style.display = isRecordTab || isSecurityTab ? 'none' : ''
+  const isFeedTab = activeTab === 'activity' || activeTab === 'errors' || activeTab === 'network'
+
+  $('sp-main').classList.toggle('chat-mode', isChatTab)
+  $('chat-section').style.display = isChatTab ? 'flex' : 'none'
+  $('workflows-section').style.display = isWorkflowsTab ? '' : 'none'
+  $('tabs-section').style.display = isFeedTab ? '' : 'none'
+  $('feed-section').style.display = isFeedTab ? '' : 'none'
   $('record-section').style.display = isRecordTab ? '' : 'none'
   $('security-section').style.display = isSecurityTab ? '' : 'none'
   $('activity-actions').style.display = activeTab === 'activity' ? 'flex' : 'none'
 
+  if (isChatTab || isWorkflowsTab) {
+    return
+  }
   if (isRecordTab) {
     renderRecordPanel(next)
     return
@@ -328,9 +355,19 @@ async function refresh(): Promise<void> {
   if (s) render(s)
 }
 
+$('tab-chat').addEventListener('click', () => {
+  activeTab = 'chat'
+  if (state) render(state)
+  chatCtrl.onTabActivated()
+})
 $('tab-activity').addEventListener('click', () => {
   activeTab = 'activity'
   if (state) render(state)
+})
+$('tab-workflows').addEventListener('click', () => {
+  activeTab = 'workflows'
+  if (state) render(state)
+  void workflowsCtrl.refresh()
 })
 $('tab-record').addEventListener('click', () => {
   activeTab = 'record'
@@ -411,6 +448,114 @@ $('rec-export').addEventListener('click', () => {
   setTimeout(() => {
     if (state) $('rec-export').textContent = MESSAGES[resolveLang(state.config.language)].exportFlow
   }, 1200)
+})
+
+function wireInlineSaveShortcut(opts: {
+  openBtnId: string
+  barId: string
+  inputId: string
+  confirmBtnId: string
+  cancelBtnId: string
+  errorId: string
+  getSteps: () => Array<Record<string, unknown>>
+  description: string
+}): void {
+  const showErr = (msg: string) => {
+    const errEl = $(opts.errorId)
+    errEl.textContent = msg
+    errEl.style.display = msg ? 'block' : 'none'
+  }
+  const closeBar = () => {
+    $(opts.barId).style.display = 'none'
+    $<HTMLInputElement>(opts.inputId).value = ''
+    showErr('')
+  }
+
+  $(opts.openBtnId).addEventListener('click', () => {
+    const lang = resolveLang(state?.config.language)
+    const steps = opts.getSteps()
+    if (!steps.length) {
+      $(opts.openBtnId).textContent = MESSAGES[lang].noExportableSteps
+      setTimeout(() => {
+        if (state) $(opts.openBtnId).textContent = MESSAGES[resolveLang(state.config.language)].saveAsShortcut
+      }, 1200)
+      return
+    }
+    const bar = $(opts.barId)
+    const opening = bar.style.display !== 'flex'
+    bar.style.display = opening ? 'flex' : 'none'
+    showErr('')
+    if (opening) $<HTMLInputElement>(opts.inputId).focus()
+  })
+
+  $(opts.cancelBtnId).addEventListener('click', closeBar)
+
+  const submit = async () => {
+    const lang = resolveLang(state?.config.language)
+    const name = $<HTMLInputElement>(opts.inputId).value.trim()
+    const steps = opts.getSteps()
+    if (!name || !steps.length) {
+      showErr(MESSAGES[lang].shortcutNamePh)
+      return
+    }
+    showErr('')
+    try {
+      await daemonFetchJson('/api/shortcuts', {
+        method: 'POST',
+        body: { name, description: opts.description, steps },
+      })
+      closeBar()
+      void chatCtrl.refreshShortcuts()
+      $(opts.openBtnId).textContent = MESSAGES[lang].shortcutSaved
+      setTimeout(() => {
+        if (state) $(opts.openBtnId).textContent = MESSAGES[resolveLang(state.config.language)].saveAsShortcut
+      }, 1400)
+    } catch (err) {
+      showErr(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  $(opts.confirmBtnId).addEventListener('click', () => void submit())
+  $<HTMLInputElement>(opts.inputId).addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      void submit()
+    } else if (e.key === 'Escape') {
+      closeBar()
+    }
+  })
+}
+
+wireInlineSaveShortcut({
+  openBtnId: 'rec-save-sc',
+  barId: 'rec-sc-bar',
+  inputId: 'rec-sc-name',
+  confirmBtnId: 'rec-sc-confirm',
+  cancelBtnId: 'rec-sc-cancel',
+  errorId: 'rec-sc-error',
+  description: 'Saved from Side Panel Recorder',
+  getSteps: () =>
+    (state?.codegen?.steps ?? []).map((s) => ({
+      action: s.action,
+      ...(s.action === 'navigate' ? { url: s.url } : {}),
+      ...(s.target ? { target: s.target } : {}),
+      ...(s.value !== undefined ? { value: s.value } : {}),
+      ...(s.key ? { key: s.key } : {}),
+    })),
+})
+
+wireInlineSaveShortcut({
+  openBtnId: 'act-save-sc',
+  barId: 'act-sc-bar',
+  inputId: 'act-sc-name',
+  confirmBtnId: 'act-sc-confirm',
+  cancelBtnId: 'act-sc-cancel',
+  errorId: 'act-sc-error',
+  description: 'Saved from AI Activity Feed',
+  getSteps: () =>
+    (state?.recentActivity ?? [])
+      .filter((entry) => entry.status === 'ok' && entry.step && typeof entry.step === 'object')
+      .map((entry) => entry.step as Record<string, unknown>),
 })
 
 $('act-clear').addEventListener('click', () => {

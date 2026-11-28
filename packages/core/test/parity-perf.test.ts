@@ -94,7 +94,10 @@ describe('@browserpilot/core parity & performance suite (fuzzy find, GIF creator
         <header>
           <input id="global-search" type="search" placeholder="Search products..." aria-label="Search catalog" />
           <button id="login-cta">Sign In</button>
+          <button id="disabled-login" disabled>Sign In</button>
+          <div aria-hidden="true"><button id="aria-hidden-login">Sign In</button></div>
           <button id="close-banner" aria-label="Close">×</button>
+          <div id="custom-pointer-cta" style="cursor:pointer;display:inline-block;padding:6px 10px;">Upgrade Pro</div>
         </header>
         <div id="shadow-box"></div>
         <div id="status">init</div>
@@ -105,6 +108,9 @@ describe('@browserpilot/core parity & performance suite (fuzzy find, GIF creator
           };
           document.getElementById('close-banner').onclick = () => {
             document.getElementById('status').textContent = 'closed';
+          };
+          document.getElementById('custom-pointer-cta').onclick = () => {
+            document.getElementById('status').textContent = 'upgraded-pro';
           };
           const sh = document.getElementById('shadow-box').attachShadow({ mode: 'open' });
           sh.innerHTML = '<button id="sh-submit">提交订单</button>';
@@ -196,12 +202,29 @@ describe('@browserpilot/core parity & performance suite (fuzzy find, GIF creator
     expect(searchHits[0].recommendedLocator).toContain('global-search')
     await tab.page.fill(searchHits[0].ref, 'fuzzy-magic')
 
-    // 2. English query -> finds "Sign In" button and clicks via returned live [eN] ref!
+    // 2. English query -> finds "Sign In" button (excluding disabled & aria-hidden duplicates!) and clicks via returned live [eN] ref!
     const loginHits = await tab.page.find('login button')
     expect(loginHits.length).toBeGreaterThan(0)
     expect(loginHits[0].name).toContain('Sign In')
+    expect(loginHits.some((h) => h.recommendedLocator.includes('disabled-login'))).toBe(false)
+    expect(loginHits.some((h) => h.recommendedLocator.includes('aria-hidden-login'))).toBe(false)
     await tab.page.click(loginHits[0].ref)
     expect(await tab.page.evaluate<string>('document.getElementById("status").textContent')).toBe('signed-in:fuzzy-magic')
+
+    // 2b. Custom clickable <div style="cursor:pointer"> fallback control discovered and clicked via live ref
+    const customHits = await tab.page.find('Upgrade Pro')
+    expect(customHits.length).toBeGreaterThan(0)
+    expect(customHits[0].recommendedLocator).toContain('custom-pointer-cta')
+    await tab.page.click(customHits[0].ref)
+    expect(await tab.page.evaluate<string>('document.getElementById("status").textContent')).toBe('upgraded-pro')
+
+    // 2c. Concurrent resolveElement calls have zero WeakMap metadata race
+    const [elA, elB] = await Promise.all([
+      tab.page.resolveElement('#login-cta', 3_000, { strict: true }),
+      tab.page.resolveElement('#close-banner', 3_000, { strict: true }),
+    ])
+    expect(elA.box.width).toBeGreaterThan(0)
+    expect(elB.box.width).toBeGreaterThan(0)
 
     // 3. Shadow DOM Chinese button found by English query ("submit order")!
     const shadowHits = await tab.page.find('submit')

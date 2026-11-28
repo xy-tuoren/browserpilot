@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { BROWSERPILOT_VERSION } from '@browserpilot/protocol'
+import { listDetectedAgents, resolveExecutable } from '../agent/index.js'
 import { DaemonClient } from '../client.js'
 import { isDaemonReachable, loadOrCreateDaemonConfig, readDaemonConfig } from '../config.js'
 import {
@@ -113,16 +114,10 @@ export async function runDoctorCommand(flags: CliFlags): Promise<void> {
   const expectedStableExtId = computeChromeExtensionId(await fs.realpath(stableExtDir).catch(() => stableExtDir))
 
   const chromeBin = await findChromeBinary()
-
-  let hasFfmpeg = false
-  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
-    if (!dir) continue
-    try {
-      await fs.access(path.join(dir, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'))
-      hasFfmpeg = true
-      break
-    } catch {}
-  }
+  const ffmpegPath = await resolveExecutable('ffmpeg')
+  const hasFfmpeg = Boolean(ffmpegPath)
+  const detectedAgents = await listDetectedAgents()
+  const availableAgents = detectedAgents.filter((a) => a.available)
 
   const nativeHosts = await readInstalledNativeHosts()
   const discoveredExts = await discoverInstalledExtensionIds()
@@ -150,6 +145,14 @@ export async function runDoctorCommand(flags: CliFlags): Promise<void> {
     discoveredChromeExtensions: discoveredExts,
     chromeBinary: chromeBin,
     ffmpegAvailable: hasFfmpeg,
+    ffmpegPath,
+    localAgents: detectedAgents.map((a) => ({
+      id: a.id,
+      name: a.name,
+      protocol: a.protocol,
+      available: a.available,
+      resolvedPath: a.resolvedPath ?? null,
+    })),
     daemonConfigPresent: Boolean(cfg),
     daemonRunning,
     daemonVersion: health?.version ?? null,
@@ -218,6 +221,13 @@ export async function runDoctorCommand(flags: CliFlags): Promise<void> {
       report.nativeMessagingInstalled.length
         ? `Installed (${report.nativeMessagingInstalled.join(', ')})`
         : 'Not installed (run: browserpilot setup)'
+    }`,
+  )
+  console.log(
+    `Local CLI Agents : ${
+      availableAgents.length
+        ? `${availableAgents.length} ready (${availableAgents.map((a) => `${a.id} -> ${a.resolvedPath}`).join(', ')})`
+        : 'None detected (install claude / agy / codex / gemini / opencode or configure ~/.browserpilot/agents.json)'
     }`,
   )
 }

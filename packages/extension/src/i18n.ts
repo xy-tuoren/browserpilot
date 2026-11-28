@@ -39,11 +39,80 @@ export interface ExtensionMessages {
   // Side panel
   companionTitle: string
   pickElement: string
+  tabChat: string
   tabActivity: string
+  tabWorkflows: string
   tabErrors: string
   tabNetwork: string
   tabRecord: string
   tabSecurity: string
+  // Chat panel
+  chatNew: string
+  chatSend: string
+  chatStop: string
+  chatPlaceholder: string
+  chatContextLabel: string
+  chatBrowserOnly: string
+  chatAllowLocal: string
+  chatAllowLocalTip: string
+  chatOfflineHint: string
+  chatNoAgents: string
+  chatNotInstalled: string
+  chatWelcomeTitle: string
+  chatWelcomeDesc: string
+  chatPromptSummarize: string
+  chatPromptDebug: string
+  chatPromptOrganize: string
+  chatRunningTool: string
+  chatThinking: string
+  chatHistory: string
+  chatCurrentConv: string
+  chatDeleteConv: string
+  chatPinnedChip: string
+  chatAttachErrors: string
+  chatPermTitle: string
+  chatPermAllow: string
+  chatPermDeny: string
+  chatPermResolved: string
+  chatRefreshAgents: string
+  // Workflows panel (Shortcuts / Schedules / Memory)
+  wfShortcuts: string
+  wfSchedules: string
+  wfMemory: string
+  wfAgents: string
+  wfRun: string
+  wfRunning: string
+  wfRanOk: string
+  wfTest: string
+  wfTesting: string
+  wfAddAgent: string
+  wfAgentIdPh: string
+  wfAgentNamePh: string
+  wfAgentCmdPh: string
+  wfAgentArgsPh: string
+  wfAgentMissing: string
+  wfAgentCustomBadge: string
+  wfNoShortcuts: string
+  wfNoSchedules: string
+  wfNoMemory: string
+  wfEnabled: string
+  wfPaused: string
+  wfAddSchedule: string
+  wfSchedNamePh: string
+  wfSchedEveryPh: string
+  wfSchedPromptPh: string
+  wfAutoAgent: string
+  wfLastOutput: string
+  wfRunsUnit: string
+  wfSchedMissing: string
+  wfAddMemory: string
+  wfMemKeyPh: string
+  wfMemValPh: string
+  wfMemMissing: string
+  wfCurrentSite: string
+  saveAsShortcut: string
+  shortcutNamePh: string
+  shortcutSaved: string
   activeTabsHeading: string
   noTabsShort: string
   activityHeading: string
@@ -129,11 +198,78 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     copied: '已复制',
     companionTitle: 'BrowserPilot 助手',
     pickElement: '选取元素',
+    tabChat: '对话',
     tabActivity: '动态',
+    tabWorkflows: '工作流',
     tabErrors: '报错',
-    tabNetwork: '失败请求',
+    tabNetwork: '请求',
     tabRecord: '录制',
     tabSecurity: '安全',
+    chatNew: '新对话',
+    chatSend: '发送',
+    chatStop: '停止',
+    chatPlaceholder: '输入指令让本地 Agent 操作当前网页…（输入 / 唤起快捷流）',
+    chatContextLabel: '附带当前页',
+    chatBrowserOnly: '仅浏览器工具',
+    chatAllowLocal: '允许本地工具',
+    chatAllowLocalTip: '关闭时仅放行 BrowserPilot 浏览器工具，禁止修改本地文件或运行终端命令',
+    chatOfflineHint: '本地 Daemon 未连接，请先启动 BrowserPilot（browserpilot daemon start）。',
+    chatNoAgents: '未检测到本地 CLI Agent（可安装 claude / agy / codex / gemini / opencode，或在 ~/.browserpilot/agents.json 自定义）。',
+    chatNotInstalled: '未安装',
+    chatWelcomeTitle: '本机 CLI Agent 浏览器助手',
+    chatWelcomeDesc: '直接复用你本机已登录的 CLI Agent（支持 ACP / JSONL / 自定义脚本），零 API Key、自动感知当前标签页。',
+    chatPromptSummarize: '总结当前页面核心内容',
+    chatPromptDebug: '检查当前页报错与失败请求',
+    chatPromptOrganize: '按主题整理当前所有标签页',
+    chatRunningTool: '执行中…',
+    chatThinking: '思考过程',
+    chatHistory: '历史对话',
+    chatCurrentConv: '当前新对话',
+    chatDeleteConv: '删除当前对话',
+    chatPinnedChip: '已选元素',
+    chatAttachErrors: '附带报错',
+    chatPermTitle: '需要你的授权确认',
+    chatPermAllow: '允许',
+    chatPermDeny: '拒绝',
+    chatPermResolved: '已处理',
+    chatRefreshAgents: '刷新本地 Agent 列表',
+    wfShortcuts: '快捷流',
+    wfSchedules: '定时任务',
+    wfMemory: '站点记忆',
+    wfAgents: 'Agent',
+    wfRun: '运行',
+    wfRunning: '运行中…',
+    wfRanOk: '已完成',
+    wfTest: '测试',
+    wfTesting: '测试中…',
+    wfAddAgent: '添加自定义本地 CLI Agent',
+    wfAgentIdPh: 'ID，如 my-agent',
+    wfAgentNamePh: '名称（选填）',
+    wfAgentCmdPh: '可执行命令或绝对路径，如 /usr/local/bin/my-cli',
+    wfAgentArgsPh: '参数（选填，支持 {{prompt}}，如 run --json {{prompt}}）',
+    wfAgentMissing: '请填写 Agent ID 和可执行命令',
+    wfAgentCustomBadge: '自定义',
+    wfNoShortcuts: '暂无已保存快捷流（可通过录制或 MCP browser_shortcuts 保存）。',
+    wfNoSchedules: '暂无定时任务，可在下方直接创建定时 AI Agent 巡检任务。',
+    wfNoMemory: '暂无本地站点记忆（100% 存储在 ~/.browserpilot/memory.json）。',
+    wfEnabled: '已启用',
+    wfPaused: '已暂停',
+    wfAddSchedule: '新建定时 Agent 任务',
+    wfSchedNamePh: '任务名，如 daily-news',
+    wfSchedEveryPh: '间隔，如 1h / 30m',
+    wfSchedPromptPh: '定时指令，如 打开首页并检查是否有新公告',
+    wfAutoAgent: '自动选择 Agent',
+    wfLastOutput: '最近运行结果',
+    wfRunsUnit: '次',
+    wfSchedMissing: '请填写任务名和定时指令',
+    wfAddMemory: '为当前站点添加记忆',
+    wfMemKeyPh: '键名，如 preferred_filter',
+    wfMemValPh: '值，如 仅看未读',
+    wfMemMissing: '请填写键名和值（且需打开普通网页）',
+    wfCurrentSite: '当前站点',
+    saveAsShortcut: '存为快捷流',
+    shortcutNamePh: '名称，如 daily-login',
+    shortcutSaved: '已存为快捷流',
     activeTabsHeading: '当前受控标签页',
     noTabsShort: '暂无受控标签页',
     activityHeading: 'AI 实时操作动态',
@@ -216,11 +352,78 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     copied: 'Copied',
     companionTitle: 'BrowserPilot Companion',
     pickElement: 'Pick Element',
+    tabChat: 'Chat',
     tabActivity: 'Activity',
+    tabWorkflows: 'Flows',
     tabErrors: 'Errors',
-    tabNetwork: 'Network',
+    tabNetwork: 'Net',
     tabRecord: 'Record',
     tabSecurity: 'Security',
+    chatNew: 'New',
+    chatSend: 'Send',
+    chatStop: 'Stop',
+    chatPlaceholder: 'Ask your local CLI agent about this page… (type / for shortcuts)',
+    chatContextLabel: 'Page Context',
+    chatBrowserOnly: 'Browser Only',
+    chatAllowLocal: 'Local Tools',
+    chatAllowLocalTip: 'When off, only BrowserPilot browser tools are permitted; local file/shell tools stay blocked.',
+    chatOfflineHint: 'Local daemon offline. Start it with: browserpilot daemon start',
+    chatNoAgents: 'No local CLI agents found in PATH. Install claude, agy, codex, gemini, opencode, or register in ~/.browserpilot/agents.json.',
+    chatNotInstalled: 'not installed',
+    chatWelcomeTitle: 'Local CLI Agent Assistant',
+    chatWelcomeDesc: 'Reuse your logged-in local CLI agents (ACP / JSONL / Stdio) directly inside Chrome with zero API keys.',
+    chatPromptSummarize: 'Summarize this page',
+    chatPromptDebug: 'Inspect console errors & failed requests',
+    chatPromptOrganize: 'Organize open tabs by topic',
+    chatRunningTool: 'Running…',
+    chatThinking: 'Thinking',
+    chatHistory: 'History',
+    chatCurrentConv: 'New conversation',
+    chatDeleteConv: 'Delete conversation',
+    chatPinnedChip: 'Pinned',
+    chatAttachErrors: 'Attach Errors',
+    chatPermTitle: 'Permission Requested',
+    chatPermAllow: 'Allow',
+    chatPermDeny: 'Deny',
+    chatPermResolved: 'Resolved',
+    chatRefreshAgents: 'Refresh detected local agents',
+    wfShortcuts: 'Shortcuts',
+    wfSchedules: 'Schedules',
+    wfMemory: 'Memory',
+    wfAgents: 'Agents',
+    wfRun: 'Run',
+    wfRunning: 'Running…',
+    wfRanOk: 'Done',
+    wfTest: 'Test',
+    wfTesting: 'Testing…',
+    wfAddAgent: 'Add Custom Local CLI Agent',
+    wfAgentIdPh: 'ID, e.g. my-agent',
+    wfAgentNamePh: 'Display name (optional)',
+    wfAgentCmdPh: 'Executable or path, e.g. /usr/local/bin/my-cli',
+    wfAgentArgsPh: 'Args (optional, supports {{prompt}}, e.g. run {{prompt}})',
+    wfAgentMissing: 'Please enter both Agent ID and executable command',
+    wfAgentCustomBadge: 'Custom',
+    wfNoShortcuts: 'No saved shortcuts yet (save via Record or browser_shortcuts).',
+    wfNoSchedules: 'No recurring tasks yet. Create a scheduled AI agent task below.',
+    wfNoMemory: 'No site memories yet (stored locally in ~/.browserpilot/memory.json).',
+    wfEnabled: 'Active',
+    wfPaused: 'Paused',
+    wfAddSchedule: 'Add Scheduled Agent Task',
+    wfSchedNamePh: 'Name, e.g. daily-check',
+    wfSchedEveryPh: 'Interval, e.g. 1h / 30m',
+    wfSchedPromptPh: 'Prompt for the agent to run automatically…',
+    wfAutoAgent: 'Auto-select Agent',
+    wfLastOutput: 'Last Run Output',
+    wfRunsUnit: 'runs',
+    wfSchedMissing: 'Please enter both task name and prompt',
+    wfAddMemory: 'Add Memory for Current Site',
+    wfMemKeyPh: 'Key, e.g. preferred_view',
+    wfMemValPh: 'Value, e.g. compact',
+    wfMemMissing: 'Enter key & value on an active web page',
+    wfCurrentSite: 'Current Site',
+    saveAsShortcut: 'Save /shortcut',
+    shortcutNamePh: 'Name, e.g. daily-login',
+    shortcutSaved: 'Saved shortcut',
     activeTabsHeading: 'Active Controlled Tabs',
     noTabsShort: 'No tabs attached yet.',
     activityHeading: 'Live AI Activity',

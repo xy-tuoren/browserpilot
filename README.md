@@ -156,6 +156,19 @@ browserpilot exec -s 1 --trace ./run-trace.html -e '
 '
 ```
 
+### Local CLI Agent Bridge & Chrome Side Panel Assistant (`browserpilot ask` / `agents`)
+```bash
+# Detect logged-in local CLI agents (Antigravity ACP, Claude Code, Codex CLI, Gemini CLI, OpenCode, or ~/.browserpilot/agents.json)
+browserpilot agents
+
+# Ask any local CLI agent to inspect or drive your active Chrome tab (zero API keys; browser-only MCP access by default)
+browserpilot ask "Summarize this page and check console errors" --tab 1
+browserpilot ask "Run the checkout check" --agent claude-code --local
+```
+Open the Chrome **Side Panel** **`Chat`** tab to talk to your local CLI agents directly inside Chrome with persistent multi-conversation history, collapsible thinking/tool call traces, interactive ACP permission cards, pinned-element & error diagnostic chips, `/shortcut` slash completion, and the **`Flows`** tab (Shortcuts, recurring Agent Schedules with persisted run output history, and local Site Memory).
+
+Agent chats use browser-only credentials by default. The daemon allows individual tools on web pages and rejects arbitrary `browser_exec`, raw CDP, local file pages and paths, and stored workflow execution for these credentials. Built-in Codex chats also disable native host tools and inherited third-party MCP servers. Use `--local` or enable **Allow Local Tools** when the agent needs those capabilities. Regular CLI/MCP connections retain their existing capabilities. Custom CLI adapters remain trusted local programs; the scoped MCP credentials do not sandbox the adapter process itself.
+
 ### Direct One-Liner Shortcuts
 ```bash
 browserpilot clients                                 # List connected browsers/profiles (* = default)
@@ -186,30 +199,30 @@ browserpilot trace open replay.html                                   # Open sin
 
 ---
 
-## Complete MCP Tool Matrix (53 Tools, Tiered by Profile)
+## Complete MCP Tool Matrix (59 Tools, Tiered by Profile)
 
-Default `browserpilot mcp` advertises the **19-tool `core` profile** (`--caps` unlocks optional groups; `--full` exposes all 53):
+Default `browserpilot mcp` advertises the **20-tool `core` profile** (`--caps` unlocks optional groups; `--full` exposes all 59):
 
 | Profile / Group | Tools |
 | :--- | :--- |
-| **`core` (Default — 19 tools)** | `browser_status`, `browser_tabs`, `browser_open_tab`, `browser_select_tab`, `browser_close_tab`, `browser_navigate`, `browser_snapshot` (`interactiveOnly`, `wrapUntrusted`, `frame`, `scope`, `search`), `browser_screenshot` (`grid`, `zoom`, `clip`), `browser_labeled_screenshot`, `browser_click` (`returnDiff`), `browser_fill` (`returnDiff`, ProseMirror/Slate safe), `browser_select_option`, `browser_press_key`, `browser_scroll` (`untilTarget` virtual-scroll), `browser_wait`, `browser_handoff`, `browser_console`, `browser_network` (auto-redacted), `browser_exec` (Code Mode + `sandboxMode`) |
-| **`interaction`** | `browser_check`, `browser_fill_form`, `browser_type`, `browser_hover`, `browser_drag` (Pointer + HTML5 `DataTransfer` + canvas `points`), `browser_touch` (`tap`/`swipe`), `browser_upload_file`, `browser_handle_dialog`, `browser_batch` |
-| **`extraction`** | `browser_frames`, `browser_clean_html`, `browser_markdown`, `browser_inspect_element`, `browser_pinned`, `browser_evaluate` |
-| **`devtools`** | `browser_network_intercept`, `browser_styles`, `browser_react_info`, `browser_debugger`, `browser_live_edit`, `browser_performance`, `browser_cdp` |
-| **`context`** | `browser_history`, `browser_clipboard`, `browser_pdf`, `browser_init_script`, `browser_permissions`, `browser_emulate`, `browser_cookies`, `browser_storage` |
-| **`media`** | `browser_record`, `browser_downloads`, `browser_action_recorder`, `browser_trace` |
+| **`core` (Default — 20 tools)** | `browser_status`, `browser_tabs`, `browser_open_tab`, `browser_select_tab`, `browser_close_tab`, `browser_navigate`, `browser_snapshot` (`interactiveOnly`, `wrapUntrusted`, `frame`, `scope`, `search`), `browser_find` (EN/ZH fuzzy element finder across DOM/Shadow/OOPIF), `browser_screenshot` (`grid`, `zoom`, `clip`), `browser_labeled_screenshot`, `browser_click` (`returnDiff`), `browser_fill` (`returnDiff`, ProseMirror/Slate safe), `browser_select_option`, `browser_press_key`, `browser_scroll` (`untilTarget` virtual-scroll), `browser_wait`, `browser_handoff`, `browser_console`, `browser_network` (auto-redacted), `browser_exec` (Code Mode + `sandboxMode`) |
+| **`interaction` (9 tools)** | `browser_check`, `browser_fill_form`, `browser_type`, `browser_hover`, `browser_drag` (Pointer + HTML5 `DataTransfer` + canvas `points`), `browser_touch` (`tap`/`swipe`), `browser_upload_file`, `browser_handle_dialog`, `browser_batch` |
+| **`extraction` (7 tools)** | `browser_tabs_context` (parallel multi-tab `read_all` + tab group `organize`/`group`/`ungroup`), `browser_frames`, `browser_clean_html`, `browser_markdown`, `browser_inspect_element`, `browser_pinned`, `browser_evaluate` |
+| **`devtools` (7 tools)** | `browser_network_intercept`, `browser_styles`, `browser_react_info`, `browser_debugger`, `browser_live_edit`, `browser_performance`, `browser_cdp` |
+| **`context` (11 tools)** | `browser_history`, `browser_clipboard`, `browser_pdf`, `browser_init_script`, `browser_permissions`, `browser_emulate`, `browser_cookies`, `browser_storage`, `browser_shortcuts` (reusable `/shortcut` workflows), `browser_schedule` (daemon recurring tasks), `browser_memory` (local per-site memory) |
+| **`media` (5 tools)** | `browser_record`, `browser_gif` (zero-dep animated GIF creator), `browser_downloads`, `browser_action_recorder`, `browser_trace` |
 
 ---
 
 ## Safety & Built-in Guardrails
 
-1. **Action-Level Risk Approval & Side Panel Security Controls**: Configure `Off` / `High-Risk` / `Strict` confirmation mode, Browser Profile Label, and visual Blocked/Allowed Domain chip lists (plus one-click **Block Current Site**) right inside the Chrome Side Panel **`Security`** tab — or via `BROWSERPILOT_APPROVAL_MODE=high-risk|strict`. High-risk financial/destructive actions display a bilingual closed-Shadow-DOM confirmation card (`允许本次` / `拒绝`) before proceeding.
+1. **Action-Level Risk Approval & Side Panel Security Controls**: Configure `Off` / `High-Risk` / `Strict` confirmation mode, Browser Profile Label, and visual Blocked/Allowed/Trusted Domain chip lists (plus one-click **Block Current Site**) right inside the Chrome Side Panel **`Security`** tab — or via `BROWSERPILOT_APPROVAL_MODE=high-risk|strict`. High-risk financial/destructive actions display a bilingual closed-Shadow-DOM confirmation card (`允许本次` / `信任本站` / `拒绝`) before proceeding.
 2. **Live AI Activity Timeline & One-Click `flow.json` Export**: Every MCP/CLI action streams cleanly into the Side Panel **`Activity`** tab with timing and one-click `Export flow.json` (both from live AI sessions and recorded Codegen flows) for instant replay via `browserpilot run`.
-2. **Automatic Secret Redaction**: `Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, password fields, Bearer tokens, and secret query params are redacted by default in HTML Trace reports and `browser_network` detail responses (`includeSensitive: true` to inspect explicitly).
-3. **Prompt-Injection Untrusted Content Boundary**: Pass `--wrap-untrusted` (`wrapUntrusted: true` or `BROWSERPILOT_UNTRUSTED_BOUNDARY=1`) on `snapshot` / `markdown` / `html` to wrap external webpage data in `<untrusted_page_content>` boundary tags.
-4. **Optional Restricted `exec` Sandbox**: Set `--restricted-sandbox` (`BROWSERPILOT_SANDBOX_MODE=restricted`) to block `child_process`, `fs`, `net`, `http`, and arbitrary module imports inside `browser_exec` while keeping all pure-CDP browser APIs intact.
-5. **Profile-Wide Wipe Protection & Domain Rules**: Destructive CDP commands (`Network.clearBrowserCookies`, `Network.clearBrowserCache`) are hard-blocked at both core and extension layers; domain denylists and one-click `Pause` live right in the extension popup.
-6. **Zero-Error Chrome MV3 Verification**: Automated CI (`ubuntu-latest`, `macos-latest`, `windows-latest`) verifies Chrome's real `chrome://extensions` Developer Mode Error Console (`chrome.developerPrivate.getExtensionsInfo()`) records **0** `manifestErrors`, `runtimeErrors`, and `runtimeWarnings`.
+3. **Automatic Secret Redaction**: `Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, password fields, Bearer tokens, and secret query params are redacted by default in HTML Trace reports and `browser_network` detail responses (`includeSensitive: true` to inspect explicitly).
+4. **Prompt-Injection Untrusted Content Boundary**: Pass `--wrap-untrusted` (`wrapUntrusted: true` or `BROWSERPILOT_UNTRUSTED_BOUNDARY=1`) on `snapshot` / `markdown` / `html` to wrap external webpage data in `<untrusted_page_content>` boundary tags.
+5. **Optional Restricted `exec` Guardrail**: Set `--restricted-sandbox` (`BROWSERPILOT_SANDBOX_MODE=restricted`) to block `child_process`, `fs`, `net`, `http`, arbitrary module imports, and dynamic `eval`/`Function` code generation inside `browser_exec` while keeping all pure-CDP browser APIs intact. *(Note: implemented on Node.js `vm` as an accidental-misuse guardrail for AI-generated scripts, not an OS-level isolation boundary against actively malicious code.)*
+6. **Profile-Wide Wipe Protection & Domain Rules**: Destructive CDP commands (`Network.clearBrowserCookies`, `Network.clearBrowserCache`) are hard-blocked at both core and extension layers; domain denylists and one-click `Pause` live right in the extension popup.
+7. **Zero-Error Chrome MV3 Verification**: Automated CI (`ubuntu-latest`, `macos-latest`, `windows-latest`) verifies Chrome's real `chrome://extensions` Developer Mode Error Console (`chrome.developerPrivate.getExtensionsInfo()`) records **0** `manifestErrors`, `runtimeErrors`, and `runtimeWarnings`.
 
 ---
 

@@ -8,6 +8,8 @@ import { DirectCDPTransport, SessionManager } from '@browserpilot/core'
 import { BROWSERPILOT_VERSION, DEFAULT_DAEMON_HOST, type BrowserClientInfo } from '@browserpilot/protocol'
 import { DaemonClient } from './client.js'
 import { loadOrCreateDaemonConfig } from './config.js'
+import { DEFAULT_MAX_HTTP_BODY_BYTES, HttpRequestError, readJsonBodyWithLimit } from './http-utils.js'
+import { browserOnlyToolDefinitions } from './tools/access-policy.js'
 import {
   executeTool,
   TOOL_DEFINITIONS,
@@ -23,7 +25,7 @@ export interface StartMcpOptions {
   daemonHost?: string
   daemonPort?: number
   daemonToken?: string
-  /** Expose all 53 tools instead of the lean low-token core profile */
+  /** Expose all 59 tools instead of the lean low-token core profile */
   full?: boolean
   /** Comma-separated or array of capability groups: core, interaction, extraction, devtools, context, media, all */
   capabilities?: string | string[]
@@ -35,6 +37,8 @@ export interface StartMcpOptions {
   httpPort?: number
   /** Optional Bearer token for Streamable HTTP mode (defaults to ~/.browserpilot/daemon.json token) */
   httpToken?: string
+  /** Hard byte limit for incoming HTTP JSON request bodies in Streamable HTTP mode (default 32 MiB) */
+  maxBodyBytes?: number
 }
 
 export interface RunningMcpHttpServer {
@@ -46,9 +50,16 @@ export interface RunningMcpHttpServer {
   close: () => Promise<void>
 }
 
+export interface MountedMcpHttpHandler {
+  handleRequest: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void>
+  getSessionCount: () => number
+  getToolCount: () => number
+  close: () => Promise<void>
+}
+
 /**
- * Default lean `core` MCP toolset (~70% lower prompt schema token overhead than all 52 tools):
- * covers tabs, navigation, AXTree/SoM/screenshot perception, ref-based interaction, console/network
+ * Default lean `core` MCP toolset (20 tools, ~65% lower prompt schema token overhead than all 59 tools):
+ * covers tabs, navigation, AXTree/find/SoM/screenshot perception, ref-based interaction, console/network
  * inspection, human handoff, and `browser_exec` (Code Mode sandbox unlocking every advanced API).
  */
 export const CORE_MCP_TOOL_NAMES = new Set<string>([
@@ -74,7 +85,7 @@ export const CORE_MCP_TOOL_NAMES = new Set<string>([
   'browser_exec',
 ])
 
-const CAPABILITY_GROUP_TOOLS: Record<Exclude<McpCapabilityGroup, 'core' | 'all'>, ReadonlySet<string>> = {
+export const CAPABILITY_GROUP_TOOLS: Record<Exclude<McpCapabilityGroup, 'core' | 'all'>, ReadonlySet<string>> = {
   interaction: new Set([
     'browser_check',
     'browser_fill_form',
@@ -122,8 +133,8 @@ const CAPABILITY_GROUP_TOOLS: Record<Exclude<McpCapabilityGroup, 'core' | 'all'>
 
 /**
  * Resolves the MCP tool definitions to advertise in `tools/list`.
- * Defaults to the token-efficient `core` profile (19 tools + `browser_exec`), while `--full` or
- * `capabilities: 'all'` (or `BROWSERPILOT_MCP_CAPS=all`) exposes all 52 tools.
+ * Defaults to the token-efficient `core` profile (20 tools including `browser_find` & `browser_exec`),
+ * while `--full` or `capabilities: 'all'` (or `BROWSERPILOT_MCP_CAPS=all`) exposes all 59 tools.
  */
 export function resolveMcpToolDefinitions(options: Pick<StartMcpOptions, 'full' | 'capabilities'> = {}): ToolDefinition[] {
   const rawCaps = options.capabilities ?? process.env.BROWSERPILOT_MCP_CAPS
@@ -164,7 +175,9 @@ async function createMcpToolExecutor(options: StartMcpOptions): Promise<{
   let directManager: SessionManager | null = null
   let directClientInfo: BrowserClientInfo | null = null
   let daemonClient: DaemonClient | null = null
-  const advertisedTools = resolveMcpToolDefinitions(options)
+  const advertisedTools = process.env.BROWSERPILOT_ACCESS_POLICY === 'browser-only'
+    ? browserOnlyToolDefinitions(resolveMcpToolDefinitions(options))
+    : resolveMcpToolDefinitions(options)
 
   if (options.cdpEndpoint) {
     const transport = await DirectCDPTransport.connect(options.cdpEndpoint)
@@ -190,10 +203,19 @@ async function createMcpToolExecutor(options: StartMcpOptions): Promise<{
 
     const ensureDaemon = async () => {
       if (!daemonClient) {
+        let envHost: string | undefined
+        let envPort: number | undefined
+        if (process.env.BROWSERPILOT_DAEMON_URL) {
+          try {
+            const parsed = new URL(process.env.BROWSERPILOT_DAEMON_URL)
+            if (parsed.hostname) envHost = parsed.hostname
+            if (parsed.port) envPort = Number(parsed.port)
+          } catch {}
+        }
         daemonClient = await DaemonClient.connectOrStart({
-          host: options.daemonHost,
-          port: options.daemonPort,
-          token: options.daemonToken,
+          host: options.daemonHost ?? envHost,
+          port: options.daemonPort ?? envPort,
+          token: options.daemonToken ?? process.env.BROWSERPILOT_DAEMON_TOKEN,
         })
       }
       return daemonClient
@@ -255,6 +277,94 @@ function buildMcpServerInstance(
 }
 
 /**
+ * Creates a reusable Streamable HTTP MCP handler that can be mounted inside
+ * BrowserPilotDaemon (`/mcp`) or served standalone via `startMcpHttpServer()`.
+ */
+export function createMountedMcpHttpHandler(options: {
+  advertisedTools?: ToolDefinition[]
+  callTool: (name: string, args: Record<string, unknown>) => Promise<ToolExecutionResult>
+  maxBodyBytes?: number
+}): MountedMcpHttpHandler {
+  const advertisedTools = options.advertisedTools ?? resolveMcpToolDefinitions()
+  const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_HTTP_BODY_BYTES
+  const sessions = new Map<string, { transport: StreamableHTTPServerTransport; server: Server }>()
+
+  const readJsonBody = async (req: http.IncomingMessage): Promise<unknown> =>
+    await readJsonBodyWithLimit<unknown>(req, { maxBytes: maxBodyBytes, emptyValue: undefined })
+
+  return {
+    getSessionCount: () => sessions.size,
+    getToolCount: () => advertisedTools.length,
+    handleRequest: async (req, res) => {
+      try {
+        const sessionIdHeader = req.headers['mcp-session-id']
+        const sid = Array.isArray(sessionIdHeader) ? sessionIdHeader[0] : sessionIdHeader
+
+        if (sid && sessions.has(sid)) {
+          const entry = sessions.get(sid)!
+          const body = req.method === 'POST' ? await readJsonBody(req) : undefined
+          await entry.transport.handleRequest(req, res, body)
+          return
+        }
+
+        if (req.method === 'POST') {
+          const body = await readJsonBody(req)
+          const isInit =
+            body &&
+            typeof body === 'object' &&
+            ((body as { method?: string }).method === 'initialize' ||
+              (Array.isArray(body) &&
+                body.some((m) => m && typeof m === 'object' && (m as { method?: string }).method === 'initialize')))
+
+          if (isInit) {
+            const transport = new StreamableHTTPServerTransport({
+              sessionIdGenerator: () => crypto.randomUUID(),
+              onsessioninitialized: (newSid) => {
+                sessions.set(newSid, { transport, server })
+              },
+            })
+            const server = buildMcpServerInstance(advertisedTools, options.callTool)
+            transport.onclose = () => {
+              if (transport.sessionId) sessions.delete(transport.sessionId)
+            }
+            await server.connect(transport)
+            await transport.handleRequest(req, res, body)
+            return
+          }
+
+          // Stateless single-shot POST request fallback (clients that omit initialize/session header)
+          const statelessTransport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined })
+          const statelessServer = buildMcpServerInstance(advertisedTools, options.callTool)
+          res.on('close', () => {
+            void statelessTransport.close().catch(() => {})
+            void statelessServer.close().catch(() => {})
+          })
+          await statelessServer.connect(statelessTransport)
+          await statelessTransport.handleRequest(req, res, body)
+          return
+        }
+
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ error: 'Invalid or missing mcp-session-id header' }))
+      } catch (err) {
+        if (!res.headersSent) {
+          const status = err instanceof HttpRequestError ? err.statusCode : 500
+          res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
+          res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }))
+        }
+      }
+    },
+    close: async () => {
+      for (const { transport, server } of sessions.values()) {
+        await transport.close().catch(() => {})
+        await server.close().catch(() => {})
+      }
+      sessions.clear()
+    },
+  }
+}
+
+/**
  * Starts the BrowserPilot Model Context Protocol (MCP) server on Streamable HTTP (`/mcp`)
  * authenticated via Bearer token, supporting multi-client remote or local agent connections.
  */
@@ -264,17 +374,11 @@ export async function startMcpHttpServer(options: StartMcpOptions = {}): Promise
   const host = options.httpHost ?? DEFAULT_DAEMON_HOST
   const port = options.httpPort ?? 19889
   const token = options.httpToken ?? options.daemonToken ?? cfg?.token ?? crypto.randomBytes(24).toString('hex')
-
-  const sessions = new Map<string, { transport: StreamableHTTPServerTransport; server: Server }>()
-
-  const readJsonBody = async (req: http.IncomingMessage): Promise<unknown> => {
-    const chunks: Buffer[] = []
-    for await (const chunk of req) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
-    }
-    const raw = Buffer.concat(chunks).toString('utf8').trim()
-    return raw ? JSON.parse(raw) : undefined
-  }
+  const mounted = createMountedMcpHttpHandler({
+    advertisedTools: executor.advertisedTools,
+    callTool: executor.callTool,
+    maxBodyBytes: options.maxBodyBytes,
+  })
 
   const httpServer = http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', `http://${host}:${port || 19889}`)
@@ -285,8 +389,8 @@ export async function startMcpHttpServer(options: StartMcpOptions = {}): Promise
           ok: true,
           transport: 'streamable-http',
           version: BROWSERPILOT_VERSION,
-          tools: executor.advertisedTools.length,
-          activeSessions: sessions.size,
+          tools: mounted.getToolCount(),
+          activeSessions: mounted.getSessionCount(),
         }),
       )
       return
@@ -306,61 +410,7 @@ export async function startMcpHttpServer(options: StartMcpOptions = {}): Promise
       return
     }
 
-    try {
-      const sessionIdHeader = req.headers['mcp-session-id']
-      const sid = Array.isArray(sessionIdHeader) ? sessionIdHeader[0] : sessionIdHeader
-
-      if (sid && sessions.has(sid)) {
-        const entry = sessions.get(sid)!
-        const body = req.method === 'POST' ? await readJsonBody(req) : undefined
-        await entry.transport.handleRequest(req, res, body)
-        return
-      }
-
-      if (req.method === 'POST') {
-        const body = await readJsonBody(req)
-        const isInit =
-          body &&
-          typeof body === 'object' &&
-          ((body as { method?: string }).method === 'initialize' ||
-            (Array.isArray(body) && body.some((m) => m && typeof m === 'object' && (m as { method?: string }).method === 'initialize')))
-
-        if (isInit) {
-          const transport = new StreamableHTTPServerTransport({
-            sessionIdGenerator: () => crypto.randomUUID(),
-            onsessioninitialized: (newSid) => {
-              sessions.set(newSid, { transport, server })
-            },
-          })
-          const server = buildMcpServerInstance(executor.advertisedTools, executor.callTool)
-          transport.onclose = () => {
-            if (transport.sessionId) sessions.delete(transport.sessionId)
-          }
-          await server.connect(transport)
-          await transport.handleRequest(req, res, body)
-          return
-        }
-
-        // Stateless single-shot POST request fallback (clients that omit initialize/session header)
-        const statelessTransport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined })
-        const statelessServer = buildMcpServerInstance(executor.advertisedTools, executor.callTool)
-        res.on('close', () => {
-          void statelessTransport.close().catch(() => {})
-          void statelessServer.close().catch(() => {})
-        })
-        await statelessServer.connect(statelessTransport)
-        await statelessTransport.handleRequest(req, res, body)
-        return
-      }
-
-      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' })
-      res.end(JSON.stringify({ error: 'Invalid or missing mcp-session-id header' }))
-    } catch (err) {
-      if (!res.headersSent) {
-        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' })
-        res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }))
-      }
-    }
+    await mounted.handleRequest(req, res)
   })
 
   await new Promise<void>((resolve, reject) => {
@@ -380,13 +430,9 @@ export async function startMcpHttpServer(options: StartMcpOptions = {}): Promise
     port: actualPort,
     url: endpointUrl,
     token,
-    toolCount: executor.advertisedTools.length,
+    toolCount: mounted.getToolCount(),
     close: async () => {
-      for (const { transport, server } of sessions.values()) {
-        await transport.close().catch(() => {})
-        await server.close().catch(() => {})
-      }
-      sessions.clear()
+      await mounted.close()
       await new Promise<void>((resolve) => httpServer.close(() => resolve()))
       await executor.dispose()
     },
@@ -395,7 +441,7 @@ export async function startMcpHttpServer(options: StartMcpOptions = {}): Promise
 
 /**
  * Starts the BrowserPilot Model Context Protocol (MCP) server on stdio (default) or Streamable HTTP (`--http`).
- * Advertises the lean `core` toolset by default (or optional capability groups / `--full` 53 tools),
+ * Advertises the lean `core` toolset (20 tools) by default (or optional capability groups / `--full` 59 tools),
  * while `tools/call` still supports invoking any registered BrowserPilot tool.
  */
 export async function startMcpServer(options: StartMcpOptions = {}): Promise<void> {

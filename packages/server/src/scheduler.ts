@@ -3,10 +3,19 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { DirectCDPTransport, SessionManager } from '@browserpilot/core'
 import { ensureBrowserPilotHome, getBrowserPilotHomeDir } from './config.js'
+import { withFileLock, writeFileAtomic } from './file-store.js'
 import { launchManagedBrowser } from './cli/launch.js'
 import { parseWorkflowPayload, runSingleReplayStep, type ReplayFlowStep, type ReplayToolCaller } from './cli/replay.js'
 import { getShortcut } from './shortcuts-memory.js'
 import { executeTool, type ToolRuntimeContext } from './tools.js'
+
+export interface ScheduledTaskRunRecord {
+  ranAt: number
+  status: 'ok' | 'error'
+  durationMs: number
+  output?: string
+  error?: string
+}
 
 export interface ScheduledTask {
   id: string
@@ -16,6 +25,10 @@ export interface ScheduledTask {
   flowPath?: string
   shortcut?: string
   code?: string
+  /** Optional natural-language prompt executed by a local CLI agent (ACP / JSONL / Stdio) */
+  agentPrompt?: string
+  /** Optional adapter ID (e.g. "agy-acp", "claude-code") when running agentPrompt */
+  agentId?: string
   headless: boolean
   enabled: boolean
   createdAt: number
@@ -23,9 +36,16 @@ export interface ScheduledTask {
   lastRunAt?: number
   lastStatus?: 'ok' | 'error'
   lastError?: string
+  lastOutput?: string
   lastDurationMs?: number
   runCount: number
+  recentRuns?: ScheduledTaskRunRecord[]
 }
+
+export type ScheduledAgentExecutor = (input: {
+  agentId?: string
+  prompt: string
+}) => Promise<{ ok: boolean; text: string; error?: string }>
 
 export interface ScheduleRunReport {
   id: string
@@ -73,7 +93,7 @@ export async function listSchedules(): Promise<ScheduledTask[]> {
 
 async function writeSchedules(tasks: ScheduledTask[]): Promise<void> {
   await ensureBrowserPilotHome()
-  await fs.writeFile(getSchedulesPath(), JSON.stringify(tasks, null, 2) + '\n', { mode: 0o600 })
+  await writeFileAtomic(getSchedulesPath(), JSON.stringify(tasks, null, 2) + '\n', 0o600)
 }
 
 export async function addSchedule(input: {
@@ -82,54 +102,103 @@ export async function addSchedule(input: {
   flowPath?: string
   shortcut?: string
   code?: string
+  agentPrompt?: string
+  agentId?: string
   headless?: boolean
 }): Promise<ScheduledTask> {
   const name = input.name.trim()
   if (!name) throw new Error('Schedule name is required')
-  if (!input.flowPath && !input.shortcut && !input.code) {
-    throw new Error('Provide one of flowPath, shortcut, or code for the scheduled task')
+  if (!input.flowPath && !input.shortcut && !input.code && !input.agentPrompt?.trim()) {
+    throw new Error('Provide one of flowPath, shortcut, code, or agentPrompt for the scheduled task')
   }
   const intervalMs = parseIntervalMs(input.every)
   const everyLabel = typeof input.every === 'string' ? input.every.trim() : `${Math.round(intervalMs / 1000)}s`
-  const now = Date.now()
-  const tasks = await listSchedules()
-  const existingIdx = tasks.findIndex((t) => t.name.toLowerCase() === name.toLowerCase())
 
-  const task: ScheduledTask = {
-    id: existingIdx >= 0 ? tasks[existingIdx].id : `sched_${crypto.randomBytes(4).toString('hex')}`,
-    name,
-    every: everyLabel,
-    intervalMs,
-    ...(input.flowPath ? { flowPath: path.resolve(input.flowPath) } : {}),
-    ...(input.shortcut ? { shortcut: input.shortcut.trim().replace(/^\/+/, '') } : {}),
-    ...(input.code ? { code: input.code } : {}),
-    headless: input.headless !== false,
-    enabled: true,
-    createdAt: existingIdx >= 0 ? tasks[existingIdx].createdAt : now,
-    nextRunAt: now + intervalMs,
-    runCount: existingIdx >= 0 ? tasks[existingIdx].runCount : 0,
-  }
+  return await withFileLock(getSchedulesPath(), async () => {
+    const now = Date.now()
+    const tasks = await listSchedules()
+    const existingIdx = tasks.findIndex((t) => t.name.toLowerCase() === name.toLowerCase())
 
-  if (existingIdx >= 0) tasks[existingIdx] = task
-  else tasks.push(task)
-  await writeSchedules(tasks)
-  return task
+    const task: ScheduledTask = {
+      id: existingIdx >= 0 ? tasks[existingIdx].id : `sched_${crypto.randomBytes(4).toString('hex')}`,
+      name,
+      every: everyLabel,
+      intervalMs,
+      ...(input.flowPath ? { flowPath: path.resolve(input.flowPath) } : {}),
+      ...(input.shortcut ? { shortcut: input.shortcut.trim().replace(/^\/+/, '') } : {}),
+      ...(input.code ? { code: input.code } : {}),
+      ...(input.agentPrompt?.trim() ? { agentPrompt: input.agentPrompt.trim() } : {}),
+      ...(input.agentId?.trim() ? { agentId: input.agentId.trim() } : {}),
+      headless: input.agentPrompt ? false : input.headless !== false,
+      enabled: true,
+      createdAt: existingIdx >= 0 ? tasks[existingIdx].createdAt : now,
+      nextRunAt: now + intervalMs,
+      runCount: existingIdx >= 0 ? tasks[existingIdx].runCount : 0,
+    }
+
+    if (existingIdx >= 0) tasks[existingIdx] = task
+    else tasks.push(task)
+    await writeSchedules(tasks)
+    return task
+  })
+}
+
+export async function toggleSchedule(idOrName: string, enabled?: boolean): Promise<ScheduledTask | null> {
+  const needle = idOrName.trim().toLowerCase()
+  return await withFileLock(getSchedulesPath(), async () => {
+    const tasks = await listSchedules()
+    const task = tasks.find((t) => t.id.toLowerCase() === needle || t.name.toLowerCase() === needle)
+    if (!task) return null
+    task.enabled = enabled !== undefined ? enabled : !task.enabled
+    if (task.enabled && task.nextRunAt < Date.now()) {
+      task.nextRunAt = Date.now() + task.intervalMs
+    }
+    await writeSchedules(tasks)
+    return task
+  })
 }
 
 export async function removeSchedule(idOrName: string): Promise<boolean> {
   const needle = idOrName.trim().toLowerCase()
-  const tasks = await listSchedules()
-  const filtered = tasks.filter((t) => t.id.toLowerCase() !== needle && t.name.toLowerCase() !== needle)
-  if (filtered.length === tasks.length) return false
-  await writeSchedules(filtered)
-  return true
+  return await withFileLock(getSchedulesPath(), async () => {
+    const tasks = await listSchedules()
+    const filtered = tasks.filter((t) => t.id.toLowerCase() !== needle && t.name.toLowerCase() !== needle)
+    if (filtered.length === tasks.length) return false
+    await writeSchedules(filtered)
+    return true
+  })
 }
 
 export async function executeScheduledTask(
   task: ScheduledTask,
   daemonToolContext?: () => ToolRuntimeContext,
+  runAgentPrompt?: ScheduledAgentExecutor,
 ): Promise<ScheduleRunReport> {
   const startedAt = Date.now()
+
+  if (task.agentPrompt) {
+    try {
+      if (!runAgentPrompt) {
+        throw new Error('Scheduled agentPrompt requires a running BrowserPilot daemon with AgentRunner')
+      }
+      const res = await runAgentPrompt({ agentId: task.agentId, prompt: task.agentPrompt })
+      const durationMs = Date.now() - startedAt
+      if (!res.ok) {
+        const msg = res.error || 'Scheduled local agent run failed'
+        await recordScheduleOutcome(task.id, 'error', durationMs, msg)
+        return { id: task.id, name: task.name, ok: false, durationMs, error: msg }
+      }
+      const outputPreview = res.text.slice(0, 4000)
+      await recordScheduleOutcome(task.id, 'ok', durationMs, undefined, outputPreview)
+      return { id: task.id, name: task.name, ok: true, durationMs, output: outputPreview }
+    } catch (err) {
+      const durationMs = Date.now() - startedAt
+      const msg = err instanceof Error ? err.message : String(err)
+      await recordScheduleOutcome(task.id, 'error', durationMs, msg)
+      return { id: task.id, name: task.name, ok: false, durationMs, error: msg }
+    }
+  }
+
   let launched: Awaited<ReturnType<typeof launchManagedBrowser>> | null = null
   let transport: DirectCDPTransport | null = null
   let manager: SessionManager | null = null
@@ -187,8 +256,9 @@ export async function executeScheduledTask(
     }
 
     const durationMs = Date.now() - startedAt
-    await recordScheduleOutcome(task.id, 'ok', durationMs)
-    return { id: task.id, name: task.name, ok: true, durationMs, output }
+    const outputPreview = output.slice(0, 4000)
+    await recordScheduleOutcome(task.id, 'ok', durationMs, undefined, outputPreview)
+    return { id: task.id, name: task.name, ok: true, durationMs, output: outputPreview }
   } catch (err) {
     const durationMs = Date.now() - startedAt
     const msg = err instanceof Error ? err.message : String(err)
@@ -201,23 +271,42 @@ export async function executeScheduledTask(
   }
 }
 
+const MAX_RECENT_SCHEDULE_RUNS = 10
+
 async function recordScheduleOutcome(
   id: string,
   status: 'ok' | 'error',
   durationMs: number,
   error?: string,
+  output?: string,
 ): Promise<void> {
-  const tasks = await listSchedules()
-  const found = tasks.find((t) => t.id === id)
-  if (!found) return
-  const now = Date.now()
-  found.lastRunAt = now
-  found.nextRunAt = now + found.intervalMs
-  found.lastStatus = status
-  found.lastError = error
-  found.lastDurationMs = durationMs
-  found.runCount = (found.runCount ?? 0) + 1
-  await writeSchedules(tasks)
+  await withFileLock(getSchedulesPath(), async () => {
+    const tasks = await listSchedules()
+    const found = tasks.find((t) => t.id === id)
+    if (!found) return
+    const now = Date.now()
+    const cleanOutput = output?.trim() ? output.trim().slice(0, 4000) : undefined
+    found.lastRunAt = now
+    found.nextRunAt = now + found.intervalMs
+    found.lastStatus = status
+    found.lastError = error
+    found.lastOutput = cleanOutput
+    found.lastDurationMs = durationMs
+    found.runCount = (found.runCount ?? 0) + 1
+    const history = Array.isArray(found.recentRuns) ? [...found.recentRuns] : []
+    history.push({
+      ranAt: now,
+      status,
+      durationMs,
+      ...(cleanOutput ? { output: cleanOutput.slice(0, 1200) } : {}),
+      ...(error ? { error: error.slice(0, 600) } : {}),
+    })
+    if (history.length > MAX_RECENT_SCHEDULE_RUNS) {
+      history.splice(0, history.length - MAX_RECENT_SCHEDULE_RUNS)
+    }
+    found.recentRuns = history
+    await writeSchedules(tasks)
+  })
 }
 
 /**
@@ -227,9 +316,11 @@ export class DaemonScheduler {
   private timer: ReturnType<typeof setInterval> | null = null
   private running = new Set<string>()
   private readonly getToolContext: () => ToolRuntimeContext
+  private readonly runAgentPrompt?: ScheduledAgentExecutor
 
-  constructor(getToolContext: () => ToolRuntimeContext) {
+  constructor(getToolContext: () => ToolRuntimeContext, runAgentPrompt?: ScheduledAgentExecutor) {
     this.getToolContext = getToolContext
+    this.runAgentPrompt = runAgentPrompt
   }
 
   start(pollIntervalMs = 15_000): void {
@@ -253,7 +344,7 @@ export class DaemonScheduler {
     for (const task of tasks) {
       if (!task.enabled || task.nextRunAt > now || this.running.has(task.id)) continue
       this.running.add(task.id)
-      void executeScheduledTask(task, this.getToolContext).finally(() => {
+      void executeScheduledTask(task, this.getToolContext, this.runAgentPrompt).finally(() => {
         this.running.delete(task.id)
       })
     }
@@ -267,7 +358,7 @@ export class DaemonScheduler {
     if (this.running.has(task.id)) throw new Error(`Scheduled task "${task.name}" is already running`)
     this.running.add(task.id)
     try {
-      return await executeScheduledTask(task, this.getToolContext)
+      return await executeScheduledTask(task, this.getToolContext, this.runAgentPrompt)
     } finally {
       this.running.delete(task.id)
     }

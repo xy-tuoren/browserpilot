@@ -70,6 +70,14 @@ const RESTRICTED_SANDBOX_BLOCKED_MODULES = new Set([
   'dns',
 ])
 
+/**
+ * Execution sandbox mode for `browser_exec`:
+ * - `'standard'`: allows Node built-ins via `require` (blocking external browser libs like Playwright/Puppeteer).
+ * - `'restricted'`: guardrail mode blocking host I/O/process modules (`fs`, `child_process`, `net`, `http`, etc.)
+ *   and disabling dynamic `eval`/`new Function` code generation inside the `node:vm` context.
+ *   Note: `node:vm` is an accidental-misuse guardrail for AI-generated scripts, NOT a hardened OS isolation boundary
+ *   against actively malicious untrusted code.
+ */
 export type ExecSandboxMode = 'standard' | 'restricted'
 
 function createSafeSandboxRequire(sandboxMode: ExecSandboxMode): (id: string) => unknown {
@@ -168,6 +176,7 @@ const SESSION_IDLE_TTL_MS = 24 * 60 * 60 * 1000
 export class SessionManager {
   private readonly transport: CDPTransport
   private tabs = new Map<number, BrowserPilotTab>()
+  private attachedTabGroups = new Map<number, string | undefined>()
   private sessions = new Map<string, InternalSession>()
   private nextSessionNum = 1
   private unsubDetach?: () => void
@@ -176,6 +185,7 @@ export class SessionManager {
     this.transport = transport
     this.unsubDetach = transport.onTabDetached?.((tabId, reason) => {
       const tab = this.tabs.get(tabId)
+      this.attachedTabGroups.delete(tabId)
       const permanentlyClosed =
         reason === 'target_closed' || reason === 'target_destroyed' || reason === 'tab_removed'
       if (permanentlyClosed) {
@@ -200,11 +210,31 @@ export class SessionManager {
     return this.tabs.size
   }
 
+  /** Drop cached observations for one tab without detaching it or resetting sessions. */
+  discardTabState(tabId: number): void {
+    const tab = this.tabs.get(tabId)
+    if (tab) {
+      tab.dispose()
+      this.tabs.delete(tabId)
+    }
+    this.attachedTabGroups.delete(tabId)
+  }
+
   async getOrAttachTab(
     tabId: number,
     options?: { tabGroup?: string; tabGroupColor?: TabGroupColor },
   ): Promise<BrowserPilotTab> {
+    const existing = this.tabs.get(tabId)
+    const desiredGroup = options?.tabGroup?.trim() || undefined
+    if (
+      existing?.isInitialized() &&
+      this.attachedTabGroups.has(tabId) &&
+      (!desiredGroup || this.attachedTabGroups.get(tabId) === desiredGroup)
+    ) {
+      return existing
+    }
     await this.transport.attachTab(tabId, options)
+    this.attachedTabGroups.set(tabId, desiredGroup ?? this.attachedTabGroups.get(tabId))
     let tab = this.tabs.get(tabId)
     if (!tab) {
       tab = new BrowserPilotTab(this.transport, tabId)
@@ -230,6 +260,8 @@ export class SessionManager {
     mode?: 'summary' | 'markdown' | 'snapshot'
     maxTabs?: number
     maxCharsPerTab?: number
+    /** Optional caller policy checked before and after extracting each tab. */
+    validateTab?: (tab: BrowserPilotTab) => Promise<void>
   } = {}): Promise<{
     tabs: Array<{
       tabId: number
@@ -278,8 +310,10 @@ export class SessionManager {
 
     const results: TabContextItem[] = await Promise.all(
       selected.map(async (info): Promise<TabContextItem> => {
+        const wasAttached = Boolean(info.attached) || this.tabs.has(info.tabId)
         try {
           const tab = await this.getOrAttachTab(info.tabId)
+          await options.validateTab?.(tab)
           let content = ''
           if (mode === 'markdown') {
             content = await tab.extractor.getPageMarkdown(tab.session, { showDiffSinceLastCall: false })
@@ -314,6 +348,7 @@ export class SessionManager {
           if (content.length > maxCharsPerTab) {
             content = `${content.slice(0, maxCharsPerTab - 1)}…`
           }
+          await options.validateTab?.(tab)
           return {
             tabId: info.tabId,
             title: info.title,
@@ -331,6 +366,17 @@ export class SessionManager {
             ...(info.groupTitle ? { groupTitle: info.groupTitle } : {}),
             content: '',
             error: err instanceof Error ? err.message : String(err),
+          }
+        } finally {
+          // Do not leave unrelated previously-unattached tabs permanently attached/grouped after read_all
+          if (!wasAttached) {
+            const tempTab = this.tabs.get(info.tabId)
+            if (tempTab) {
+              tempTab.dispose()
+              this.tabs.delete(info.tabId)
+            }
+            this.attachedTabGroups.delete(info.tabId)
+            await this.transport.detachTab(info.tabId).catch(() => {})
           }
         }
       }),
@@ -365,6 +411,7 @@ export class SessionManager {
       tab.dispose()
       this.tabs.delete(tabId)
     }
+    this.attachedTabGroups.delete(tabId)
     await this.transport.closeTab(tabId)
     for (const s of this.sessions.values()) {
       if (s.activeTabId === tabId) s.activeTabId = undefined
@@ -392,6 +439,10 @@ export class SessionManager {
     }
 
     if (session?.activeTabId !== undefined) {
+      const liveTab = this.tabs.get(session.activeTabId)
+      if (liveTab?.isInitialized() && this.attachedTabGroups.has(session.activeTabId)) {
+        return await this.getOrAttachTab(session.activeTabId, groupOpts)
+      }
       const existingList = await this.listTabs()
       if (existingList.some((t) => t.tabId === session.activeTabId)) {
         return await this.getOrAttachTab(session.activeTabId, groupOpts)
@@ -979,7 +1030,12 @@ export class SessionManager {
       createDemoVideo,
     }
 
-    const context = vm.createContext(helpers)
+    const context = vm.createContext(
+      helpers,
+      sandboxMode === 'restricted'
+        ? { codeGeneration: { strings: false, wasm: false } }
+        : undefined,
+    )
     const wrapped = `(async () => {\n${code}\n})()`
 
     let savedTracePath: string | undefined

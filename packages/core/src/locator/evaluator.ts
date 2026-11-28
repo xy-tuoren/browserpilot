@@ -49,13 +49,18 @@ function buildInPageChainEvaluator(
       return t;
     }
 
+    function matchesRegex(re, text) {
+      re.lastIndex = 0;
+      return re.test(text);
+    }
+
     function parseMatcher(raw) {
       const t = raw.trim();
       const reMatch = t.match(/^\\/(.+)\\/([gimsuy]*)$/);
       if (reMatch) {
         try {
           const re = new RegExp(reMatch[1], reMatch[2]);
-          return (text) => re.test(text);
+          return (text) => matchesRegex(re, text);
         } catch {}
       }
       const needle = stripQuotes(t).toLowerCase();
@@ -86,13 +91,46 @@ function buildInPageChainEvaluator(
       return out;
     }
 
+    const rootCache = new Map();
+    function collectRoots(root) {
+      if (!root) return [];
+      const cached = rootCache.get(root);
+      if (cached) return cached;
+      const list = [root];
+      const stack = [root];
+      while (stack.length) {
+        const cur = stack.pop();
+        if (cur.shadowRoot) {
+          list.push(cur.shadowRoot);
+          stack.push(cur.shadowRoot);
+        }
+        const doc = cur.nodeType === 9 ? cur : (cur.ownerDocument || document);
+        if (typeof doc.createTreeWalker === 'function') {
+          const walker = doc.createTreeWalker(cur, 1 /* NodeFilter.SHOW_ELEMENT */);
+          let node = walker.nextNode();
+          while (node) {
+            if (node.shadowRoot) {
+              list.push(node.shadowRoot);
+              stack.push(node.shadowRoot);
+            }
+            node = walker.nextNode();
+          }
+        } else if (cur.querySelectorAll) {
+          for (const el of cur.querySelectorAll('*')) {
+            if (el.shadowRoot) {
+              list.push(el.shadowRoot);
+              stack.push(el.shadowRoot);
+            }
+          }
+        }
+      }
+      rootCache.set(root, list);
+      return list;
+    }
+
     function walkRoots(root, visitor) {
-      if (!root) return;
-      visitor(root);
-      if (root.shadowRoot) walkRoots(root.shadowRoot, visitor);
-      const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
-      for (const el of all) {
-        if (el.shadowRoot) walkRoots(el.shadowRoot, visitor);
+      for (const r of collectRoots(root)) {
+        visitor(r);
       }
     }
 
@@ -174,7 +212,7 @@ function buildInPageChainEvaluator(
             if (!nameRaw) {
               exactHits.push(el);
             } else if (nameRe) {
-              if (nameRe.test(acc)) exactHits.push(el);
+              if (matchesRegex(nameRe, acc)) exactHits.push(el);
             } else if (acc.toLowerCase() === nameLower) {
               exactHits.push(el);
             } else if (!exactAttr && acc.toLowerCase().includes(nameLower)) {
@@ -279,21 +317,48 @@ function buildInPageChainEvaluator(
         const exact = [];
         const partial = [];
         walkRoots(root, (r) => {
-          for (const el of r.querySelectorAll('*')) {
+          const doc = r.nodeType === 9 ? r : (r.ownerDocument || document);
+          const scanEl = (el) => {
             const tag = el.tagName;
-            if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') continue;
-            const txt = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
-            if (!txt) continue;
+            if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') return;
+            // Fast zero-reflow pre-filter via textContent before touching layout-forcing innerText
+            const tc = el.textContent || '';
+            if (!tc) return;
             if (re) {
-              if (re.test(txt) && !Array.from(el.children).some((c) => re.test((c.innerText || c.textContent || '').replace(/\\s+/g, ' ').trim()))) {
+              if (!matchesRegex(re, tc)) return;
+            } else if (!tc.toLowerCase().includes(needle)) {
+              return;
+            }
+            const txt = (el.innerText || tc).replace(/\\s+/g, ' ').trim();
+            if (!txt) return;
+            if (re) {
+              if (matchesRegex(re, txt) && !Array.from(el.children).some((c) => {
+                const ctc = c.textContent || '';
+                if (!matchesRegex(re, ctc)) return false;
+                return matchesRegex(re, (c.innerText || ctc).replace(/\\s+/g, ' ').trim());
+              })) {
                 exact.push(el);
               }
             } else if (txt.toLowerCase() === needle) {
               exact.push(el);
             } else if (!isQuotedExact && txt.toLowerCase().includes(needle)) {
-              const childHas = Array.from(el.children).some((c) => (c.innerText || c.textContent || '').toLowerCase().includes(needle));
+              const childHas = Array.from(el.children).some((c) => {
+                const ctc = c.textContent || '';
+                if (!ctc.toLowerCase().includes(needle)) return false;
+                return (c.innerText || ctc).toLowerCase().includes(needle);
+              });
               if (!childHas) partial.push(el);
             }
+          };
+          if (typeof doc.createTreeWalker === 'function') {
+            const walker = doc.createTreeWalker(r, 1 /* NodeFilter.SHOW_ELEMENT */);
+            let node = walker.nextNode();
+            while (node) {
+              scanEl(node);
+              node = walker.nextNode();
+            }
+          } else {
+            for (const el of r.querySelectorAll('*')) scanEl(el);
           }
         });
         const refinedExact = exact.filter((el) => {
@@ -359,6 +424,7 @@ function buildInPageChainEvaluator(
       }
       if (stage === 'visible=false') {
         explicitVisibility = 'false';
+        roots = roots.filter((el) => !isVisible(el));
         continue;
       }
       if (stage.startsWith('has-text=')) {
@@ -372,26 +438,34 @@ function buildInPageChainEvaluator(
         continue;
       }
 
-      if (!isDocumentRoot && roots.length > 0 && roots[0].tagName === 'IFRAME') {
-        const iframe = roots.find((el) => el.tagName === 'IFRAME' && isVisible(el)) || roots[0];
-        const r = iframe.getBoundingClientRect();
-        let innerDoc = null;
+      const matchedIframe = !isDocumentRoot
+        ? roots.find((el) => el.tagName === 'IFRAME' && isVisible(el)) || roots.find((el) => el.tagName === 'IFRAME')
+        : null
+      if (matchedIframe) {
+        const iframe = matchedIframe
+        const r = iframe.getBoundingClientRect()
+        const win = iframe.ownerDocument?.defaultView || window
+        const fst = win.getComputedStyle(iframe)
+        const contentX = r.left + (parseFloat(fst.borderLeftWidth) || 0) + (parseFloat(fst.paddingLeft) || 0)
+        const contentY = r.top + (parseFloat(fst.borderTopWidth) || 0) + (parseFloat(fst.paddingTop) || 0)
+        let innerDoc = null
         try { innerDoc = iframe.contentDocument; } catch {}
         if (!innerDoc) {
+          globalThis.__bpLastCrossOriginIframe = iframe
           return {
             __bpCrossOrigin: true,
             src: iframe.src || iframe.getAttribute('src') || '',
             id: iframe.id || '',
             name: iframe.name || iframe.getAttribute('name') || '',
-            offsetX: frameOffsetX + r.left,
-            offsetY: frameOffsetY + r.top,
+            offsetX: frameOffsetX + contentX,
+            offsetY: frameOffsetY + contentY,
             remainingStages: STAGES.slice(idx),
-          };
+          }
         }
-        frameOffsetX += r.left;
-        frameOffsetY += r.top;
-        roots = [innerDoc];
-        isDocumentRoot = true;
+        frameOffsetX += contentX
+        frameOffsetY += contentY
+        roots = [innerDoc]
+        isDocumentRoot = true
       }
 
       const next = [];
@@ -424,14 +498,19 @@ function buildInPageChainEvaluator(
     }
     const chosen = finalList[0] || null;
     if (!chosen) return null;
-    globalThis.__bpLastLocatorMeta = { count: finalList.length, offsetX: frameOffsetX, offsetY: frameOffsetY };
+    if (!globalThis.__bpLocatorMetaMap) globalThis.__bpLocatorMetaMap = new WeakMap();
+    globalThis.__bpLocatorMetaMap.set(chosen, { count: finalList.length, offsetX: frameOffsetX, offsetY: frameOffsetY });
     return chosen;
   })()`
 }
 
-function matchChildSession(session: TabCDPSession, desc: CrossOriginHandoff) {
+function matchChildSession(session: TabCDPSession, desc: CrossOriginHandoff, iframeFrameId?: string) {
   const children = session.getChildSessions()
   if (!children.length) return undefined
+  if (iframeFrameId) {
+    const byFrameId = children.find((c) => c.targetId === iframeFrameId)
+    if (byFrameId) return byFrameId
+  }
   const src = (desc.src || '').trim()
   if (src && src !== 'about:blank') {
     const exact = children.find((c) => c.url === src)
@@ -446,6 +525,32 @@ function matchChildSession(session: TabCDPSession, desc: CrossOriginHandoff) {
   return children.find((c) => c.type === 'iframe')
 }
 
+async function readCrossOriginIframeFrameId(
+  session: TabCDPSession,
+  opts: { sessionId?: string; contextId?: number },
+): Promise<string | undefined> {
+  const params: Record<string, unknown> = {
+    expression:
+      '(() => { const el = globalThis.__bpLastCrossOriginIframe || null; delete globalThis.__bpLastCrossOriginIframe; return el; })()',
+    returnByValue: false,
+  }
+  if (opts.contextId !== undefined && !opts.sessionId) params.contextId = opts.contextId
+  const iframeObj = await session
+    .send<{ result?: { objectId?: string } }>('Runtime.evaluate', params, { sessionId: opts.sessionId })
+    .catch(() => null)
+  const oid = iframeObj?.result?.objectId
+  if (!oid) return undefined
+  const desc = await session
+    .send<{ node?: { frameId?: string; contentDocument?: { frameId?: string } } }>(
+      'DOM.describeNode',
+      { objectId: oid },
+      { sessionId: opts.sessionId },
+    )
+    .catch(() => null)
+  void session.send('Runtime.releaseObject', { objectId: oid }, { sessionId: opts.sessionId }).catch(() => {})
+  return desc?.node?.contentDocument?.frameId ?? desc?.node?.frameId
+}
+
 async function evaluateStages(
   session: TabCDPSession,
   stages: string[],
@@ -454,6 +559,7 @@ async function evaluateStages(
     sessionId?: string
     contextId?: number
     frameOffset: { x: number; y: number }
+    skipMetaRead?: boolean
   },
 ): Promise<LocatorQueryResult> {
   const expr = buildInPageChainEvaluator(stages, opts.visibilityMode, 'first')
@@ -485,10 +591,12 @@ async function evaluateStages(
         { sessionId: opts.sessionId },
       )
       .catch(() => null)
+    void session.send('Runtime.releaseObject', { objectId: obj.objectId }, { sessionId: opts.sessionId }).catch(() => {})
 
     const desc = handoff?.result?.value
     if (desc && desc.__bpCrossOrigin) {
-      const child = matchChildSession(session, desc)
+      const iframeFrameId = await readCrossOriginIframeFrameId(session, opts)
+      const child = matchChildSession(session, desc, iframeFrameId)
       const nextOffset = {
         x: opts.frameOffset.x + desc.offsetX,
         y: opts.frameOffset.y + desc.offsetY,
@@ -500,6 +608,7 @@ async function evaluateStages(
           visibilityMode: opts.visibilityMode,
           sessionId: child.sessionId,
           frameOffset: nextOffset,
+          skipMetaRead: opts.skipMetaRead,
         })
       }
       // Fallback for in-process same-site cross-origin iframes (e.g. app.example.com -> billing.example.com,
@@ -511,6 +620,7 @@ async function evaluateStages(
           sessionId: resolvedFrame.sessionId,
           contextId: resolvedFrame.contextId,
           frameOffset: nextOffset,
+          skipMetaRead: opts.skipMetaRead,
         })
       }
       return { count: 0, frameOffset: opts.frameOffset }
@@ -518,16 +628,24 @@ async function evaluateStages(
     return { count: 0, frameOffset: opts.frameOffset }
   }
 
-  const metaParams: Record<string, unknown> = {
-    expression:
-      '(() => { const m = globalThis.__bpLastLocatorMeta || { count: 1, offsetX: 0, offsetY: 0 }; delete globalThis.__bpLastLocatorMeta; return m; })()',
-    returnByValue: true,
+  if (opts.skipMetaRead) {
+    return {
+      objectId: obj.objectId,
+      sessionId: opts.sessionId,
+      frameOffset: opts.frameOffset,
+      count: 1,
+    }
   }
-  if (opts.contextId !== undefined && !opts.sessionId) metaParams.contextId = opts.contextId
+
   const metaRes = await session
     .send<{ result?: { value?: { count: number; offsetX: number; offsetY: number } } }>(
-      'Runtime.evaluate',
-      metaParams,
+      'Runtime.callFunctionOn',
+      {
+        objectId: obj.objectId,
+        functionDeclaration:
+          'function() { const map = globalThis.__bpLocatorMetaMap; const m = map && map.get(this); if (map) map.delete(this); return m || { count: 1, offsetX: 0, offsetY: 0 }; }',
+        returnByValue: true,
+      },
       { sessionId: opts.sessionId },
     )
     .catch(() => null)
@@ -564,7 +682,8 @@ async function evaluateStagesCount(
   if (!val) return 0
   if (val.__bpCrossOrigin && val.remainingStages) {
     const desc = val as CrossOriginHandoff
-    const child = matchChildSession(session, desc)
+    const iframeFrameId = await readCrossOriginIframeFrameId(session, opts)
+    const child = matchChildSession(session, desc, iframeFrameId)
     if (child) {
       return await evaluateStagesCount(session, desc.remainingStages, {
         visibilityMode: opts.visibilityMode,
@@ -595,6 +714,7 @@ export async function queryLocator(
     sessionId?: string
     contextId?: number
     frameOffset?: { x: number; y: number }
+    skipMetaRead?: boolean
   } = {},
 ): Promise<LocatorQueryResult> {
   const stages = splitLocatorChain(rawSelector)
@@ -606,6 +726,7 @@ export async function queryLocator(
     sessionId: options.sessionId,
     contextId: options.contextId,
     frameOffset: options.frameOffset ?? { x: 0, y: 0 },
+    skipMetaRead: options.skipMetaRead,
   })
 }
 

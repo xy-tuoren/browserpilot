@@ -1,7 +1,15 @@
 import { spawn } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { BrowserClientInfo, SessionInfo, TabGroupColor } from '@browserpilot/protocol'
+import type {
+  AgentChatRequest,
+  AgentStreamEvent,
+  AgentTestResult,
+  BrowserClientInfo,
+  DetectedAgentInfo,
+  SessionInfo,
+  TabGroupColor,
+} from '@browserpilot/protocol'
 import {
   isDaemonReachable,
   loadOrCreateDaemonConfig,
@@ -20,7 +28,12 @@ export class DaemonClient {
   }
 
   static async connectOrStart(overrides?: { host?: string; port?: number; token?: string }): Promise<DaemonClient> {
-    const cfg = await loadOrCreateDaemonConfig(overrides)
+    // When caller supplies explicit connection coordinates (e.g. ephemeral test daemon or env override),
+    // avoid overwriting ~/.browserpilot/daemon.json with transient port/token values.
+    const hasExplicitTarget = Boolean(overrides?.host && overrides?.port && overrides?.token)
+    const cfg: DaemonConfigFile = hasExplicitTarget
+      ? { host: overrides!.host!, port: overrides!.port!, token: overrides!.token! }
+      : await loadOrCreateDaemonConfig(overrides)
     if (await isDaemonReachable(cfg)) {
       return new DaemonClient(cfg)
     }
@@ -125,5 +138,52 @@ export class DaemonClient {
       { force },
     )
     return res.results ?? []
+  }
+
+  async listAgents(): Promise<DetectedAgentInfo[]> {
+    const res = await this.request<{ agents: DetectedAgentInfo[] }>('GET', '/api/agents')
+    return res.agents ?? []
+  }
+
+  async testAgent(agentId: string): Promise<AgentTestResult> {
+    return await this.request<AgentTestResult>('POST', '/api/agents/test', { agentId })
+  }
+
+  async streamAgentChat(
+    chatReq: AgentChatRequest,
+    onEvent: (event: AgentStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const res = await fetch(`http://${this.config.host}:${this.config.port}/api/agent/chat`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${this.config.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(chatReq),
+      signal,
+    })
+    if (!res.ok || !res.body) {
+      throw new Error(`Agent chat failed with HTTP ${res.status}`)
+    }
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const chunks = buffer.split('\n\n')
+      buffer = chunks.pop() ?? ''
+      for (const chunk of chunks) {
+        const line = chunk
+          .split('\n')
+          .find((l) => l.startsWith('data:'))
+        if (!line) continue
+        try {
+          onEvent(JSON.parse(line.slice(5).trim()) as AgentStreamEvent)
+        } catch {}
+      }
+    }
   }
 }

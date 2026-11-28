@@ -416,6 +416,7 @@ export async function executeInteractionTool(
       const { feedback } = await tab.runWithFeedback(() =>
         tab.page.fill(String(args.target), String(args.value), {
           clear: args.clear as boolean | undefined,
+          onInputSensitivity: ctx.onInputSensitivity,
           force: Boolean(args.force),
           strict: Boolean(args.strict),
           timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
@@ -452,6 +453,7 @@ export async function executeInteractionTool(
       const { feedback } = await tab.runWithFeedback(() =>
         tab.page.type((args.target as string | undefined) ?? null, String(args.text), {
           delayMs: args.delayMs as number | undefined,
+          onInputSensitivity: ctx.onInputSensitivity,
         }),
       )
       return textResult(`Typed text\n${formatFeedbackSuffix(feedback)}`)

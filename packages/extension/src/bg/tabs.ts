@@ -26,6 +26,34 @@ interface PersistedAttachedTab {
   lastPinnedVar?: string
 }
 
+export function assertUrlAllowed(url: string): void {
+  if (isRestrictedUrl(url)) {
+    throw new Error(`Cannot attach chrome.debugger to restricted URL: ${url}`)
+  }
+  if (/^https?:\/\//i.test(url) && !isUrlAllowedByDomainRules(url, bgState.config.domainRules)) {
+    throw new Error(`Domain blocked by BrowserPilot domain rules: ${url}`)
+  }
+}
+
+export async function assertTabAllowed(tabId: number): Promise<void> {
+  const rules = bgState.config.domainRules
+  if (rules.blockedDomains.length === 0 && rules.allowedDomains.length === 0) return
+  const tab = await chrome.tabs.get(tabId)
+  assertUrlAllowed(tab.url || '')
+  // A navigation may already be in progress while Chrome still reports the old URL.
+  if (tab.pendingUrl) assertUrlAllowed(tab.pendingUrl)
+}
+
+export async function detachDisallowedTabs(): Promise<void> {
+  await Promise.all(Array.from(bgState.attachedTabs.keys()).map(async (tabId) => {
+    try {
+      await assertTabAllowed(tabId)
+    } catch {
+      await detachTab(tabId)
+    }
+  }))
+}
+
 /**
  * Persists lightweight attached-tab metadata to `chrome.storage.session` so MV3
  * Service Worker restarts preserve Tab Group ownership & pinned state without
@@ -200,6 +228,7 @@ export async function restoreAttachedTabsOnBoot(): Promise<void> {
       bgState.attachedTabs.set(t.tabId, {
         tabId: t.tabId,
         attachedAt: saved?.attachedAt ?? Date.now(),
+        lastCommandAt: 0,
         tabGroup,
         tabGroupColor: saved?.tabGroupColor,
         groupedByExtension: saved?.groupedByExtension ?? Boolean(grp?.title),
@@ -214,6 +243,7 @@ export async function restoreAttachedTabsOnBoot(): Promise<void> {
       }
     }
 
+    await detachDisallowedTabs()
     await persistAttachedTabs()
   } catch {
     // Best-effort SW state restoration
@@ -228,7 +258,11 @@ export async function ensureAttached(
     throw new Error('BrowserPilot is paused by user in the extension popup.')
   }
   const existing = bgState.attachedTabs.get(tabId)
-  if (existing) return existing
+  if (existing) {
+    await assertTabAllowed(tabId)
+    existing.lastCommandAt = Date.now()
+    return existing
+  }
 
   const inflight = bgState.inFlightAttaches.get(tabId)
   if (inflight) return inflight
@@ -236,12 +270,8 @@ export async function ensureAttached(
   const task = (async (): Promise<AttachedTabRecord> => {
     const tab = await chrome.tabs.get(tabId)
     const url = tab.url || tab.pendingUrl || ''
-    if (isRestrictedUrl(url)) {
-      throw new Error(`Cannot attach chrome.debugger to restricted URL: ${url}`)
-    }
-    if (url.startsWith('http') && !isUrlAllowedByDomainRules(url, bgState.config.domainRules)) {
-      throw new Error(`Domain blocked by BrowserPilot domain rules: ${url}`)
-    }
+    assertUrlAllowed(url)
+    if (tab.pendingUrl) assertUrlAllowed(tab.pendingUrl)
 
     await removeForeignExtensionIframes(tabId)
 
@@ -259,14 +289,30 @@ export async function ensureAttached(
       }
     }
 
+    const alreadyInUserGroup = tab.groupId !== undefined && tab.groupId >= 0
+    const explicitGroup = options?.tabGroup?.trim() || undefined
+    const effectiveTabGroup =
+      explicitGroup ??
+      (bgState.config.groupTabs && !alreadyInUserGroup && !tab.pinned ? DEFAULT_TAB_GROUP_TITLE : undefined)
+
+    const now = Date.now()
     const rec: AttachedTabRecord = {
       tabId,
-      attachedAt: Date.now(),
-      tabGroup: options?.tabGroup,
+      attachedAt: now,
+      lastCommandAt: now,
+      tabGroup: effectiveTabGroup,
       tabGroupColor: options?.tabGroupColor,
       childSessions: new Set(),
     }
     bgState.attachedTabs.set(tabId, rec)
+
+    // Config or navigation can change while debugger.attach is pending.
+    try {
+      await assertTabAllowed(tabId)
+    } catch (err) {
+      await detachTab(tabId)
+      throw err
+    }
 
     await chrome.debugger
       .sendCommand({ tabId }, 'Target.setAutoAttach', {
@@ -276,8 +322,8 @@ export async function ensureAttached(
       })
       .catch(() => {})
 
-    if (options?.tabGroup) {
-      const gid = await assignTabGroup(tabId, options.tabGroup, options.tabGroupColor)
+    if (effectiveTabGroup && !tab.pinned) {
+      const gid = await assignTabGroup(tabId, effectiveTabGroup, options?.tabGroupColor)
       if (gid !== undefined) {
         rec.groupedByExtension = true
         rec.assignedGroupId = gid

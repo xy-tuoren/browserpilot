@@ -106,6 +106,8 @@ export class NetworkFetchRouter {
   private interceptRules = new Map<string, NetworkInterceptRule>()
   private dynamicRoutes: InternalDynamicRoute[] = []
   private fetchEnabled = false
+  private inFlightRequests = 0
+  private fetchSyncPending = false
   private readonly unsubPaused: () => void
 
   constructor(session: TabCDPSession) {
@@ -116,6 +118,19 @@ export class NetworkFetchRouter {
   }
 
   private async handlePausedRequest(params: Record<string, unknown>): Promise<void> {
+    this.inFlightRequests++
+    try {
+      await this.processPausedRequest(params)
+    } finally {
+      this.inFlightRequests--
+      if (this.inFlightRequests === 0 && this.fetchSyncPending) {
+        this.fetchSyncPending = false
+        await this.syncFetchDomain()
+      }
+    }
+  }
+
+  private async processPausedRequest(params: Record<string, unknown>): Promise<void> {
     const requestId = String(params.requestId ?? '')
     const req = (params.request ?? {}) as {
       url?: string
@@ -359,6 +374,11 @@ export class NetworkFetchRouter {
 
   private async syncFetchDomain(): Promise<void> {
     if (this.interceptRules.size === 0 && this.dynamicRoutes.length === 0) {
+      // Disabling Fetch resumes every paused request, including handlers still awaiting I/O.
+      if (this.inFlightRequests > 0) {
+        this.fetchSyncPending = true
+        return
+      }
       if (this.fetchEnabled) {
         await this.session.send('Fetch.disable').catch(() => {})
         this.fetchEnabled = false

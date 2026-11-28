@@ -127,8 +127,9 @@ function render(state: ExtensionState): void {
       item.className = 'tab-item'
       const meta = document.createElement('div')
       meta.className = 'tab-meta'
-      meta.textContent = tab.title || tab.url || `${t.tabPrefix}${tab.tabId}`
-      meta.title = tab.url
+      const groupPrefix = tab.groupTitle ? `[${tab.groupTitle}] ` : ''
+      meta.textContent = `${groupPrefix}${tab.title || tab.url || `${t.tabPrefix}${tab.tabId}`}`
+      meta.title = `${tab.groupTitle ? `[${tab.groupTitle}] ` : ''}${tab.url}`
       const btn = document.createElement('button')
       btn.className = 'sm'
       btn.textContent = t.detach

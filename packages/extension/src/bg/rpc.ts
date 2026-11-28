@@ -11,12 +11,13 @@ import {
   bgState,
   broadcastUiUpdate,
   getExtensionState,
+  getSingleTabInfo,
   listAllTabs,
   logActivity,
   pushControlBanner,
   saveConfig,
 } from './state.js'
-import { detachTab, ensureAttached, ungroupTabIfManaged } from './tabs.js'
+import { assertTabAllowed, assertUrlAllowed, detachTab, ensureAttached, ungroupTabIfManaged } from './tabs.js'
 
 export async function executeBridgeMethod(method: string, params: Record<string, unknown>): Promise<unknown> {
   switch (method) {
@@ -39,8 +40,15 @@ export async function executeBridgeMethod(method: string, params: Record<string,
       if (bgState.config.autoAttach && !isRestrictedUrl(url)) {
         await ensureAttached(tab.id, { tabGroup, tabGroupColor })
       }
-      const tabs = await listAllTabs()
-      return tabs.find((t) => t.tabId === tab.id) ?? { tabId: tab.id, url, title: tab.title || '', active, attached: true }
+      return (
+        (await getSingleTabInfo(tab.id)) ?? {
+          tabId: tab.id,
+          url,
+          title: tab.title || '',
+          active,
+          attached: bgState.attachedTabs.has(tab.id),
+        }
+      )
     }
 
     case 'tabs.close': {
@@ -70,8 +78,7 @@ export async function executeBridgeMethod(method: string, params: Record<string,
         tabGroup: params.tabGroup as string | undefined,
         tabGroupColor: params.tabGroupColor as TabGroupColor | undefined,
       })
-      const tabs = await listAllTabs()
-      return tabs.find((t) => t.tabId === tabId)
+      return await getSingleTabInfo(tabId)
     }
 
     case 'tabs.detach': {
@@ -205,11 +212,25 @@ export async function executeBridgeMethod(method: string, params: Record<string,
         throw new Error(`Blocked destructive profile-wide CDP command: ${cdpMethod}`)
       }
 
+      if (bgState.config.paused) {
+        throw new Error('BrowserPilot is paused by user in the extension popup.')
+      }
+
+      if (cdpMethod === 'Page.navigate' && typeof cdpParams?.url === 'string') {
+        assertUrlAllowed(cdpParams.url)
+      }
+
       if (!bgState.attachedTabs.has(tabId)) {
         if (!bgState.config.autoAttach) {
           throw new Error(`Tab ${tabId} is not attached and autoAttach is disabled`)
         }
         await ensureAttached(tabId)
+      } else {
+        await assertTabAllowed(tabId)
+      }
+      const activeRec = bgState.attachedTabs.get(tabId)
+      if (activeRec) {
+        activeRec.lastCommandAt = Date.now()
       }
 
       const target: chrome.debugger.DebuggerSession = sessionId ? { tabId, sessionId } : { tabId }
@@ -224,6 +245,10 @@ export async function executeBridgeMethod(method: string, params: Record<string,
 
     case 'extension.getState': {
       return await getExtensionState()
+    }
+
+    case 'extension.getConfig': {
+      return { config: bgState.config }
     }
 
     case 'extension.setConfig': {

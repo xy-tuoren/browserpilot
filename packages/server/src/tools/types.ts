@@ -25,16 +25,22 @@ export interface ToolExecutionResult {
 }
 
 export interface ToolRuntimeContext {
+  /** Enforced by the daemon, never selected from tool arguments. */
+  accessPolicy?: 'full' | 'browser-only'
   getManager(clientId?: string): SessionManager
   listClients(): BrowserClientInfo[]
   registerTraceHtml?: (html: string) => string
 }
 
 export interface ToolDispatchContext {
+  accessPolicy?: ToolRuntimeContext['accessPolicy']
+  validateTab?: (tab: BrowserPilotTab, temporary?: boolean) => Promise<void>
   manager: SessionManager
   sessionId?: string
   explicitTabId?: number
   resolveTab: () => Promise<BrowserPilotTab>
+  /** Per-tool input classification used by extension activity/workflow recording. */
+  onInputSensitivity?: (sensitive: boolean) => void
   registerTraceHtml?: (html: string) => string
 }
 

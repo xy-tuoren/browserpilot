@@ -12,6 +12,7 @@ import {
   type ToolRuntimeContext,
 } from './tools/types.js'
 import { validateAndNormalizeToolArgs } from './tools/validate.js'
+import { BrowserOnlyTabGuard, enforceToolAccessPolicy } from './tools/access-policy.js'
 
 export {
   normalizeNavigationUrl,
@@ -41,6 +42,7 @@ const TOOL_DEFINITION_MAP = new Map<string, ToolDefinition>(TOOL_DEFINITIONS.map
 function buildReplayStepFromTool(
   name: string,
   args: Record<string, unknown>,
+  inputSensitive = true,
 ): { detail?: string; step?: Record<string, unknown> } {
   const target = typeof args.target === 'string' ? args.target : undefined
   switch (name) {
@@ -52,18 +54,20 @@ function buildReplayStepFromTool(
         step: { action: Number(args.clickCount) === 2 ? 'dblclick' : 'click', target },
       }
     case 'browser_fill': {
-      const isSecret = target ? /password|passwd|pwd|secret|token/i.test(target) : false
+      const isSecret = inputSensitive || /password|passwd|pwd|secret|token/i.test(target ?? '')
       const val = String(args.value ?? '')
       return {
         detail: `${target ?? ''} = ${isSecret ? '<REDACTED>' : JSON.stringify(val.slice(0, 48))}`,
         step: isSecret ? undefined : { action: 'fill', target, value: val },
       }
     }
-    case 'browser_type':
+    case 'browser_type': {
+      const isSecret = inputSensitive || /password|passwd|pwd|secret|token/i.test(target ?? '')
       return {
-        detail: `${target ? `${target}: ` : ''}${String(args.text ?? '').slice(0, 48)}`,
-        step: { action: 'type', ...(target ? { target } : {}), text: String(args.text ?? '') },
+        detail: `${target ? `${target}: ` : ''}${isSecret ? '<REDACTED>' : String(args.text ?? '').slice(0, 48)}`,
+        step: isSecret ? undefined : { action: 'type', ...(target ? { target } : {}), text: String(args.text ?? '') },
       }
+    }
     case 'browser_press_key':
       return { detail: String(args.key ?? ''), step: { action: 'press_key', key: String(args.key ?? '') } }
     case 'browser_check':
@@ -122,11 +126,12 @@ function reportToolActivity(
   ok: boolean,
   durationMs: number,
   explicitTabId?: number,
+  inputSensitive = true,
 ): void {
   if (name === 'browser_tabs' || name === 'browser_status' || name === 'browser_frames') return
   const transport = manager.getTransport() as { rpc?: (method: string, params?: Record<string, unknown>) => Promise<unknown> }
   if (typeof transport.rpc !== 'function') return
-  const info = buildReplayStepFromTool(name, args)
+  const info = buildReplayStepFromTool(name, args, !ok || inputSensitive)
   void transport
     .rpc('extension.logActivity', {
       action: name.replace(/^browser_/, ''),
@@ -148,6 +153,8 @@ export async function executeTool(
   let resolvedManager: ReturnType<ToolRuntimeContext['getManager']> | null = null
   let resolvedArgs: Record<string, unknown> = rawArgs
   let resolvedTabId: number | undefined
+  let inputSensitive = true
+  let tabGuard: BrowserOnlyTabGuard | undefined
   try {
     const def = TOOL_DEFINITION_MAP.get(name)
     if (!def) {
@@ -155,6 +162,7 @@ export async function executeTool(
     }
 
     const args = validateAndNormalizeToolArgs(def, rawArgs)
+    enforceToolAccessPolicy(ctx.accessPolicy, name, args)
     resolvedArgs = args
 
     if (name === 'browser_status') {
@@ -181,19 +189,25 @@ export async function executeTool(
       manager = ctx.getManager(clientId)
     }
     resolvedManager = manager
+    if (ctx.accessPolicy === 'browser-only' && manager) tabGuard = new BrowserOnlyTabGuard(manager.getTransport())
     const sessionId = args.sessionId as string | undefined
     const explicitTabId = typeof args.tabId === 'number' ? args.tabId : undefined
     resolvedTabId = explicitTabId
 
     const dispatchCtx: ToolDispatchContext = {
+      accessPolicy: ctx.accessPolicy,
+      validateTab: tabGuard ? (tab, temporary) => tabGuard!.check(tab, !temporary) : undefined,
       manager: manager as ReturnType<ToolRuntimeContext['getManager']>,
       sessionId,
       explicitTabId,
-      resolveTab: () => {
+      resolveTab: async () => {
         const m = manager ?? ctx.getManager(clientId)
-        return m.resolveActiveTab({ tabId: explicitTabId, sessionId })
+        const tab = await m.resolveActiveTab({ tabId: explicitTabId, sessionId })
+        await tabGuard?.check(tab)
+        return tab
       },
       registerTraceHtml: ctx.registerTraceHtml,
+      onInputSensitivity: (sensitive) => { inputSensitive = sensitive },
     }
 
     const result =
@@ -203,19 +217,22 @@ export async function executeTool(
       (await executeContextTool(dispatchCtx, name, args))
 
     if (result) {
+      await tabGuard?.verify()
       if (manager) {
-        reportToolActivity(manager, name, args, !result.isError, Date.now() - startedAt, explicitTabId)
+        reportToolActivity(manager, name, args, !result.isError, Date.now() - startedAt, explicitTabId, inputSensitive)
       }
       return result
     }
     return { content: [{ type: 'text', text: `Unknown tool: ${name}` }], isError: true }
   } catch (err) {
     if (resolvedManager) {
-      reportToolActivity(resolvedManager, name, resolvedArgs, false, Date.now() - startedAt, resolvedTabId)
+      reportToolActivity(resolvedManager, name, resolvedArgs, false, Date.now() - startedAt, resolvedTabId, inputSensitive)
     }
     return {
       content: [{ type: 'text', text: `Error executing ${name}: ${err instanceof Error ? err.message : String(err)}` }],
       isError: true,
     }
+  } finally {
+    tabGuard?.dispose()
   }
 }

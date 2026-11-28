@@ -1,5 +1,6 @@
 import type { TabCDPSession } from '../cdp-client.js'
 import { sleep } from '../wait.js'
+import { releaseResolvedElement } from './actionability.js'
 import type {
   EmulateOptions,
   InitScriptEntry,
@@ -41,6 +42,59 @@ export async function evaluateInPage<T = unknown>(
   return res.result?.value as T
 }
 
+interface ScrollContainerMetrics {
+  x: number
+  y: number
+  scrollX: number
+  scrollY: number
+  maxScrollX: number
+  maxScrollY: number
+  container: string
+}
+
+const PROBE_TARGET_SCROLL_FN = `function(horizontal) {
+  const doc = this.ownerDocument || document;
+  const win = doc.defaultView || window;
+  const vw = win.innerWidth || doc.documentElement.clientWidth || 1280;
+  const vh = win.innerHeight || doc.documentElement.clientHeight || 720;
+  let cur = this;
+  while (cur && cur !== doc.body && cur !== doc.documentElement) {
+    const maxY = Math.max(0, (cur.scrollHeight || 0) - (cur.clientHeight || 0));
+    const maxX = Math.max(0, (cur.scrollWidth || 0) - (cur.clientWidth || 0));
+    if (maxY > 1 || maxX > 1) {
+      const st = win.getComputedStyle(cur);
+      const canY = maxY > 1 && /(auto|scroll|overlay)/.test(st.overflowY);
+      const canX = maxX > 1 && /(auto|scroll|overlay)/.test(st.overflowX);
+      if ((horizontal && canX) || (!horizontal && canY) || (!horizontal && !canY && canX) || (horizontal && !canX && canY)) {
+        const r = cur.getBoundingClientRect();
+        const id = cur.id ? '#' + cur.id : '';
+        return {
+          x: Math.round(r.left + r.width / 2),
+          y: Math.round(r.top + r.height / 2),
+          scrollX: Math.round(cur.scrollLeft),
+          scrollY: Math.round(cur.scrollTop),
+          maxScrollX: Math.round(maxX),
+          maxScrollY: Math.round(maxY),
+          container: (cur.tagName || 'div').toLowerCase() + id,
+        };
+      }
+    }
+    cur = cur.parentElement;
+  }
+  const docEl = doc.scrollingElement || doc.documentElement;
+  const docMaxY = Math.max(0, (docEl?.scrollHeight || 0) - vh);
+  const docMaxX = Math.max(0, (docEl?.scrollWidth || 0) - vw);
+  return {
+    x: Math.round(vw / 2),
+    y: Math.round(vh / 2),
+    scrollX: Math.round(win.scrollX || docEl?.scrollLeft || 0),
+    scrollY: Math.round(win.scrollY || docEl?.scrollTop || 0),
+    maxScrollX: Math.round(docMaxX),
+    maxScrollY: Math.round(docMaxY),
+    container: 'window',
+  };
+}`
+
 export async function probeAndScrollPage(
   deps: {
     session: TabCDPSession
@@ -55,6 +109,7 @@ export async function probeAndScrollPage(
     deltaY?: number
     direction?: 'up' | 'down' | 'left' | 'right'
     amount?: number
+    settleMs?: number
   },
 ): Promise<ScrollResult> {
   const amount = options.amount ?? 500
@@ -64,8 +119,10 @@ export async function probeAndScrollPage(
   else if (options.direction === 'up') dy = -amount
   else if (options.direction === 'right') dx = amount
   else if (options.direction === 'left') dx = -amount
+  const isHorizontal = (options.direction === 'left' || options.direction === 'right') || (dx !== 0 && dy === 0)
+  const settleMs = options.settleMs ?? 80
 
-  await deps.session.transport
+  void deps.session.transport
     .setControlBanner?.(deps.tabId, {
       active: true,
       status: `Scrolling ${options.direction ?? (dy >= 0 ? 'down' : 'up')}`,
@@ -73,38 +130,38 @@ export async function probeAndScrollPage(
     })
     .catch(() => {})
 
-  const probeMainScrollContainer = async () => {
-    return await deps.evaluate<{
-      x: number
-      y: number
-      scrollX: number
-      scrollY: number
-      maxScrollY: number
-      container: string
-    }>(`(() => {
+  const probeMainScrollContainer = async (): Promise<ScrollContainerMetrics> => {
+    return await deps.evaluate<ScrollContainerMetrics>(`(() => {
       const vw = window.innerWidth || 1280;
       const vh = window.innerHeight || 720;
       const docEl = document.scrollingElement || document.documentElement;
       const docMaxY = Math.max(0, (docEl?.scrollHeight || 0) - vh);
-      if (docMaxY > 24) {
+      const docMaxX = Math.max(0, (docEl?.scrollWidth || 0) - vw);
+      const horiz = ${JSON.stringify(isHorizontal)};
+      if ((!horiz && docMaxY > 24) || (horiz && docMaxX > 24)) {
         return {
           x: Math.round(vw / 2),
           y: Math.round(vh / 2),
           scrollX: Math.round(window.scrollX || docEl.scrollLeft || 0),
           scrollY: Math.round(window.scrollY || docEl.scrollTop || 0),
+          maxScrollX: Math.round(docMaxX),
           maxScrollY: Math.round(docMaxY),
           container: 'window',
         };
       }
       let best = null;
       let bestArea = 0;
-      for (const el of document.querySelectorAll('main, [role="main"], section, article, div')) {
-        const st = getComputedStyle(el);
-        if (!/(auto|scroll|overlay)/.test(st.overflowY)) continue;
+      const candidates = document.querySelectorAll('main, [role="main"], section, article, aside, nav, ul, ol, table, [role="grid"], [role="listbox"], div');
+      for (const el of candidates) {
+        // Cheap geometry pre-check skips >98% of non-scrollable nodes before getComputedStyle
         const maxY = el.scrollHeight - el.clientHeight;
-        if (maxY <= 24) continue;
+        const maxX = el.scrollWidth - el.clientWidth;
+        if ((!horiz && maxY <= 24) || (horiz && maxX <= 24)) continue;
+        const st = getComputedStyle(el);
+        const ov = horiz ? st.overflowX : st.overflowY;
+        if (!/(auto|scroll|overlay)/.test(ov)) continue;
         const r = el.getBoundingClientRect();
-        if (r.width < 160 || r.height < 160) continue;
+        if (r.width < 120 || r.height < 120) continue;
         const visW = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
         const visH = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
         const area = visW * visH;
@@ -116,7 +173,8 @@ export async function probeAndScrollPage(
             y: Math.round(Math.max(r.top, 0) + visH / 2),
             scrollX: Math.round(el.scrollLeft),
             scrollY: Math.round(el.scrollTop),
-            maxScrollY: Math.round(maxY),
+            maxScrollX: Math.round(Math.max(0, maxX)),
+            maxScrollY: Math.round(Math.max(0, maxY)),
             container: el.tagName.toLowerCase() + id,
           };
         }
@@ -126,34 +184,63 @@ export async function probeAndScrollPage(
         y: Math.round(vh / 2),
         scrollX: Math.round(window.scrollX || 0),
         scrollY: Math.round(window.scrollY || 0),
+        maxScrollX: Math.round(docMaxX),
         maxScrollY: Math.round(docMaxY),
         container: 'window',
       };
     })()`)
   }
 
-  const before = await probeMainScrollContainer()
-  if (options.target) {
-    const el = await deps.resolveElement(options.target)
-    if (dx !== 0 || dy !== 0) {
-      await deps.wheel(dx, dy, el.center)
-      await sleep(120)
-    }
-  } else {
-    await deps.wheel(dx, dy, { x: before.x, y: before.y })
-    await sleep(120)
+  const probeTargetScrollContainer = async (el: ResolvedElement): Promise<ScrollContainerMetrics | null> => {
+    const res = await deps.session
+      .send<{ result?: { value?: ScrollContainerMetrics } }>(
+        'Runtime.callFunctionOn',
+        {
+          objectId: el.objectId,
+          arguments: [{ value: isHorizontal }],
+          returnByValue: true,
+          functionDeclaration: PROBE_TARGET_SCROLL_FN,
+        },
+        { sessionId: el.sessionId },
+      )
+      .catch(() => null)
+    return res?.result?.value ?? null
   }
 
-  const after = await probeMainScrollContainer()
+  let before: ScrollContainerMetrics
+  let after: ScrollContainerMetrics
+  if (options.target) {
+    const el = await deps.resolveElement(options.target)
+    try {
+      before = (await probeTargetScrollContainer(el)) ?? (await probeMainScrollContainer())
+      if (dx !== 0 || dy !== 0) {
+        await deps.wheel(dx, dy, el.center)
+        if (settleMs > 0) await sleep(settleMs)
+      }
+      after = (await probeTargetScrollContainer(el)) ?? (await probeMainScrollContainer())
+    } finally {
+      releaseResolvedElement(deps.session, el)
+    }
+  } else {
+    before = await probeMainScrollContainer()
+    await deps.wheel(dx, dy, { x: before.x, y: before.y })
+    if (settleMs > 0) await sleep(settleMs)
+    after = await probeMainScrollContainer()
+  }
+
   const percentY = after.maxScrollY > 0 ? Math.min(100, Math.round((after.scrollY / after.maxScrollY) * 100)) : 100
+  const atTop = isHorizontal ? after.scrollX <= 1 : after.scrollY <= 1
+  const atBottom = isHorizontal
+    ? after.maxScrollX <= 1 || after.scrollX >= after.maxScrollX - 2
+    : after.maxScrollY <= 1 || after.scrollY >= after.maxScrollY - 2
   return {
     scrolled: after.scrollY !== before.scrollY || after.scrollX !== before.scrollX,
     scrollX: after.scrollX,
     scrollY: after.scrollY,
     maxScrollY: after.maxScrollY,
     percentY,
-    atTop: after.scrollY <= 1,
-    atBottom: after.maxScrollY <= 1 || after.scrollY >= after.maxScrollY - 2,
+    atTop,
+    atBottom,
     container: after.container,
   }
 }
@@ -165,6 +252,7 @@ export async function scrollPageUntilTarget(
       target?: string
       direction?: 'up' | 'down' | 'left' | 'right'
       amount?: number
+      settleMs?: number
     }) => Promise<ScrollResult>
   },
   target: string,
@@ -173,7 +261,7 @@ export async function scrollPageUntilTarget(
   const direction = options.direction ?? 'down'
   const amount = options.amount ?? 550
   const maxScrolls = Math.max(1, Math.min(100, options.maxScrolls ?? 20))
-  const delayMs = Math.max(20, options.delayMs ?? 150)
+  const delayMs = Math.max(20, options.delayMs ?? 110)
 
   if (await deps.resolveTargetNow(target)) {
     return { found: true, attempts: 0 }
@@ -182,12 +270,14 @@ export async function scrollPageUntilTarget(
   let lastScroll: ScrollResult | undefined
   let stalledCount = 0
   for (let i = 1; i <= maxScrolls; i++) {
+    // Let scroll() own the single post-wheel settle wait so `after` reads the committed scroll position
+    // and lazy-load listeners fire before we probe for the target — zero double-sleeping.
     lastScroll = await deps.scroll({
       target: options.container,
       direction,
       amount,
+      settleMs: delayMs,
     })
-    await sleep(delayMs)
 
     if (await deps.resolveTargetNow(target)) {
       return { found: true, attempts: i, lastScroll }
@@ -195,15 +285,15 @@ export async function scrollPageUntilTarget(
 
     const hitEdge =
       !lastScroll.scrolled ||
-      (direction === 'down' && lastScroll.atBottom) ||
-      (direction === 'up' && lastScroll.atTop)
+      ((direction === 'down' || direction === 'right') && lastScroll.atBottom) ||
+      ((direction === 'up' || direction === 'left') && lastScroll.atTop)
     if (hitEdge) {
       stalledCount++
       // Allow one extra settle scroll for infinite-scroll / virtualized feeds fetching the next page
       if (stalledCount >= 2) {
         return { found: false, attempts: i, lastScroll }
       }
-      await sleep(Math.max(delayMs, 250))
+      await sleep(Math.max(delayMs, 220))
       if (await deps.resolveTargetNow(target)) {
         return { found: true, attempts: i, lastScroll }
       }

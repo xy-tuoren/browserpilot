@@ -3,7 +3,7 @@ import path from 'node:path'
 import { createDemoVideo, renderTraceViewerHtml, type ExecSandboxMode, type PdfOptions } from '@browserpilot/core'
 import type { TraceData } from '@browserpilot/protocol'
 import { runSingleReplayStep, type ReplayFlowStep, type ReplayToolCaller } from '../cli/replay.js'
-import { addSchedule, executeScheduledTask, listSchedules, removeSchedule } from '../scheduler.js'
+import { addSchedule, executeScheduledTask, listSchedules, removeSchedule, toggleSchedule } from '../scheduler.js'
 import {
   clearSiteMemories,
   deleteShortcut,
@@ -211,13 +211,16 @@ export const CONTEXT_TOOL_DEFINITIONS: ToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'add', 'remove', 'run_now'] },
-        name: { type: 'string', description: 'Task name (or id for remove / run_now)' },
-        id: { type: 'string', description: 'Task ID for remove / run_now' },
+        action: { type: 'string', enum: ['list', 'add', 'remove', 'toggle', 'run_now'] },
+        name: { type: 'string', description: 'Task name (or id for remove / toggle / run_now)' },
+        id: { type: 'string', description: 'Task ID for remove / toggle / run_now' },
         every: { type: 'string', description: 'Recurring interval (e.g. "15m", "1h", "24h")' },
         flowPath: { type: 'string', description: 'Path to a workflow flow.json file' },
         shortcut: { type: 'string', description: 'Name of a saved BrowserPilot shortcut to run' },
         code: { type: 'string', description: 'Inline BrowserPilot exec JS code to run' },
+        agentPrompt: { type: 'string', description: 'Natural-language prompt to run via a local CLI agent (ACP/JSONL/Stdio)' },
+        agentId: { type: 'string', description: 'Optional local CLI agent adapter ID (e.g. "agy-acp", "claude-code")' },
+        enabled: { type: 'boolean', description: 'Explicit enabled state when action=toggle' },
         headless: { type: 'boolean', description: 'Run in isolated headless Chrome (default true)' },
       },
       required: ['action'],
@@ -625,9 +628,17 @@ export async function executeContextTool(
           flowPath: typeof args.flowPath === 'string' ? args.flowPath : undefined,
           shortcut: typeof args.shortcut === 'string' ? args.shortcut : undefined,
           code: typeof args.code === 'string' ? args.code : undefined,
+          agentPrompt: typeof args.agentPrompt === 'string' ? args.agentPrompt : undefined,
+          agentId: typeof args.agentId === 'string' ? args.agentId : undefined,
           headless: args.headless !== false,
         })
         return textResult(`Scheduled task "${task.name}" [${task.id}] every ${task.every}`, { task })
+      }
+      if (action === 'toggle') {
+        const key = String(args.id ?? args.name ?? '')
+        const task = await toggleSchedule(key, typeof args.enabled === 'boolean' ? args.enabled : undefined)
+        if (!task) throw new Error(`Scheduled task "${key}" not found`)
+        return textResult(`Scheduled task "${task.name}" is now ${task.enabled ? 'enabled' : 'disabled'}`, { task })
       }
       if (action === 'remove') {
         const key = String(args.id ?? args.name ?? '')

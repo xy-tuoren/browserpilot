@@ -1,16 +1,37 @@
 import type { BrowserPilotTab } from '@browserpilot/core'
-import { classifyActionRisk, type ApprovalMode, type ExtensionConfig } from '@browserpilot/protocol'
-import { addTrustedDomain, isUrlTrustedForApproval } from '../shortcuts-memory.js'
+import { classifyActionRisk, matchesDomainPattern, type ApprovalMode, type ExtensionConfig } from '@browserpilot/protocol'
+import { addTrustedDomain, isUrlTrustedForApproval, normalizeMemoryDomain } from '../shortcuts-memory.js'
 
 async function readExtensionConfig(tab: BrowserPilotTab): Promise<ExtensionConfig | null> {
-  const extRpc = (
-    tab.session.transport as {
-      rpc?: (method: string, params?: Record<string, unknown>) => Promise<{ config?: ExtensionConfig } | null>
-    }
-  ).rpc
-  if (typeof extRpc !== 'function') return null
-  const st = await extRpc.call(tab.session.transport, 'extension.getState').catch(() => null)
+  const transport = tab.session.transport as {
+    getExtensionConfig?: () => Promise<ExtensionConfig | null>
+    rpc?: (method: string, params?: Record<string, unknown>) => Promise<{ config?: ExtensionConfig } | null>
+  }
+  if (typeof transport.getExtensionConfig === 'function') {
+    return await transport.getExtensionConfig().catch(() => null)
+  }
+  if (typeof transport.rpc !== 'function') return null
+  try {
+    const cfgRes = await transport.rpc('extension.getConfig')
+    if (cfgRes?.config) return cfgRes.config
+  } catch {
+    // Fallback for legacy/mock transports implementing only extension.getState
+  }
+  const st = await transport.rpc('extension.getState').catch(() => null)
   return st?.config ?? null
+}
+
+function resolveModeFromConfig(cfg: ExtensionConfig | null, explicit?: ApprovalMode): ApprovalMode {
+  if (explicit === 'off' || explicit === 'high-risk' || explicit === 'strict') {
+    return explicit
+  }
+  const envRaw = (process.env.BROWSERPILOT_APPROVAL_MODE || '').trim().toLowerCase()
+  if (envRaw === 'high-risk' || envRaw === 'strict' || envRaw === 'off') {
+    return envRaw
+  }
+  const m = cfg?.approvalMode
+  if (m === 'high-risk' || m === 'strict') return m
+  return 'off'
 }
 
 export async function resolveApprovalMode(
@@ -25,9 +46,7 @@ export async function resolveApprovalMode(
     return envRaw
   }
   const cfg = await readExtensionConfig(tab)
-  const m = cfg?.approvalMode
-  if (m === 'high-risk' || m === 'strict') return m
-  return 'off'
+  return resolveModeFromConfig(cfg, explicit)
 }
 
 export async function enforceActionApproval(
@@ -39,16 +58,33 @@ export async function enforceActionApproval(
     explicitMode?: ApprovalMode
   },
 ): Promise<void> {
-  const mode = await resolveApprovalMode(tab, input.explicitMode)
+  const hasExplicitOrEnv =
+    input.explicitMode === 'off' ||
+    input.explicitMode === 'high-risk' ||
+    input.explicitMode === 'strict' ||
+    ['off', 'high-risk', 'strict'].includes((process.env.BROWSERPILOT_APPROVAL_MODE || '').trim().toLowerCase())
+
+  let extCfg: ExtensionConfig | null = hasExplicitOrEnv ? null : await readExtensionConfig(tab)
+  const mode = resolveModeFromConfig(extCfg, input.explicitMode)
   if (mode === 'off') return
 
-  const [meta, extCfg] = await Promise.all([
+  const [meta, loadedCfg] = await Promise.all([
     tab.page.getUrlAndTitle().catch(() => ({ url: '', title: '' })),
-    readExtensionConfig(tab),
+    extCfg ? Promise.resolve(extCfg) : readExtensionConfig(tab),
   ])
+  extCfg = loadedCfg
 
-  // Honor per-site "Trust This Site" memory (synced between ~/.browserpilot/trusted-domains.json and extension config)
-  if (await isUrlTrustedForApproval(meta.url, extCfg?.domainRules?.trustedDomains ?? [])) {
+  // Each extension profile owns its trust decisions. Local trust is only used for
+  // direct CDP connections, so revocation in one profile cannot be undone by disk state.
+  const transport = tab.session.transport as {
+    getExtensionConfig?: unknown
+    rpc?: unknown
+  }
+  const usesExtensionConfig = typeof transport.getExtensionConfig === 'function' || typeof transport.rpc === 'function'
+  const trusted = usesExtensionConfig
+    ? (extCfg?.domainRules?.trustedDomains ?? []).some((domain) => matchesDomainPattern(meta.url, domain))
+    : await isUrlTrustedForApproval(meta.url)
+  if (trusted) {
     return
   }
 
@@ -98,23 +134,26 @@ export async function enforceActionApproval(
 
   if (res.trustSite && (res.hostname || meta.url)) {
     const host = res.hostname || meta.url
-    const updatedLocal = await addTrustedDomain(host).catch(() => [])
-    // Sync trusted domain into Chrome Extension config so it appears & can be revoked in Side Panel Security tab
+    // Keep extension trust profile-scoped; importing the shared local list here
+    // would restore previously revoked sites whenever any other site is trusted.
     const extRpc = (
       tab.session.transport as {
         rpc?: (method: string, params?: Record<string, unknown>) => Promise<unknown>
       }
     ).rpc
     if (typeof extRpc === 'function' && extCfg) {
-      const mergedTrusted = Array.from(new Set([...(extCfg.domainRules?.trustedDomains ?? []), ...updatedLocal]))
+      const currentCfg = (await readExtensionConfig(tab)) ?? extCfg
+      const mergedTrusted = Array.from(new Set([...(currentCfg.domainRules?.trustedDomains ?? []), normalizeMemoryDomain(host)]))
       await extRpc
         .call(tab.session.transport, 'extension.setConfig', {
           domainRules: {
-            ...extCfg.domainRules,
+            ...currentCfg.domainRules,
             trustedDomains: mergedTrusted,
           },
         })
         .catch(() => {})
+    } else if (!usesExtensionConfig) {
+      await addTrustedDomain(host).catch(() => [])
     }
   }
 }

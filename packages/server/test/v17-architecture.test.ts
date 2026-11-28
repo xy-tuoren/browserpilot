@@ -11,6 +11,7 @@ import {
   buildLinuxSystemdUnit,
   buildMacLaunchAgentPlist,
   buildWindowsStartupScript,
+  CAPABILITY_GROUP_TOOLS,
   CORE_MCP_TOOL_NAMES,
   executeTool,
   getNativeMessagingHostDirs,
@@ -31,11 +32,14 @@ const repoRoot = path.resolve(serverRoot, '..', '..')
 function createMockExtensionChannel() {
   const msgHandlers = new Set<(m: BridgeMessage) => void>()
   const closeHandlers = new Set<() => void>()
+  const detachedIds: number[] = []
+  const rpcLog: string[] = []
 
   const channel: ExtensionChannel = {
     send(msg: BridgeMessage) {
       if (msg.type === 'request') {
         const req = msg as BridgeRequest
+        rpcLog.push(req.method)
         queueMicrotask(() => {
           let result: unknown = {}
           if (req.method === 'tabs.attach') {
@@ -47,18 +51,40 @@ function createMockExtensionChannel() {
               active: true,
               attached: true,
             }
+          } else if (req.method === 'tabs.detach') {
+            detachedIds.push(Number(req.params?.tabId))
+            result = { detached: true }
           } else if (req.method === 'tabs.list') {
             result = {
               tabs: [
                 { tabId: 101, url: 'https://example.com/101', title: '101', active: true, attached: true },
                 { tabId: 102, url: 'https://example.com/102', title: '102', active: false, attached: true },
                 { tabId: 103, url: 'https://example.com/103', title: '103', active: false, attached: true },
+                { tabId: 104, url: 'https://example.com/104', title: '104', active: false, attached: false },
               ],
             }
           } else if (req.method === 'cdp.send') {
             const cdpMethod = String(req.params?.method ?? '')
             if (cdpMethod === 'Runtime.evaluate') {
-              result = { result: { value: { url: 'https://example.com', title: 'Example' } } }
+              result = {
+                result: {
+                  value: {
+                    url: 'https://example.com',
+                    title: 'Example',
+                    headings: ['Heading 1'],
+                    snippet: 'Summary text',
+                  },
+                },
+              }
+            }
+          } else if (req.method === 'extension.getConfig') {
+            result = {
+              config: {
+                approvalMode: 'off',
+                autoAttach: true,
+                paused: false,
+                domainRules: { blockedDomains: [], allowedDomains: [] },
+              },
             }
           } else if (req.method === 'extension.reload') {
             result = { reloaded: true }
@@ -84,6 +110,8 @@ function createMockExtensionChannel() {
 
   return {
     channel,
+    detachedIds,
+    rpcLog,
     emitBridgeEvent(event: string, params: Record<string, unknown>) {
       for (const h of msgHandlers) {
         h({ type: 'event', event, params })
@@ -206,9 +234,66 @@ describe('v1.7 Architecture, Schema Validation, Lifecycle GC, Windows Host & Typ
     expect(shadowedLocal.error).toBeUndefined()
     expect(shadowedLocal.returnValue).toBe(99)
 
+    // 4b. Restricted exec guardrail blocks host modules AND dynamic eval/Function codegen while allowing normal JS
+    const blockedFs = await manager.exec('guard-r', `require('fs')`, { sandboxMode: 'restricted' })
+    expect(blockedFs.error).toContain('Blocked module "fs"')
+
+    const blockedEval = await manager.exec('guard-r', `eval('1 + 1')`, { sandboxMode: 'restricted' })
+    expect(blockedEval.error).toMatch(/Code generation from strings disallowed/i)
+
+    const blockedFnCtor = await manager.exec(
+      'guard-r',
+      `const F = ({}).constructor.constructor; return F('return process')()`,
+      { sandboxMode: 'restricted' },
+    )
+    expect(blockedFnCtor.error).toMatch(/Code generation from strings disallowed/i)
+
+    const normalRestricted = await manager.exec('guard-r', `return [1, 2, 3].map((x) => x * 2)`, {
+      sandboxMode: 'restricted',
+    })
+    expect(normalRestricted.error).toBeUndefined()
+    expect(normalRestricted.returnValue).toEqual([2, 4, 6])
+
     // 5. Extension idle reload RPC works cleanly over ExtensionBridgeTransport
     const reloadRes = await transport.reloadExtension({ force: false })
     expect(reloadRes.reloaded).toBe(true)
+
+    // 6. readTabsContext auto-detaches previously-unattached tabs (tab 104) while keeping already-attached tabs (tab 103)
+    const readRes = await manager.readTabsContext({ tabIds: [103, 104], mode: 'summary' })
+    expect(readRes.tabs).toHaveLength(2)
+    expect(mock.detachedIds).toContain(104)
+    expect(mock.detachedIds).not.toContain(103)
+    expect(manager.getAttachedTabCount()).toBe(1)
+
+    // 7. Batch-1 RPC waterfall elimination:
+    //    - config.updated populates ExtensionBridgeTransport config cache (0 extra RPCs)
+    //    - getOrAttachTab skips redundant tabs.attach on already-attached initialized tabs
+    //    - runWithFeedback tracks opened tabs via tab.created event with 0 tabs.list RPCs
+    mock.emitBridgeEvent('config.updated', {
+      approvalMode: 'off',
+      paused: false,
+      config: {
+        approvalMode: 'off',
+        autoAttach: true,
+        paused: false,
+        domainRules: { blockedDomains: [], allowedDomains: [] },
+      },
+    })
+    const tab103 = await manager.getOrAttachTab(103)
+    const rpcStart = mock.rpcLog.length
+    const cachedCfg = await transport.getExtensionConfig()
+    expect(cachedCfg?.approvalMode).toBe('off')
+    await manager.getOrAttachTab(103)
+    const { feedback } = await tab103.runWithFeedback(async () => {
+      mock.emitBridgeEvent('tab.created', { tabId: 205, openerTabId: 103, url: 'https://example.com/pop', title: 'Pop' })
+      return 'ok'
+    }, { settle: false })
+    const newRpcs = mock.rpcLog.slice(rpcStart)
+    expect(newRpcs).not.toContain('extension.getState')
+    expect(newRpcs).not.toContain('extension.getConfig')
+    expect(newRpcs).not.toContain('tabs.attach')
+    expect(newRpcs).not.toContain('tabs.list')
+    expect(feedback.openedTabIds).toEqual([205])
 
     manager.dispose()
     await transport.close()
@@ -339,12 +424,32 @@ describe('v1.7 Architecture, Schema Validation, Lifecycle GC, Windows Host & Typ
     ])
     expect(verOut).toContain('packages/server/package.json')
 
-    // 2. Single-source skill doc includes all 59 tools + codegen + trace + run + find + gif
+    // 2. Single-source skill doc & README tool matrices stay 100% synchronized with all 59 registered tools
     expect(TOOL_DEFINITIONS.length).toBe(59)
     expect(BROWSERPILOT_SKILL_DOC).toContain('59 MCP tools')
     expect(BROWSERPILOT_SKILL_DOC).toContain('browserpilot codegen')
     expect(BROWSERPILOT_SKILL_DOC).toContain('browserpilot run')
     expect(BROWSERPILOT_SKILL_DOC).toContain('browserpilot trace')
+
+    // Every TOOL_DEFINITION must belong to exactly one tier (core or one capability group)
+    const groupedToolNames = new Set<string>(CORE_MCP_TOOL_NAMES)
+    for (const groupSet of Object.values(CAPABILITY_GROUP_TOOLS)) {
+      for (const toolName of groupSet) {
+        expect(groupedToolNames.has(toolName)).toBe(false)
+        groupedToolNames.add(toolName)
+      }
+    }
+    const registeredToolNames = new Set(TOOL_DEFINITIONS.map((t) => t.name))
+    expect(groupedToolNames).toEqual(registeredToolNames)
+
+    const readmeEn = await fs.readFile(path.join(repoRoot, 'README.md'), 'utf8')
+    const readmeZh = await fs.readFile(path.join(repoRoot, 'README.zh-CN.md'), 'utf8')
+    for (const toolName of registeredToolNames) {
+      expect(readmeEn).toContain(toolName)
+      expect(readmeZh).toContain(toolName)
+    }
+    expect(readmeEn).not.toMatch(/\b53 Tools\b|\b19-tool\b/)
+    expect(readmeZh).not.toMatch(/共 53 个工具|19 个低 Token 核心工具/)
 
     // 3. Extension content-script.js is bundled as an IIFE with idempotent __browserpilotContentBooted guard
     const contentJs = await fs.readFile(

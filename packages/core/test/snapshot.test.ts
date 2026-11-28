@@ -132,6 +132,38 @@ describe('Snapshot & Wait helpers', () => {
     expect(Object.keys(result.refs)).toEqual(['e1', 'e2'])
   })
 
+  it('reuses existing [eN] refs for unchanged backendDOMNodeIds and assigns monotonic new IDs when new controls appear', () => {
+    const initialNodes: RawAXNode[] = [
+      { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'App' }, childIds: ['2', '3'] },
+      { nodeId: '2', role: { value: 'button' }, name: { value: 'Save' }, backendDOMNodeId: 701 },
+      { nodeId: '3', role: { value: 'button' }, name: { value: 'Cancel' }, backendDOMNodeId: 702 },
+    ]
+    const first = formatAXTree(initialNodes)
+    expect(first.lines).toEqual(['- [e1] button "Save"', '- [e2] button "Cancel"'])
+
+    const existingLookup = new Map<string, string>([
+      [':701', 'e1'],
+      [':702', 'e2'],
+    ])
+    // A new banner button is inserted BEFORE Save & Cancel
+    const updatedNodes: RawAXNode[] = [
+      { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'App' }, childIds: ['9', '2', '3'] },
+      { nodeId: '9', role: { value: 'button' }, name: { value: 'Dismiss Banner' }, backendDOMNodeId: 799 },
+      { nodeId: '2', role: { value: 'button' }, name: { value: 'Save' }, backendDOMNodeId: 701 },
+      { nodeId: '3', role: { value: 'button' }, name: { value: 'Cancel' }, backendDOMNodeId: 702 },
+    ]
+    const second = formatAXTree(updatedNodes, {
+      startingRefIndex: first.nextRefIndex,
+      existingRefByBackendKey: existingLookup,
+    })
+    expect(second.lines).toEqual([
+      '- [e3] button "Dismiss Banner"',
+      '- [e1] button "Save"',
+      '- [e2] button "Cancel"',
+    ])
+    expect(second.nextRefIndex).toBe(4)
+  })
+
   it('identifies ignored analytics/ad and long-polling URLs for smart waitForPageLoad', () => {
     expect(isIgnoredAnalyticsUrl('https://www.google-analytics.com/g/collect?v=2')).toBe(true)
     expect(isIgnoredAnalyticsUrl('https://cdn.sentry.io/api/1/envelope')).toBe(true)

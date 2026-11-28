@@ -144,10 +144,8 @@ export async function runSingleReplayStep(
       const expected = String(step.value ?? step.text ?? '')
       await call('browser_wait', { selector: target, state: 'visible', timeoutMs: step.timeoutMs ?? 5_000 })
       const evalRes = await call('browser_evaluate', {
-        expression: `(() => {
-          const el = document.querySelector(${JSON.stringify(target)});
-          return el ? ((el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim()) : null;
-        })()`,
+        target,
+        expression: `function() { return (this.innerText || this.textContent || '').replace(/\\s+/g, ' ').trim(); }`,
       })
       const actual = evalRes.content.map((c) => c.text ?? '').join('').trim()
       if (!actual.includes(expected)) {
@@ -160,10 +158,8 @@ export async function runSingleReplayStep(
       const expected = String(step.value ?? '')
       await call('browser_wait', { selector: target, state: 'visible', timeoutMs: step.timeoutMs ?? 5_000 })
       const evalRes = await call('browser_evaluate', {
-        expression: `(() => {
-          const el = document.querySelector(${JSON.stringify(target)});
-          return el && 'value' in el ? String(el.value) : null;
-        })()`,
+        target,
+        expression: `function() { return this.isContentEditable ? (this.innerText ?? '') : ('value' in this ? String(this.value) : null); }`,
       })
       const actual = evalRes.content.map((c) => c.text ?? '').join('').trim()
       if (actual !== expected) {

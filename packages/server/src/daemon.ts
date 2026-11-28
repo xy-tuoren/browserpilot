@@ -19,8 +19,18 @@ import {
   type ExtensionHelloMessage,
   type TabGroupColor,
 } from '@browserpilot/protocol'
+import { AgentRunner } from './agent/index.js'
 import { loadOrCreateDaemonConfig, writeDaemonRuntimeInfo, type DaemonConfigFile } from './config.js'
-import { getStableExtensionDir } from './native-install.js'
+import { handleExtendedDaemonRoutes } from './daemon-routes.js'
+import {
+  DEFAULT_MAX_HTTP_BODY_BYTES,
+  HttpRequestError,
+  isAllowedCorsOrigin,
+  readJsonBodyWithLimit,
+} from './http-utils.js'
+import { createMountedMcpHttpHandler, resolveMcpToolDefinitions, type MountedMcpHttpHandler } from './mcp.js'
+import { browserOnlyToolDefinitions, isNonWebNavigation } from './tools/access-policy.js'
+import { computeChromeExtensionId, getStableExtensionDir } from './native-install.js'
 import { addSchedule, DaemonScheduler, listSchedules, removeSchedule } from './scheduler.js'
 import { executeTool, type ToolRuntimeContext } from './tools.js'
 
@@ -35,6 +45,10 @@ export interface DaemonOptions {
   port?: number
   token?: string
   persistRuntime?: boolean
+  /** Hard byte limit for incoming HTTP JSON request bodies (default 32 MiB) */
+  maxBodyBytes?: number
+  /** Extra chrome-extension IDs permitted to call Daemon APIs via CORS */
+  allowedExtensionIds?: string[]
 }
 
 /**
@@ -53,9 +67,34 @@ export class BrowserPilotDaemon {
   private startedAt = 0
   private hostedTraces = new Map<string, { html: string; createdAt: number }>()
   private autoReloadAttempted = new Set<string>()
+  private allowedExtensionIds = new Set<string>()
+  private maxBodyBytes = DEFAULT_MAX_HTTP_BODY_BYTES
   private scheduler: DaemonScheduler | null = null
+  private agentRunner: AgentRunner | null = null
+  private mcpHandler: MountedMcpHttpHandler | null = null
+  private browserOnlyMcpHandler: MountedMcpHttpHandler | null = null
+  private browserOnlyToken = ''
+  private browserOnlyManagers = new Map<SessionManager, { manager: SessionManager; unsubscribe: () => void }>()
 
   async start(options: DaemonOptions = {}): Promise<DaemonConfigFile> {
+    this.browserOnlyToken = crypto.randomBytes(32).toString('hex')
+    this.maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_HTTP_BODY_BYTES
+    this.allowedExtensionIds.clear()
+    try {
+      this.allowedExtensionIds.add(computeChromeExtensionId(getStableExtensionDir()).toLowerCase())
+    } catch {}
+    for (const id of options.allowedExtensionIds ?? []) {
+      const normalized = id.trim().toLowerCase()
+      if (normalized) this.allowedExtensionIds.add(normalized)
+    }
+    const envExtIds = (process.env.BROWSERPILOT_ALLOWED_EXTENSION_IDS || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+    for (const id of envExtIds) {
+      this.allowedExtensionIds.add(id)
+    }
+
     const cfg =
       options.persistRuntime === false
         ? {
@@ -104,10 +143,31 @@ export class BrowserPilotDaemon {
     this.config = { ...cfg, port: actualPort, pid: process.pid, startedAt: this.startedAt }
     this.httpServer = server
     this.wss = wss
+    this.mcpHandler = createMountedMcpHttpHandler({
+      callTool: (name, args) => executeTool(this.createToolContext(), name, args),
+      maxBodyBytes: this.maxBodyBytes,
+    })
+    this.browserOnlyMcpHandler = createMountedMcpHttpHandler({
+      advertisedTools: browserOnlyToolDefinitions(resolveMcpToolDefinitions()),
+      callTool: (name, args) => executeTool(this.createToolContext('browser-only'), name, args),
+      maxBodyBytes: this.maxBodyBytes,
+    })
+    this.agentRunner = new AgentRunner((allowLocalTools = false) => {
+      const c = this.getConfig()
+      const base = `http://${c.host}:${c.port}`
+      return {
+        daemonHttpUrl: base,
+        daemonToken: allowLocalTools ? c.token : this.browserOnlyToken,
+        mcpHttpUrl: `${base}/mcp`,
+      }
+    })
 
     if (options.persistRuntime !== false) {
       await writeDaemonRuntimeInfo(this.config)
-      this.scheduler = new DaemonScheduler(() => this.createToolContext())
+      this.scheduler = new DaemonScheduler(
+        () => this.createToolContext(),
+        (input) => this.agentRunner!.runPromptToCompletion({ agentId: input.agentId, prompt: input.prompt, includePageContext: false }),
+      )
       this.scheduler.start()
     }
     return this.config
@@ -165,17 +225,31 @@ export class BrowserPilotDaemon {
         attachedTabCount: 0,
       }
       this.backends.set(clientId, { info, transport, manager })
+      if (info.extensionId) {
+        this.allowedExtensionIds.add(info.extensionId.trim().toLowerCase())
+      }
       if (!this.pinnedClientId || !this.backends.has(this.pinnedClientId)) {
         this.primaryClientId = clientId
       }
 
       // Confirm end-to-end daemon handshake immediately so extension knows bridge is live
+      // and Side Panel can connect directly to local Daemon HTTP/SSE endpoints without manual token entry
       if (ws.readyState === ws.OPEN) {
+        const cfg = this.config
         ws.send(
           JSON.stringify({
             type: 'event',
             event: 'bridge.ready',
-            params: { version: BROWSERPILOT_VERSION, clientId },
+            params: {
+              version: BROWSERPILOT_VERSION,
+              clientId,
+              ...(cfg
+                ? {
+                    daemonHttpUrl: `http://${cfg.host}:${cfg.port}`,
+                    daemonToken: cfg.token,
+                  }
+                : {}),
+            },
           }),
         )
       }
@@ -192,6 +266,7 @@ export class BrowserPilotDaemon {
       }
 
       ws.on('close', () => {
+        this.disposeBrowserOnlyManager(manager)
         manager.dispose()
         this.backends.delete(clientId)
         if (this.pinnedClientId === clientId) {
@@ -332,6 +407,30 @@ export class BrowserPilotDaemon {
     return this.resolveBackend(clientId).manager
   }
 
+  private disposeBrowserOnlyManager(source: SessionManager): void {
+    const scoped = this.browserOnlyManagers.get(source)
+    if (!scoped) return
+    scoped.unsubscribe()
+    scoped.manager.dispose()
+    this.browserOnlyManagers.delete(source)
+  }
+
+  private getBrowserOnlyManager(clientId?: string): SessionManager {
+    const source = this.getManager(clientId)
+    const existing = this.browserOnlyManagers.get(source)
+    if (existing) return existing.manager
+    const transport = source.getTransport()
+    // Snapshot diffs and console/network buffers must never reuse full-access
+    // observations. Discard only the affected tab's cache on local navigation;
+    // unrelated tabs and their agent sessions must remain usable.
+    const manager = new SessionManager(transport)
+    const unsubscribe = transport.onEvent((event) => {
+      if (isNonWebNavigation(event)) manager.discardTabState(event.tabId)
+    })
+    this.browserOnlyManagers.set(source, { manager, unsubscribe })
+    return manager
+  }
+
   registerTraceHtml(html: string): string {
     const cfg = this.getConfig()
     const shareId = crypto.randomBytes(16).toString('hex')
@@ -344,11 +443,22 @@ export class BrowserPilotDaemon {
     return `http://${cfg.host}:${cfg.port}/trace/${shareId}`
   }
 
-  createToolContext(): ToolRuntimeContext {
+  createToolContext(accessPolicy: ToolRuntimeContext['accessPolicy'] = 'full'): ToolRuntimeContext {
     return {
-      getManager: (clientId?: string) => this.getManager(clientId),
+      accessPolicy,
+      getManager: (clientId?: string) => accessPolicy === 'browser-only' ? this.getBrowserOnlyManager(clientId) : this.getManager(clientId),
       listClients: () => this.listClients(),
       registerTraceHtml: (html: string) => this.registerTraceHtml(html),
+    }
+  }
+
+  private applyCorsHeaders(req: http.IncomingMessage, res: http.ServerResponse): void {
+    const origin = req.headers.origin
+    if (isAllowedCorsOrigin(origin, this.allowedExtensionIds)) {
+      res.setHeader('Access-Control-Allow-Origin', origin!)
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS')
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Mcp-Session-Id')
+      res.setHeader('Vary', 'Origin')
     }
   }
 
@@ -356,6 +466,13 @@ export class BrowserPilotDaemon {
     const cfg = this.config!
     const url = new URL(req.url || '/', `http://${cfg.host}:${cfg.port}`)
     const method = req.method || 'GET'
+    this.applyCorsHeaders(req, res)
+
+    if (method === 'OPTIONS') {
+      res.writeHead(204)
+      res.end()
+      return
+    }
 
     // Capability-URL route for interactive Trace Viewer tabs opened directly in Chrome
     if (method === 'GET' && url.pathname.startsWith('/trace/')) {
@@ -374,9 +491,27 @@ export class BrowserPilotDaemon {
       return
     }
 
-    const auth = (req.headers.authorization || '').replace(/^Bearer\s+/i, '')
-    if (cfg.token && auth !== cfg.token) {
+    const auth = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim()
+    const queryToken = url.searchParams.get('token')?.trim() || ''
+    const fullAccess = !cfg.token || auth === cfg.token || queryToken === cfg.token
+    const browserOnly = !fullAccess && Boolean(this.browserOnlyToken) &&
+      (auth === this.browserOnlyToken || queryToken === this.browserOnlyToken)
+    if (!fullAccess && !browserOnly) {
       this.sendJson(res, 401, { error: 'Unauthorized' })
+      return
+    }
+    if (browserOnly && !(
+      url.pathname === '/mcp' ||
+      (method === 'POST' && url.pathname === '/api/tool') ||
+      (method === 'GET' && url.pathname === '/api/health')
+    )) {
+      this.sendJson(res, 403, { error: 'This endpoint requires Allow Local Tools; browser-only credentials are limited to browser tools.' })
+      return
+    }
+
+    // Built-in Streamable HTTP MCP endpoint (/mcp) for zero-cold-start local CLI agents
+    if (url.pathname === '/mcp' && this.mcpHandler) {
+      await (browserOnly ? this.browserOnlyMcpHandler! : this.mcpHandler).handleRequest(req, res)
       return
     }
 
@@ -389,6 +524,7 @@ export class BrowserPilotDaemon {
           uptimeMs: Date.now() - this.startedAt,
           primaryClientId: this.pinnedClientId ?? this.primaryClientId,
           clients: this.listClients(),
+          mcpUrl: `http://${cfg.host}:${cfg.port}/mcp`,
         })
         return
       }
@@ -455,7 +591,7 @@ export class BrowserPilotDaemon {
       if (method === 'POST' && url.pathname === '/api/tool') {
         const body = await this.readJsonBody(req)
         const result = await executeTool(
-          this.createToolContext(),
+          this.createToolContext(browserOnly ? 'browser-only' : 'full'),
           String(body.name),
           (body.args as Record<string, unknown>) ?? {},
         )
@@ -483,6 +619,8 @@ export class BrowserPilotDaemon {
           flowPath: typeof body.flowPath === 'string' ? body.flowPath : undefined,
           shortcut: typeof body.shortcut === 'string' ? body.shortcut : undefined,
           code: typeof body.code === 'string' ? body.code : undefined,
+          agentPrompt: typeof body.agentPrompt === 'string' ? body.agentPrompt : undefined,
+          agentId: typeof body.agentId === 'string' ? body.agentId : undefined,
           headless: body.headless !== false,
         })
         this.sendJson(res, 200, { ok: true, task })
@@ -498,10 +636,33 @@ export class BrowserPilotDaemon {
 
       if (method === 'POST' && url.pathname === '/api/schedules/run') {
         const body = await this.readJsonBody(req)
-        const sched = this.scheduler ?? new DaemonScheduler(() => this.createToolContext())
+        const sched =
+          this.scheduler ??
+          new DaemonScheduler(
+            () => this.createToolContext(),
+            this.agentRunner
+              ? (input) =>
+                  this.agentRunner!.runPromptToCompletion({
+                    agentId: input.agentId,
+                    prompt: input.prompt,
+                    includePageContext: false,
+                  })
+              : undefined,
+          )
         const report = await sched.runNow(String(body.id ?? body.name ?? ''))
         this.sendJson(res, 200, { ok: report.ok, report })
         return
+      }
+
+      if (this.agentRunner) {
+        const handled = await handleExtendedDaemonRoutes(req, res, method, url, {
+          agentRunner: this.agentRunner,
+          createToolContext: () => this.createToolContext(),
+          readJsonBody: (r) => this.readJsonBody(r),
+          sendJson: (r, s, p) => this.sendJson(r, s, p),
+          applyCorsHeaders: (r, rs) => this.applyCorsHeaders(r, rs),
+        })
+        if (handled) return
       }
 
       if (method === 'POST' && url.pathname === '/api/shutdown') {
@@ -512,17 +673,16 @@ export class BrowserPilotDaemon {
 
       this.sendJson(res, 404, { error: `Unknown endpoint ${method} ${url.pathname}` })
     } catch (err) {
-      this.sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) })
+      const status = err instanceof HttpRequestError ? err.statusCode : 500
+      this.sendJson(res, status, { error: err instanceof Error ? err.message : String(err) })
     }
   }
 
   private async readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
-    const chunks: Buffer[] = []
-    for await (const chunk of req) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
-    }
-    const raw = Buffer.concat(chunks).toString('utf8').trim()
-    return raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
+    return await readJsonBodyWithLimit<Record<string, unknown>>(req, {
+      maxBytes: this.maxBodyBytes,
+      emptyValue: {},
+    })
   }
 
   private sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
@@ -534,6 +694,20 @@ export class BrowserPilotDaemon {
   async stop(): Promise<void> {
     this.scheduler?.stop()
     this.scheduler = null
+    if (this.agentRunner) {
+      await this.agentRunner.dispose().catch(() => {})
+      this.agentRunner = null
+    }
+    if (this.mcpHandler) {
+      await this.mcpHandler.close().catch(() => {})
+      this.mcpHandler = null
+    }
+    if (this.browserOnlyMcpHandler) {
+      await this.browserOnlyMcpHandler.close().catch(() => {})
+      this.browserOnlyMcpHandler = null
+    }
+    this.browserOnlyToken = ''
+    for (const source of this.browserOnlyManagers.keys()) this.disposeBrowserOnlyManager(source)
     for (const b of this.backends.values()) {
       b.manager.dispose()
       await b.transport.close().catch(() => {})

@@ -7,6 +7,8 @@ interface KeyDef {
   code: string
   keyCode: number
   text?: string
+  unmodifiedText?: string
+  shifted?: boolean
 }
 
 const SPECIAL_KEYS: Record<string, KeyDef> = {
@@ -17,6 +19,7 @@ const SPECIAL_KEYS: Record<string, KeyDef> = {
   Delete: { key: 'Delete', code: 'Delete', keyCode: 46 },
   Space: { key: ' ', code: 'Space', keyCode: 32, text: ' ' },
   ' ': { key: ' ', code: 'Space', keyCode: 32, text: ' ' },
+  Plus: { key: '+', code: 'Equal', keyCode: 187, text: '+', unmodifiedText: '=', shifted: true },
   ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', keyCode: 38 },
   ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40 },
   ArrowLeft: { key: 'ArrowLeft', code: 'ArrowLeft', keyCode: 37 },
@@ -34,6 +37,65 @@ const SPECIAL_KEYS: Record<string, KeyDef> = {
 
 for (let i = 1; i <= 12; i++) {
   SPECIAL_KEYS[`F${i}`] = { key: `F${i}`, code: `F${i}`, keyCode: 111 + i }
+}
+
+const US_PUNCTUATION_KEYS: Record<string, KeyDef> = {
+  '/': { key: '/', code: 'Slash', keyCode: 191, text: '/', unmodifiedText: '/' },
+  '?': { key: '?', code: 'Slash', keyCode: 191, text: '?', unmodifiedText: '/', shifted: true },
+  '.': { key: '.', code: 'Period', keyCode: 190, text: '.', unmodifiedText: '.' },
+  '>': { key: '>', code: 'Period', keyCode: 190, text: '>', unmodifiedText: '.', shifted: true },
+  ',': { key: ',', code: 'Comma', keyCode: 188, text: ',', unmodifiedText: ',' },
+  '<': { key: '<', code: 'Comma', keyCode: 188, text: '<', unmodifiedText: ',', shifted: true },
+  ';': { key: ';', code: 'Semicolon', keyCode: 186, text: ';', unmodifiedText: ';' },
+  ':': { key: ':', code: 'Semicolon', keyCode: 186, text: ':', unmodifiedText: ';', shifted: true },
+  "'": { key: "'", code: 'Quote', keyCode: 222, text: "'", unmodifiedText: "'" },
+  '"': { key: '"', code: 'Quote', keyCode: 222, text: '"', unmodifiedText: "'", shifted: true },
+  '[': { key: '[', code: 'BracketLeft', keyCode: 219, text: '[', unmodifiedText: '[' },
+  '{': { key: '{', code: 'BracketLeft', keyCode: 219, text: '{', unmodifiedText: '[', shifted: true },
+  ']': { key: ']', code: 'BracketRight', keyCode: 221, text: ']', unmodifiedText: ']' },
+  '}': { key: '}', code: 'BracketRight', keyCode: 221, text: '}', unmodifiedText: ']', shifted: true },
+  '\\': { key: '\\', code: 'Backslash', keyCode: 220, text: '\\', unmodifiedText: '\\' },
+  '|': { key: '|', code: 'Backslash', keyCode: 220, text: '|', unmodifiedText: '\\', shifted: true },
+  '-': { key: '-', code: 'Minus', keyCode: 189, text: '-', unmodifiedText: '-' },
+  _: { key: '_', code: 'Minus', keyCode: 189, text: '_', unmodifiedText: '-', shifted: true },
+  '=': { key: '=', code: 'Equal', keyCode: 187, text: '=', unmodifiedText: '=' },
+  '+': { key: '+', code: 'Equal', keyCode: 187, text: '+', unmodifiedText: '=', shifted: true },
+  '`': { key: '`', code: 'Backquote', keyCode: 192, text: '`', unmodifiedText: '`' },
+  '~': { key: '~', code: 'Backquote', keyCode: 192, text: '~', unmodifiedText: '`', shifted: true },
+  '!': { key: '!', code: 'Digit1', keyCode: 49, text: '!', unmodifiedText: '1', shifted: true },
+  '@': { key: '@', code: 'Digit2', keyCode: 50, text: '@', unmodifiedText: '2', shifted: true },
+  '#': { key: '#', code: 'Digit3', keyCode: 51, text: '#', unmodifiedText: '3', shifted: true },
+  $: { key: '$', code: 'Digit4', keyCode: 52, text: '$', unmodifiedText: '4', shifted: true },
+  '%': { key: '%', code: 'Digit5', keyCode: 53, text: '%', unmodifiedText: '5', shifted: true },
+  '^': { key: '^', code: 'Digit6', keyCode: 54, text: '^', unmodifiedText: '6', shifted: true },
+  '&': { key: '&', code: 'Digit7', keyCode: 55, text: '&', unmodifiedText: '7', shifted: true },
+  '*': { key: '*', code: 'Digit8', keyCode: 56, text: '*', unmodifiedText: '8', shifted: true },
+  '(': { key: '(', code: 'Digit9', keyCode: 57, text: '(', unmodifiedText: '9', shifted: true },
+  ')': { key: ')', code: 'Digit0', keyCode: 48, text: ')', unmodifiedText: '0', shifted: true },
+}
+
+const SHIFTED_VARIANT: Record<string, string> = {
+  '/': '?',
+  '.': '>',
+  ',': '<',
+  ';': ':',
+  "'": '"',
+  '[': '{',
+  ']': '}',
+  '\\': '|',
+  '-': '_',
+  '=': '+',
+  '`': '~',
+  '1': '!',
+  '2': '@',
+  '3': '#',
+  '4': '$',
+  '5': '%',
+  '6': '^',
+  '7': '&',
+  '8': '*',
+  '9': '(',
+  '0': ')',
 }
 
 export function modifierBitmask(modifiers?: KeyModifier[]): number {
@@ -74,19 +136,63 @@ function resolveEditingCommands(key: string, mods: KeyModifier[]): string[] {
   return []
 }
 
-function resolveKeyDef(keyName: string): KeyDef {
+function resolveKeyDef(keyName: string, withShift = false): KeyDef {
   if (SPECIAL_KEYS[keyName]) return SPECIAL_KEYS[keyName]
-  if (keyName.length === 1) {
-    const ch = keyName
+  const effectiveChar =
+    withShift && keyName.length === 1
+      ? /^[a-z]$/.test(keyName)
+        ? keyName.toUpperCase()
+        : (SHIFTED_VARIANT[keyName] ?? keyName)
+      : keyName
+  if (US_PUNCTUATION_KEYS[effectiveChar]) {
+    return US_PUNCTUATION_KEYS[effectiveChar]
+  }
+  if (effectiveChar.length === 1) {
+    const ch = effectiveChar
     const upper = ch.toUpperCase()
     const code = /[A-Z]/.test(upper)
       ? `Key${upper}`
       : /[0-9]/.test(ch)
         ? `Digit${ch}`
         : ch
-    return { key: ch, code, keyCode: upper.charCodeAt(0), text: ch }
+    return {
+      key: ch,
+      code,
+      keyCode: upper.charCodeAt(0),
+      text: ch,
+      unmodifiedText: /[A-Z]/.test(ch) ? ch.toLowerCase() : ch,
+      shifted: /[A-Z]/.test(ch),
+    }
   }
   return { key: keyName, code: keyName, keyCode: 0 }
+}
+
+const MODIFIER_ALIASES: Record<string, KeyModifier> = {
+  cmd: 'Meta',
+  meta: 'Meta',
+  command: 'Meta',
+  ctrl: 'Control',
+  control: 'Control',
+  alt: 'Alt',
+  option: 'Alt',
+  shift: 'Shift',
+}
+
+function parseKeyCombo(combo: string, extraModifiers?: KeyModifier[]): { mods: KeyModifier[]; keyPart: string } {
+  const mods: KeyModifier[] = [...(extraModifiers ?? [])]
+  let rest = combo.trim()
+  if (!rest) return { mods, keyPart: '' }
+  // Peel known modifier prefixes so literal '+' (e.g. "+", "Cmd++", "Control+Shift++") is preserved cleanly
+  while (rest.includes('+')) {
+    const idx = rest.indexOf('+')
+    const prefix = rest.slice(0, idx).trim().toLowerCase()
+    const mapped = MODIFIER_ALIASES[prefix]
+    if (!mapped) break
+    if (!mods.includes(mapped)) mods.push(mapped)
+    rest = rest.slice(idx + 1).trim()
+    if (!rest) break
+  }
+  return { mods, keyPart: rest || '+' }
 }
 
 /**
@@ -264,24 +370,16 @@ export class PageInputDriver {
       return
     }
 
-    const parts = combo.split('+').map((s) => s.trim())
-    const keyPart = parts.pop()!
-    const mods: KeyModifier[] = [...(options.modifiers ?? [])]
-    for (const p of parts) {
-      const lower = p.toLowerCase()
-      if (lower === 'cmd' || lower === 'meta' || lower === 'command') mods.push('Meta')
-      else if (lower === 'ctrl' || lower === 'control') mods.push('Control')
-      else if (lower === 'alt' || lower === 'option') mods.push('Alt')
-      else if (lower === 'shift') mods.push('Shift')
-    }
-
-    const mask = modifierBitmask(mods)
-    const def = resolveKeyDef(keyPart)
-    const commands = resolveEditingCommands(def.key, mods)
-    const hasAccel = mods.includes('Meta') || mods.includes('Control')
+    const { mods, keyPart } = parseKeyCombo(combo, options.modifiers)
+    const def = resolveKeyDef(keyPart, mods.includes('Shift'))
+    const effectiveMods: KeyModifier[] =
+      def.shifted && !mods.includes('Shift') ? [...mods, 'Shift'] : mods
+    const mask = modifierBitmask(effectiveMods)
+    const commands = resolveEditingCommands(def.key, effectiveMods)
+    const hasAccel = effectiveMods.includes('Meta') || effectiveMods.includes('Control')
 
     const activeMods: KeyModifier[] = []
-    for (const m of mods) {
+    for (const m of effectiveMods) {
       activeMods.push(m)
       await this.keyDown(m, modifierBitmask(activeMods))
     }
@@ -292,7 +390,7 @@ export class PageInputDriver {
         code: def.code,
         windowsVirtualKeyCode: def.keyCode,
         text: hasAccel ? undefined : def.text,
-        unmodifiedText: def.text,
+        unmodifiedText: def.unmodifiedText ?? def.text,
         modifiers: mask,
         ...(commands.length ? { commands } : {}),
       })
@@ -304,9 +402,9 @@ export class PageInputDriver {
         modifiers: mask,
       })
     }
-    for (let i = mods.length - 1; i >= 0; i--) {
+    for (let i = effectiveMods.length - 1; i >= 0; i--) {
       activeMods.pop()
-      await this.keyUp(mods[i], modifierBitmask(activeMods))
+      await this.keyUp(effectiveMods[i], modifierBitmask(activeMods))
     }
   }
 

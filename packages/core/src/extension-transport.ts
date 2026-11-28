@@ -8,6 +8,7 @@ import {
   type BridgeRequest,
   type BridgeResponse,
   type DownloadEntry,
+  type ExtensionConfig,
   type TabGroupColor,
   type TabInfo,
 } from '@browserpilot/protocol'
@@ -37,6 +38,7 @@ export class ExtensionBridgeTransport implements CDPTransport {
   private nextId = 1
   private pending = new Map<string, PendingRpc>()
   private events = new EventEmitter()
+  private cachedConfig: ExtensionConfig | null = null
   private unsubMsg: () => void
   private unsubClose: () => void
 
@@ -46,6 +48,7 @@ export class ExtensionBridgeTransport implements CDPTransport {
 
     this.unsubMsg = channel.onMessage((msg) => this.handleMessage(msg))
     this.unsubClose = channel.onClose(() => {
+      this.cachedConfig = null
       for (const [, p] of this.pending) {
         clearTimeout(p.timer)
         p.reject(new Error(`Extension bridge closed while awaiting ${p.method}`))
@@ -66,8 +69,17 @@ export class ExtensionBridgeTransport implements CDPTransport {
       if (!p) return
       this.pending.delete(res.id)
       clearTimeout(p.timer)
-      if (res.ok) p.resolve(res.result)
-      else p.reject(new Error(res.error?.message || `Extension RPC ${p.method} failed`))
+      if (res.ok) {
+        if (p.method === 'extension.setConfig' && res.result && typeof res.result === 'object') {
+          this.cachedConfig = res.result as ExtensionConfig
+        } else if (p.method === 'extension.getConfig' && res.result && typeof res.result === 'object') {
+          const cfg = (res.result as { config?: ExtensionConfig }).config
+          if (cfg) this.cachedConfig = cfg
+        }
+        p.resolve(res.result)
+      } else {
+        p.reject(new Error(res.error?.message || `Extension RPC ${p.method} failed`))
+      }
       return
     }
     if (msg.type === 'event') {
@@ -84,12 +96,32 @@ export class ExtensionBridgeTransport implements CDPTransport {
         this.events.emit('tab-detached', Number(params.tabId), String(params.reason ?? 'detached'))
       } else if (ev.event === 'tab.removed') {
         this.events.emit('tab-detached', Number(params.tabId), 'tab_removed')
+      } else if (ev.event === 'tab.created') {
+        this.events.emit('tab-created', {
+          tabId: Number(params.tabId),
+          ...(typeof params.openerTabId === 'number' ? { openerTabId: params.openerTabId } : {}),
+          url: String(params.url ?? ''),
+          title: String(params.title ?? ''),
+        })
       } else if (ev.event === 'popup.opened') {
         this.events.emit('popup-opened', {
           openerTabId: Number(params.openerTabId),
           tabId: Number(params.tabId),
           url: String(params.url ?? ''),
         })
+      } else if (ev.event === 'config.updated') {
+        if (params.config && typeof params.config === 'object') {
+          this.cachedConfig = params.config as ExtensionConfig
+        } else if (this.cachedConfig) {
+          this.cachedConfig = {
+            ...this.cachedConfig,
+            ...(params.approvalMode === 'off' || params.approvalMode === 'high-risk' || params.approvalMode === 'strict'
+              ? { approvalMode: params.approvalMode }
+              : {}),
+            ...(typeof params.paused === 'boolean' ? { paused: params.paused } : {}),
+            ...(typeof params.profileLabel === 'string' ? { profileLabel: params.profileLabel } : {}),
+          }
+        }
       } else if (ev.event === 'download.updated' && params.download) {
         this.events.emit('download-event', params.download as DownloadEntry)
       }
@@ -156,9 +188,34 @@ export class ExtensionBridgeTransport implements CDPTransport {
     return () => this.events.off('tab-detached', listener)
   }
 
+  onTabCreated(
+    listener: (info: { tabId: number; openerTabId?: number; url: string; title: string }) => void,
+  ): () => void {
+    this.events.on('tab-created', listener)
+    return () => this.events.off('tab-created', listener)
+  }
+
   onPopupOpened(listener: (info: { openerTabId: number; tabId: number; url: string }) => void): () => void {
     this.events.on('popup-opened', listener)
     return () => this.events.off('popup-opened', listener)
+  }
+
+  async getExtensionConfig(): Promise<ExtensionConfig | null> {
+    if (this.cachedConfig) return this.cachedConfig
+    try {
+      const res = await this.rpc<{ config?: ExtensionConfig }>('extension.getConfig')
+      if (res?.config) {
+        this.cachedConfig = res.config
+        return res.config
+      }
+    } catch {
+      const st = await this.rpc<{ config?: ExtensionConfig }>('extension.getState').catch(() => null)
+      if (st?.config) {
+        this.cachedConfig = st.config
+        return st.config
+      }
+    }
+    return null
   }
 
   onDownloadEvent(listener: (entry: DownloadEntry) => void): () => void {

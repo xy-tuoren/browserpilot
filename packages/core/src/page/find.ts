@@ -31,7 +31,7 @@ interface RawCandidate {
   name: string
   text: string
   placeholder: string
-  score: number
+  rawScore: number
   inViewport: boolean
   box: BoundingBox
   offsetX: number
@@ -159,6 +159,7 @@ function buildInPageFindScript(
       '[role="combobox"]', '[role="listbox"]', '[role="option"]', '[role="checkbox"]',
       '[role="radio"]', '[role="switch"]', '[role="tab"]', '[role="menuitem"]',
       '[role="slider"]', '[contenteditable="true"]', '[tabindex]:not([tabindex="-1"])',
+      '[onclick]', '[data-action]',
       'h1', 'h2', 'h3', 'img[alt]', 'label'
     ].join(',');
 
@@ -240,159 +241,208 @@ function buildInPageFindScript(
 
     const candidates = [];
     const seen = new Set();
+    const rootsVisited = [];
+
+    function scoreElement(el, doc, win, vw, vh, ox, oy, isPointerFallback) {
+      if (seen.has(el)) return;
+      seen.add(el);
+      if (el.disabled === true || el.getAttribute?.('aria-disabled') === 'true') return;
+      if (el.closest?.('[aria-hidden="true"]')) return;
+      const tag = (el.tagName || '').toLowerCase();
+      const st = win.getComputedStyle(el);
+      if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return;
+      if (isPointerFallback && st.cursor !== 'pointer') return;
+      let rect = el.getBoundingClientRect();
+      if (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio') && (rect.width <= 2 || rect.height <= 2)) {
+        const lbl = el.closest?.('label') || (el.id ? doc.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null);
+        if (lbl) rect = lbl.getBoundingClientRect();
+      }
+      if (!rect || rect.width < 2 || rect.height < 2) return;
+
+      const inViewport = rect.bottom >= -40 && rect.top <= vh + 40 && rect.right >= -40 && rect.left <= vw + 40;
+      if (viewportOnly && !inViewport) return;
+
+      const role = isPointerFallback ? 'button' : getAccessibleRole(el);
+      const label = getLabelText(el, doc);
+      // Use zero-reflow textContent instead of layout-forcing innerText inside the hot candidate loop
+      const rawText = (el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 180);
+      const placeholder = (el.getAttribute?.('placeholder') || '').trim();
+      const strongAttrs = [
+        el.id || '',
+        el.getAttribute?.('name') || '',
+        el.getAttribute?.('data-testid') || '',
+        el.getAttribute?.('data-action') || '',
+        el.getAttribute?.('type') || '',
+      ].join(' ').toLowerCase();
+      const classTokens = typeof el.className === 'string' && el.className.trim()
+        ? new Set(el.className.toLowerCase().split(/[\\s_-]+/).filter((w) => w.length >= 2))
+        : null;
+      const ctxText = getContextText(el).toLowerCase();
+
+      const primaryName = (label || rawText || placeholder || '').trim().slice(0, 140);
+      const primaryLower = primaryName.toLowerCase();
+      const textLower = rawText.toLowerCase();
+
+      let score = 0;
+
+      // 1. Exact & phrase matches
+      if (qNorm && primaryLower === qNorm) score += 120;
+      else if (qNorm && primaryLower.includes(qNorm)) score += 85;
+      else if (qNorm && textLower.includes(qNorm)) score += 70;
+      else if (qNorm && strongAttrs.includes(qNorm)) score += 50;
+
+      // 2. Direct token coverage (className demoted to whole-segment tie-breaker to avoid Tailwind/Bootstrap noise)
+      let directHits = 0;
+      for (const tok of tokens) {
+        if (primaryLower.includes(tok)) {
+          score += 36;
+          directHits++;
+        } else if (textLower.includes(tok)) {
+          score += 28;
+          directHits++;
+        } else if (strongAttrs.includes(tok)) {
+          score += 18;
+          directHits++;
+        } else if (ctxText.includes(tok)) {
+          score += 12;
+          directHits++;
+        } else if (classTokens && classTokens.has(tok)) {
+          score += 4;
+        }
+      }
+      if (tokens.length > 1 && directHits === tokens.length) {
+        score += 35;
+      }
+
+      // 3. Bilingual synonym token matches
+      let synHits = 0;
+      for (const syn of expanded) {
+        if (tokens.includes(syn)) continue;
+        if (primaryLower.includes(syn) || textLower.includes(syn)) {
+          score += 20;
+          synHits++;
+          if (synHits >= 3) break;
+        } else if (strongAttrs.includes(syn)) {
+          score += 12;
+          synHits++;
+          if (synHits >= 3) break;
+        }
+      }
+
+      // Special icon-only close button recognition (× / ✕ / X)
+      if (expanded.includes('close') && /^[×✕✖x]$/.test(primaryLower)) {
+        score += 48;
+      }
+
+      if (score <= 0) return;
+
+      // 4. Role / tag intent alignment boost
+      if (prefRoles.has(role)) score += 26;
+      if (prefTags.has(tag)) score += 16;
+
+      // 5. Interactive preference & viewport presence boost
+      const isInteractive = ['button', 'link', 'textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'option', 'slider'].includes(role);
+      if (isInteractive) score += 14;
+      if (inViewport) score += 10;
+      // Prefer concise exact controls over huge parent containers with long text
+      if (rawText.length > 120) score -= 12;
+      if (isPointerFallback) score -= 8;
+
+      // Defer expensive computeStableDomSelector until AFTER Top-K slicing!
+      candidates.push({
+        el,
+        meta: {
+          role,
+          tag,
+          name: primaryName,
+          text: rawText.slice(0, 120),
+          placeholder,
+          rawScore: score,
+          inViewport,
+          box: {
+            x: Math.round(rect.left + ox),
+            y: Math.round(rect.top + oy),
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+          },
+          offsetX: ox,
+          offsetY: oy,
+          recommendedLocator: '',
+        },
+      });
+    }
 
     function collect(root, doc) {
       const win = doc.defaultView || window;
       const vw = win.innerWidth || doc.documentElement.clientWidth || 1280;
       const vh = win.innerHeight || doc.documentElement.clientHeight || 720;
       const { ox, oy } = getFrameOffset(doc);
+      rootsVisited.push({ root, doc, win, vw, vh, ox, oy });
 
       let nodes = [];
       try { nodes = Array.from(root.querySelectorAll(INTERACTIVE_SEL)); } catch {}
       for (const el of nodes) {
-        if (seen.has(el)) continue;
-        seen.add(el);
-        const tag = (el.tagName || '').toLowerCase();
-        const st = win.getComputedStyle(el);
-        if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
-        let rect = el.getBoundingClientRect();
-        if (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio') && (rect.width <= 2 || rect.height <= 2)) {
-          const lbl = el.closest?.('label') || (el.id ? doc.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null);
-          if (lbl) rect = lbl.getBoundingClientRect();
-        }
-        if (!rect || rect.width < 2 || rect.height < 2) continue;
-
-        const inViewport = rect.bottom >= -40 && rect.top <= vh + 40 && rect.right >= -40 && rect.left <= vw + 40;
-        if (viewportOnly && !inViewport) continue;
-
-        const role = getAccessibleRole(el);
-        const label = getLabelText(el, doc);
-        const rawText = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 180);
-        const placeholder = (el.getAttribute?.('placeholder') || '').trim();
-        const attrs = [
-          el.id || '',
-          el.getAttribute?.('name') || '',
-          el.getAttribute?.('data-testid') || '',
-          el.getAttribute?.('type') || '',
-          typeof el.className === 'string' ? el.className.slice(0, 80) : '',
-        ].join(' ').toLowerCase();
-        const ctxText = getContextText(el).toLowerCase();
-
-        const primaryName = (label || rawText || placeholder || '').trim().slice(0, 140);
-        const primaryLower = primaryName.toLowerCase();
-        const textLower = rawText.toLowerCase();
-        const fullHaystack = (primaryLower + ' ' + textLower + ' ' + attrs + ' ' + role + ' ' + tag).trim();
-
-        let score = 0;
-
-        // 1. Exact & phrase matches
-        if (qNorm && primaryLower === qNorm) score += 120;
-        else if (qNorm && primaryLower.includes(qNorm)) score += 85;
-        else if (qNorm && textLower.includes(qNorm)) score += 70;
-        else if (qNorm && attrs.includes(qNorm)) score += 50;
-
-        // 2. Direct token coverage
-        let directHits = 0;
-        for (const tok of tokens) {
-          if (primaryLower.includes(tok)) {
-            score += 36;
-            directHits++;
-          } else if (textLower.includes(tok)) {
-            score += 28;
-            directHits++;
-          } else if (attrs.includes(tok)) {
-            score += 18;
-            directHits++;
-          } else if (ctxText.includes(tok)) {
-            score += 12;
-            directHits++;
-          }
-        }
-        if (tokens.length > 1 && directHits === tokens.length) {
-          score += 35;
-        }
-
-        // 3. Bilingual synonym token matches
-        let synHits = 0;
-        for (const syn of expanded) {
-          if (tokens.includes(syn)) continue;
-          if (primaryLower.includes(syn) || textLower.includes(syn)) {
-            score += 20;
-            synHits++;
-            if (synHits >= 3) break;
-          } else if (attrs.includes(syn)) {
-            score += 12;
-            synHits++;
-            if (synHits >= 3) break;
-          }
-        }
-
-        // Special icon-only close button recognition (× / ✕ / X)
-        if (expanded.includes('close') && /^[×✕✖x]$/.test(primaryLower)) {
-          score += 48;
-        }
-
-        if (score <= 0) continue;
-
-        // 4. Role / tag intent alignment boost
-        if (prefRoles.has(role)) score += 26;
-        if (prefTags.has(tag)) score += 16;
-
-        // 5. Interactive preference & viewport presence boost
-        const isInteractive = ['button', 'link', 'textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'option', 'slider'].includes(role);
-        if (isInteractive) score += 14;
-        if (inViewport) score += 10;
-        // Prefer concise exact controls over huge parent containers with long text
-        if (rawText.length > 120) score -= 12;
-
-        let loc = '';
-        try { loc = stableLocatorFn.call(el); } catch { loc = tag; }
-
-        candidates.push({
-          el,
-          meta: {
-            role,
-            tag,
-            name: primaryName,
-            text: rawText.slice(0, 120),
-            placeholder,
-            score,
-            inViewport,
-            box: {
-              x: Math.round(rect.left + ox),
-              y: Math.round(rect.top + oy),
-              width: Math.round(rect.width),
-              height: Math.round(rect.height),
-            },
-            offsetX: ox,
-            offsetY: oy,
-            recommendedLocator: loc,
-          },
-        });
+        scoreElement(el, doc, win, vw, vh, ox, oy, false);
       }
 
-      // Traverse open Shadow DOM & same-origin iframes
-      let all = [];
-      try { all = Array.from(root.querySelectorAll('*')); } catch {}
-      for (const el of all) {
-        if (el.shadowRoot) collect(el.shadowRoot, doc);
-        if (el.tagName === 'IFRAME') {
-          try {
-            if (el.contentDocument) collect(el.contentDocument, el.contentDocument);
-          } catch {}
+      // Traverse open Shadow DOM & same-origin iframes via TreeWalker (avoids 10k static NodeList allocation)
+      if (typeof doc.createTreeWalker === 'function') {
+        const walker = doc.createTreeWalker(root, 1 /* NodeFilter.SHOW_ELEMENT */);
+        let el = walker.nextNode();
+        while (el) {
+          if (el.shadowRoot) collect(el.shadowRoot, doc);
+          if (el.tagName === 'IFRAME') {
+            try {
+              if (el.contentDocument) collect(el.contentDocument, el.contentDocument);
+            } catch {}
+          }
+          el = walker.nextNode();
+        }
+      } else {
+        let all = [];
+        try { all = Array.from(root.querySelectorAll('*')); } catch {}
+        for (const el of all) {
+          if (el.shadowRoot) collect(el.shadowRoot, doc);
+          if (el.tagName === 'IFRAME') {
+            try {
+              if (el.contentDocument) collect(el.contentDocument, el.contentDocument);
+            } catch {}
+          }
         }
       }
     }
 
     collect(document, document);
-    candidates.sort((a, b) => b.meta.score - a.meta.score);
+
+    // Targeted fallback for custom React/Vue clickable <div/span/li style="cursor:pointer"> controls
+    // when semantic elements produced no exact/strong match (keeps fast path O(interactive) on big DOMs)
+    const bestSoFar = candidates.reduce((m, c) => (c.meta.rawScore > m ? c.meta.rawScore : m), 0);
+    if (bestSoFar < 110 && expanded.length > 0) {
+      for (const { root, doc, win, vw, vh, ox, oy } of rootsVisited) {
+        let fallbacks = [];
+        try { fallbacks = Array.from(root.querySelectorAll('div, span, li')); } catch {}
+        let checked = 0;
+        for (const el of fallbacks) {
+          if (seen.has(el)) continue;
+          if (el.children.length > 4) continue;
+          const tc = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+          if (!tc || tc.length > 80) continue;
+          const low = tc.toLowerCase();
+          if (!expanded.some((t) => low.includes(t))) continue;
+          scoreElement(el, doc, win, vw, vh, ox, oy, true);
+          if (++checked >= 80) break;
+        }
+      }
+    }
+
+    candidates.sort((a, b) => b.meta.rawScore - a.meta.rawScore || Number(b.meta.inViewport) - Number(a.meta.inViewport));
     const top = candidates.slice(0, limit);
-    const maxRaw = top.length > 0 ? Math.max(top[0].meta.score, 100) : 100;
     const elements = top.map((c) => c.el);
-    const metas = top.map((c) => ({
-      ...c.meta,
-      score: Number(Math.min(1, c.meta.score / maxRaw).toFixed(2)),
-    }));
+    const metas = top.map((c) => {
+      let loc = '';
+      try { loc = stableLocatorFn.call(c.el); } catch { loc = c.meta.tag; }
+      return { ...c.meta, recommendedLocator: loc };
+    });
     return { elements, metas };
   })()`
 }
@@ -483,7 +533,7 @@ async function runFindInTarget(
           name: m.name,
           text: m.text,
           ...(m.placeholder ? { placeholder: m.placeholder } : {}),
-          score: m.score,
+          score: 0,
           inViewport: m.inViewport,
           box: {
             x: Math.round(m.box.x + frameOffset.x),
@@ -493,7 +543,7 @@ async function runFindInTarget(
           },
           recommendedLocator: m.recommendedLocator,
           ...(childSession?.url ? { frameUrl: childSession.url } : {}),
-          _rawScore: m.score,
+          _rawScore: m.rawScore,
         })
       }),
     )
@@ -528,8 +578,14 @@ export async function findElementsByQuery(
     ...childSessions.map((c) => runFindInTarget(deps, queryInfo, Math.min(limit, 5), viewportOnly, c)),
   ])
 
+  // Rank across ALL frames by unnormalized rawScore first, then normalize once globally
   const merged = allGroups.flat()
   merged.sort((a, b) => b._rawScore - a._rawScore || Number(b.inViewport) - Number(a.inViewport))
+  const top = merged.slice(0, limit)
+  const globalMax = top.length > 0 ? Math.max(top[0]._rawScore, 100) : 100
 
-  return merged.slice(0, limit).map(({ _rawScore: _ignored, ...match }) => match)
+  return top.map(({ _rawScore, ...match }) => ({
+    ...match,
+    score: Number(Math.min(1, _rawScore / globalMax).toFixed(2)),
+  }))
 }

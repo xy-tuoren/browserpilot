@@ -30,6 +30,8 @@ import {
   updateBadge,
 } from './bg/state.js'
 import {
+  assertUrlAllowed,
+  detachDisallowedTabs,
   detachTab,
   ensureAttached,
   persistAttachedTabs,
@@ -44,6 +46,7 @@ registerStateHooks({
     disconnectTransport()
     scheduleConnect(100)
   },
+  onDomainRulesChanged: detachDisallowedTabs,
 })
 setBridgeRpcExecutor(executeBridgeMethod)
 
@@ -168,6 +171,16 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   logActivity('tab.detached', 'info', `Tab #${tabId} detached (${reason})`, tabId)
 })
 
+chrome.tabs.onCreated.addListener((tab) => {
+  if (tab.id === undefined || bgState.transportMode === 'disconnected' || bgState.attachedTabs.size === 0) return
+  sendEvent('tab.created', {
+    tabId: tab.id,
+    ...(tab.openerTabId !== undefined ? { openerTabId: tab.openerTabId } : {}),
+    url: tab.url || tab.pendingUrl || '',
+    title: tab.title || '',
+  })
+})
+
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (bgState.attachedTabs.has(tabId)) {
     bgState.attachedTabs.delete(tabId)
@@ -184,6 +197,13 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 })
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.url && bgState.attachedTabs.has(tabId)) {
+    try {
+      assertUrlAllowed(changeInfo.url)
+    } catch {
+      void detachTab(tabId)
+    }
+  }
   if (!bgState.codegen.active || bgState.codegen.tabId !== tabId) return
   if (changeInfo.url && !isRestrictedUrl(changeInfo.url) && changeInfo.url !== 'about:blank') {
     bgState.codegen.steps.push({
@@ -204,9 +224,14 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   }
 })
 
+const POPUP_AUTO_ATTACH_WINDOW_MS = 10_000
+
 chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
   const opener = bgState.attachedTabs.get(details.sourceTabId)
   if (!opener || !bgState.config.autoAttach || bgState.config.paused) return
+  // Only auto-attach popups/new tabs spawned while AI was actively commanding the opener tab
+  // so manually clicking links later in an idle previously-attached tab never snowballs attaches.
+  if (Date.now() - opener.lastCommandAt > POPUP_AUTO_ATTACH_WINDOW_MS) return
   void ensureAttached(details.tabId, {
     tabGroup: opener.tabGroup,
     tabGroupColor: opener.tabGroupColor,
@@ -281,6 +306,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     if (resp?.globalVar) {
       const rec = await ensureAttached(tabId).catch(() => null)
       if (rec) rec.lastPinnedVar = resp.globalVar
+      bgState.lastPinnedElement = { tabId, selector: resp.selector, timestamp: Date.now() }
       logActivity('element.pin', 'ok', `${resp.globalVar} (${resp.selector ?? ''})`, tabId)
       sendEvent('element.pinned', { tabId, ...resp, url: tab.url })
     }
@@ -417,10 +443,58 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true
   }
   if (msg.type === 'browserpilot:picked-element') {
+    if (_sender.tab?.id !== undefined) {
+      bgState.lastPinnedElement = {
+        tabId: _sender.tab.id,
+        selector: typeof msg.selector === 'string' ? msg.selector : undefined,
+        text: typeof msg.text === 'string' ? msg.text : undefined,
+        timestamp: Date.now(),
+      }
+    }
     logActivity('element.picked', 'ok', `${msg.selector} (${msg.text ?? ''})`, _sender.tab?.id)
     sendEvent('element.picked', { tabId: _sender.tab?.id, ...msg })
     safeRespond({ ok: true })
     return false
+  }
+  if (msg.type === 'browserpilot:get-daemon-connection') {
+    // Only allow privileged extension views (Side Panel / Popup), never web page content scripts
+    if (_sender.id !== chrome.runtime.id || _sender.tab) {
+      safeRespond(null)
+      return false
+    }
+    if (bgState.runtimeDaemon) {
+      safeRespond(bgState.runtimeDaemon)
+      return false
+    }
+    try {
+      const u = new URL(bgState.config.daemonUrl)
+      const proto = u.protocol === 'wss:' ? 'https:' : 'http:'
+      const token = bgState.config.authToken || u.searchParams.get('token') || ''
+      safeRespond(token ? { httpUrl: `${proto}//${u.host}`, token } : null)
+    } catch {
+      safeRespond(null)
+    }
+    return false
+  }
+  if (msg.type === 'browserpilot:get-active-tab-context') {
+    void resolveTargetContentTab()
+      .then((tab) => {
+        if (!tab?.id) {
+          safeRespond(null)
+          return
+        }
+        const pinned =
+          bgState.lastPinnedElement && bgState.lastPinnedElement.tabId === tab.id ? bgState.lastPinnedElement : null
+        safeRespond({
+          tabId: tab.id,
+          title: tab.title || '',
+          url: tab.url || '',
+          ...(pinned?.selector ? { pinnedSelector: pinned.selector } : {}),
+          ...(pinned?.text ? { pinnedText: pinned.text } : {}),
+        })
+      })
+      .catch(() => safeRespond(null))
+    return true
   }
   if (msg.type === 'browserpilot:codegen-start') {
     void resolveTargetContentTab()

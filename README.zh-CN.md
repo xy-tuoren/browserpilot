@@ -158,6 +158,19 @@ browserpilot exec -s 1 --trace ./run-trace.html -e '
 '
 ```
 
+### 本地 CLI Agent 桥接与 Chrome 侧边栏原生助手（`browserpilot ask` / `agents`）
+```bash
+# 自动检测本机已安装的 CLI Agent（Antigravity ACP / Claude Code / Codex / Gemini / OpenCode 或 ~/.browserpilot/agents.json）
+browserpilot agents
+
+# 直接用本机已登录 CLI Agent 操作当前 Chrome 标签页（零 API Key，默认仅放行浏览器工具）
+browserpilot ask "总结当前页面并检查控制台报错" --tab 1
+browserpilot ask "排查登录接口失败原因" --agent claude-code --local
+```
+在 Chrome 打开 **侧边栏「对话」页签**即可与本机 CLI Agent 实时流式对话：支持多会话持久化与历史切换、思考过程与工具调用折叠展开、ACP 交互式权限审批卡片、拾取元素与页面报错一键附带、`/` 快捷流补全，以及 **「工作流」** 页签（快捷流管理、带运行结果历史记录的定时 Agent 巡检任务、本地站点记忆）。
+
+Agent 对话默认使用仅浏览器权限凭据。守护进程允许网页上的独立操作工具，并拒绝这些凭据调用任意 `browser_exec`、原始 CDP、本地文件页面及路径和已存工作流。内置 Codex 对话还会禁用原生本机工具和继承的第三方 MCP 服务。需要这些能力时，使用 `--local` 或开启 **允许本地工具**。常规 CLI/MCP 连接保留原有能力。自定义 CLI 适配器仍属于受信任的本机程序；受限 MCP 凭据不会对适配器进程本身实施沙箱隔离。
+
 ### 一行快捷命令
 
 ```bash
@@ -190,30 +203,30 @@ browserpilot trace open replay.html                           # 在 Chrome 中�
 
 ---
 
-## 完整 MCP 工具矩阵（共 53 个工具，按需分级暴露）
+## 完整 MCP 工具矩阵（共 59 个工具，按需分级暴露）
 
-默认 `browserpilot mcp` 暴露 **19 个低 Token 核心工具**（传 `--caps=interaction,extraction,devtools,context,media` 按需开启，传 `--full` 展开全部 53 个）：
+默认 `browserpilot mcp` 暴露 **20 个低 Token 核心工具**（传 `--caps=interaction,extraction,devtools,context,media` 按需开启，传 `--full` 展开全部 59 个）：
 
 | 分组 | 工具列表 |
 | :--- | :--- |
-| **`core`（默认 — 19 个）** | `browser_status`, `browser_tabs`, `browser_open_tab`, `browser_select_tab`, `browser_close_tab`, `browser_navigate`, `browser_snapshot`（`interactiveOnly` / `wrapUntrusted` / `frame` / `scope` / `search`）, `browser_screenshot`（`grid` / `zoom` / `clip`）, `browser_labeled_screenshot`, `browser_click`（`returnDiff`）, `browser_fill`（`returnDiff` + 富文本增强）, `browser_select_option`, `browser_press_key`, `browser_scroll`（`untilTarget` 虚拟滚动查找）, `browser_wait`, `browser_handoff`, `browser_console`, `browser_network`（默认脱敏）, `browser_exec`（代码沙盒 + `sandboxMode`） |
-| **`interaction`** | `browser_check`, `browser_fill_form`, `browser_type`, `browser_hover`, `browser_drag`（Pointer + HTML5 `DataTransfer` + 多点绘制）, `browser_touch`（`tap`/`swipe`）, `browser_upload_file`, `browser_handle_dialog`, `browser_batch` |
-| **`extraction`** | `browser_frames`, `browser_clean_html`, `browser_markdown`, `browser_inspect_element`, `browser_pinned`, `browser_evaluate` |
-| **`devtools`** | `browser_network_intercept`, `browser_styles`, `browser_react_info`, `browser_debugger`, `browser_live_edit`, `browser_performance`, `browser_cdp` |
-| **`context`** | `browser_history`, `browser_clipboard`, `browser_pdf`, `browser_init_script`, `browser_permissions`, `browser_emulate`, `browser_cookies`, `browser_storage` |
-| **`media`** | `browser_record`, `browser_downloads`, `browser_action_recorder`, `browser_trace` |
+| **`core`（默认 — 20 个）** | `browser_status`, `browser_tabs`, `browser_open_tab`, `browser_select_tab`, `browser_close_tab`, `browser_navigate`, `browser_snapshot`（`interactiveOnly` / `wrapUntrusted` / `frame` / `scope` / `search`）, `browser_find`（中英双语模糊找元素，跨 DOM/Shadow/OOPIF）, `browser_screenshot`（`grid` / `zoom` / `clip`）, `browser_labeled_screenshot`, `browser_click`（`returnDiff`）, `browser_fill`（`returnDiff` + 富文本增强）, `browser_select_option`, `browser_press_key`, `browser_scroll`（`untilTarget` 虚拟滚动查找）, `browser_wait`, `browser_handoff`, `browser_console`, `browser_network`（默认脱敏）, `browser_exec`（代码沙盒 + `sandboxMode`） |
+| **`interaction`（9 个）** | `browser_check`, `browser_fill_form`, `browser_type`, `browser_hover`, `browser_drag`（Pointer + HTML5 `DataTransfer` + 多点绘制）, `browser_touch`（`tap`/`swipe`）, `browser_upload_file`, `browser_handle_dialog`, `browser_batch` |
+| **`extraction`（7 个）** | `browser_tabs_context`（多标签并发聚合 `read_all` + 标签组整理 `organize`/`group`/`ungroup`）, `browser_frames`, `browser_clean_html`, `browser_markdown`, `browser_inspect_element`, `browser_pinned`, `browser_evaluate` |
+| **`devtools`（7 个）** | `browser_network_intercept`, `browser_styles`, `browser_react_info`, `browser_debugger`, `browser_live_edit`, `browser_performance`, `browser_cdp` |
+| **`context`（11 个）** | `browser_history`, `browser_clipboard`, `browser_pdf`, `browser_init_script`, `browser_permissions`, `browser_emulate`, `browser_cookies`, `browser_storage`, `browser_shortcuts`（本地 `/shortcut` 快捷流）, `browser_schedule`（守护进程定时任务）, `browser_memory`（本地站点记忆） |
+| **`media`（5 个）** | `browser_record`, `browser_gif`（零依赖步进 GIF 动图录制）, `browser_downloads`, `browser_action_recorder`, `browser_trace` |
 
 ---
 
 ## 安全与内置护栏
 
-1. **侧边栏可视化安全面板 & 高危动作页内确认**：直接在扩展侧边栏 **「安全」** 页签配置确认模式（`关闭` / `仅高危` / `严格`）、浏览器 Profile 标签与域名黑/白名单标签（含一键 **「禁止当前站点」**），也支持环境变量 `BROWSERPILOT_APPROVAL_MODE=high-risk|strict`。触发高危操作时在页面内弹出双语关闭式 Shadow DOM 确认卡片（**「允许本次」 / 「拒绝」**），用户点头后才执行。
+1. **侧边栏可视化安全面板 & 高危动作页内确认**：直接在扩展侧边栏 **「安全」** 页签配置确认模式（`关闭` / `仅高危` / `严格`）、浏览器 Profile 标签与域名黑/白/信任名单标签（含一键 **「禁止当前站点」**），也支持环境变量 `BROWSERPILOT_APPROVAL_MODE=high-risk|strict`。触发高危操作时在页面内弹出双语关闭式 Shadow DOM 确认卡片（**「允许本次」 / 「信任本站」 / 「拒绝」**），用户点头后才执行。
 2. **AI 实时操作流 & 一键导出 `flow.json`**：所有 MCP/CLI 工具动作实时推送到侧边栏 **「动态」** 页签（带耗时与状态），支持直接从「动态」或「录制」页签一键导出 `flow.json`，配合 `browserpilot run`（本机或 `--headless` CI）随时复跑。
-2. **敏感信息默认脱敏**：HTML Trace 报告与 `browser_network` 详情接口默认自动对 `Authorization`、`Cookie`、`Set-Cookie`、`X-API-Key`、密码字段、Bearer Token 和 URL 中的敏感参数做 `<REDACTED>` 脱敏（确需排障时可显式传 `includeSensitive: true`）。
-3. **网页 Prompt Injection 边界隔离**：在 `snapshot` / `markdown` / `html` 传 `--wrap-untrusted`（或设置 `BROWSERPILOT_UNTRUSTED_BOUNDARY=1`），即可将不可信外部网页数据包裹在 `<untrusted_page_content>` 边界标签中。
-4. **可选受限沙盒（`--restricted-sandbox` / `BROWSERPILOT_SANDBOX_MODE=restricted`）**：在 `browser_exec` 中拦截 `child_process`、`fs`、`net`、`http` 等系统级模块，同时保留全部纯 CDP 浏览器能力。
-5. **禁止全配置清空 & 域名护栏**：双层拦截 `Network.clearBrowserCookies` / `Network.clearBrowserCache`，扩展弹窗内置禁止域名列表、一键暂停与默认简体中文 / EN 切换。
-6. **Chrome 扩展错误面板零报错自动化门禁**：macOS / Linux / Windows 三端 CI 自动开启真实 Chrome 开发者模式 `ErrorConsole`（`chrome.developerPrivate.getExtensionsInfo()`），强制断言全流程及热重载后 `manifestErrors`、`runtimeErrors`、`runtimeWarnings` 全为 `0`。
+3. **敏感信息默认脱敏**：HTML Trace 报告与 `browser_network` 详情接口默认自动对 `Authorization`、`Cookie`、`Set-Cookie`、`X-API-Key`、密码字段、Bearer Token 和 URL 中的敏感参数做 `<REDACTED>` 脱敏（确需排障时可显式传 `includeSensitive: true`）。
+4. **网页 Prompt Injection 边界隔离**：在 `snapshot` / `markdown` / `html` 传 `--wrap-untrusted`（或设置 `BROWSERPILOT_UNTRUSTED_BOUNDARY=1`），即可将不可信外部网页数据包裹在 `<untrusted_page_content>` 边界标签中。
+5. **可选受限执行护栏（`--restricted-sandbox` / `BROWSERPILOT_SANDBOX_MODE=restricted`）**：在 `browser_exec` 中拦截 `child_process`、`fs`、`net`、`http` 等系统级模块并禁用 `eval`/`Function` 动态代码生成，同时保留全部纯 CDP 浏览器能力。*（注：基于 Node.js `vm` 实现，定位为防 AI 误调用宿主模块的轻量护栏，而非对抗恶意不可信代码的操作系统级隔离边界。）*
+6. **禁止全配置清空 & 域名护栏**：双层拦截 `Network.clearBrowserCookies` / `Network.clearBrowserCache`，扩展弹窗内置禁止域名列表、一键暂停与默认简体中文 / EN 切换。
+7. **Chrome 扩展错误面板零报错自动化门禁**：macOS / Linux / Windows 三端 CI 自动开启真实 Chrome 开发者模式 `ErrorConsole`（`chrome.developerPrivate.getExtensionsInfo()`），强制断言全流程及热重载后 `manifestErrors`、`runtimeErrors`、`runtimeWarnings` 全为 `0`。
 
 ---
 

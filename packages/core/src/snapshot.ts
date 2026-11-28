@@ -151,6 +151,8 @@ export interface FormatAXTreeOptions {
   interactiveOnly?: boolean
   maxDepth?: number
   startingRefIndex?: number
+  /** Optional map of `${sessionId ?? ''}:${backendDOMNodeId}` -> existing `eN` ref for stable ref reuse across snapshots. */
+  existingRefByBackendKey?: Map<string, string>
   scopeBackendNodeId?: number
   scopeBackendNodeIds?: Set<number>
   visibleBackendNodeIds?: Set<number>
@@ -173,6 +175,7 @@ export function formatAXTree(nodes: RawAXNode[], options: FormatAXTreeOptions = 
   const maxDepth = options.maxDepth ?? 40
   const visibleSet = options.visibleBackendNodeIds
   let refCounter = options.startingRefIndex ?? 1
+  let emittedRefCount = 0
   let skippedOffscreen = 0
   const refs: Record<string, RefTarget> = {}
   const lines: string[] = []
@@ -275,13 +278,19 @@ export function formatAXTree(nodes: RawAXNode[], options: FormatAXTreeOptions = 
     // Skip empty containers with no name and no rendered children
     const lineStartIndex = lines.length
     const refsStartIndex = refCounter
+    const emittedRefsStart = emittedRefCount
     const indent = '  '.repeat(depth)
 
     let assignedRef: string | null = null
+    let allocatedNewRef = false
     let refPrefix = ''
     if (isInteractive && node.backendDOMNodeId && (!visibleSet || selfVisible)) {
-      const ref = `e${refCounter++}`
+      const backendKey = `${options.sessionId ?? ''}:${node.backendDOMNodeId}`
+      const reusedRef = options.existingRefByBackendKey?.get(backendKey)
+      const ref = reusedRef ?? `e${refCounter++}`
+      allocatedNewRef = !reusedRef
       assignedRef = ref
+      emittedRefCount++
       refs[ref] = {
         ref,
         backendDOMNodeId: node.backendDOMNodeId,
@@ -335,14 +344,16 @@ export function formatAXTree(nodes: RawAXNode[], options: FormatAXTreeOptions = 
       lines.pop()
       if (assignedRef) {
         delete refs[assignedRef]
-        refCounter = refsStartIndex
+        emittedRefCount--
+        if (allocatedNewRef) refCounter = refsStartIndex
       }
       skippedOffscreen++
       return
     }
 
     // In interactiveOnly mode, drop any container landmark that enclosed zero interactive elements
-    if (interactiveOnly && !isInteractive && refCounter === refsStartIndex) {
+    // (must compare emittedRefCount, not refCounter, because reused refs do not increment refCounter)
+    if (interactiveOnly && !isInteractive && emittedRefCount === emittedRefsStart) {
       lines.length = lineStartIndex
       return
     }
@@ -464,11 +475,20 @@ export function applyCharBudget(
   }
 }
 
+interface RawDOMSnapshotDoc {
+  nodes?: {
+    backendNodeId?: number[]
+    contentDocumentIndex?: { index?: number[]; value?: number[] }
+  }
+  layout?: { nodeIndex?: number[]; bounds?: number[][] }
+  scrollOffsetX?: number
+  scrollOffsetY?: number
+  contentWidth?: number
+  contentHeight?: number
+}
+
 interface RawDOMSnapshot {
-  documents?: Array<{
-    nodes?: { backendNodeId?: number[] }
-    layout?: { nodeIndex?: number[]; bounds?: number[][] }
-  }>
+  documents?: RawDOMSnapshotDoc[]
 }
 
 function extractVisibleBackendIds(
@@ -476,32 +496,95 @@ function extractVisibleBackendIds(
   viewport: { vw: number; vh: number; scrollX: number; scrollY: number },
   marginPx = 120,
 ): Set<number> | undefined {
-  const doc = snap?.documents?.[0]
-  const backendIds = doc?.nodes?.backendNodeId
-  const nodeIndices = doc?.layout?.nodeIndex
-  const bounds = doc?.layout?.bounds
-  if (!backendIds || !nodeIndices || !bounds) return undefined
+  const docs = snap?.documents
+  if (!docs || docs.length === 0) return undefined
 
-  const minX = viewport.scrollX - marginPx
-  const maxX = viewport.scrollX + viewport.vw + marginPx
-  const minY = viewport.scrollY - marginPx
-  const maxY = viewport.scrollY + viewport.vh + marginPx
   const visible = new Set<number>()
+  const visitedDocs = new Set<number>()
+  // A linked document may be unvisited because its iframe (or an ancestor) is offscreen.
+  // Only genuinely unlinked documents are eligible for the fallback below.
+  const linkedDocs = new Set(docs.flatMap((doc) => doc.nodes?.contentDocumentIndex?.value ?? []))
 
-  for (let i = 0; i < nodeIndices.length; i++) {
-    const idx = nodeIndices[i]
-    const rect = bounds[i]
-    if (!rect || rect.length < 4) continue
-    const [x, y, w, h] = rect
-    if (w <= 0 || h <= 0) continue
-    const bid = backendIds[idx]
-    if (!bid) continue
-    if (x + w >= minX && x <= maxX && y + h >= minY && y <= maxY) {
-      visible.add(bid)
+  const collectDoc = (
+    docIdx: number,
+    viewBox: { minX: number; maxX: number; minY: number; maxY: number },
+  ): void => {
+    if (visitedDocs.has(docIdx)) return
+    visitedDocs.add(docIdx)
+    const doc = docs[docIdx]
+    const backendIds = doc?.nodes?.backendNodeId
+    const nodeIndices = doc?.layout?.nodeIndex
+    const bounds = doc?.layout?.bounds
+    if (!backendIds || !nodeIndices || !bounds) return
+
+    // Map nodeIndex -> bounding rect for iframe contentDocument visibility checks
+    const rectByNodeIndex = new Map<number, number[]>()
+    for (let i = 0; i < nodeIndices.length; i++) {
+      const idx = nodeIndices[i]
+      const rect = bounds[i]
+      if (!rect || rect.length < 4) continue
+      const [x, y, w, h] = rect
+      if (w <= 0 || h <= 0) continue
+      rectByNodeIndex.set(idx, rect)
+      const bid = backendIds[idx]
+      if (!bid) continue
+      if (x + w >= viewBox.minX && x <= viewBox.maxX && y + h >= viewBox.minY && y <= viewBox.maxY) {
+        visible.add(bid)
+      }
+    }
+
+    // Traverse same-origin sub-documents (iframes) linked via contentDocumentIndex
+    const cdi = doc.nodes?.contentDocumentIndex
+    if (cdi?.index && cdi?.value) {
+      const len = Math.min(cdi.index.length, cdi.value.length)
+      for (let i = 0; i < len; i++) {
+        const ownerNodeIdx = cdi.index[i]
+        const childDocIdx = cdi.value[i]
+        const ownerRect = rectByNodeIndex.get(ownerNodeIdx)
+        if (!ownerRect) continue
+        const [ix, iy, iw, ih] = ownerRect
+        // Skip sub-documents whose host iframe is completely outside the visible viewport
+        if (ix + iw < viewBox.minX || ix > viewBox.maxX || iy + ih < viewBox.minY || iy > viewBox.maxY) {
+          continue
+        }
+        const childDoc = docs[childDocIdx]
+        const childScrollX = childDoc?.scrollOffsetX ?? 0
+        const childScrollY = childDoc?.scrollOffsetY ?? 0
+        collectDoc(childDocIdx, {
+          minX: childScrollX - marginPx,
+          maxX: childScrollX + iw + marginPx,
+          minY: childScrollY - marginPx,
+          maxY: childScrollY + ih + marginPx,
+        })
+      }
     }
   }
+
+  collectDoc(0, {
+    minX: viewport.scrollX - marginPx,
+    maxX: viewport.scrollX + viewport.vw + marginPx,
+    minY: viewport.scrollY - marginPx,
+    maxY: viewport.scrollY + viewport.vh + marginPx,
+  })
+
+  // Fallback for any same-origin sub-document without a contentDocumentIndex link
+  for (let d = 1; d < docs.length; d++) {
+    if (visitedDocs.has(d) || linkedDocs.has(d)) continue
+    const childDoc = docs[d]
+    const cx = childDoc?.scrollOffsetX ?? 0
+    const cy = childDoc?.scrollOffsetY ?? 0
+    collectDoc(d, {
+      minX: cx - marginPx,
+      maxX: cx + viewport.vw + marginPx,
+      minY: cy - marginPx,
+      maxY: cy + viewport.vh + marginPx,
+    })
+  }
+
   return visible.size > 0 ? visible : undefined
 }
+
+const MAX_REFS_PER_TAB = 5_000
 
 /**
  * Per-tab stateful Accessibility Snapshot engine with ref registry and diff history.
@@ -509,6 +592,36 @@ function extractVisibleBackendIds(
 export class SnapshotEngine {
   private lastFullSnapshot = new Map<string, string>()
   private refMaps = new Map<number, Record<string, RefTarget>>()
+  private refCounters = new Map<number, number>()
+  private lastTabUrls = new Map<number, string>()
+
+  private buildBackendRefLookup(tabId: number): Map<string, string> {
+    const map = this.refMaps.get(tabId)
+    const lookup = new Map<string, string>()
+    if (!map) return lookup
+    for (const [ref, entry] of Object.entries(map)) {
+      if (entry.backendDOMNodeId) {
+        lookup.set(`${entry.sessionId ?? ''}:${entry.backendDOMNodeId}`, ref)
+      }
+    }
+    return lookup
+  }
+
+  private mergeTabRefs(tabId: number, newRefs: Record<string, RefTarget>, nextRefIndex: number): void {
+    const prev = this.refMaps.get(tabId) ?? {}
+    const merged: Record<string, RefTarget> = { ...prev, ...newRefs }
+    const keys = Object.keys(merged)
+    if (keys.length > MAX_REFS_PER_TAB) {
+      const keep = keys.slice(keys.length - MAX_REFS_PER_TAB)
+      const trimmed: Record<string, RefTarget> = {}
+      for (const k of keep) trimmed[k] = merged[k]
+      this.refMaps.set(tabId, trimmed)
+    } else {
+      this.refMaps.set(tabId, merged)
+    }
+    const prevCounter = this.refCounters.get(tabId) ?? 1
+    this.refCounters.set(tabId, Math.max(prevCounter, nextRefIndex))
+  }
 
   async capture(session: TabCDPSession, options: SnapshotOptions = {}): Promise<SnapshotResult> {
     await Promise.all([session.ensureBaseDomains(), session.enableDomain('Accessibility').catch(() => {})])
@@ -547,6 +660,8 @@ export class SnapshotEngine {
       if (!targetFrame) {
         throw new Error(`Snapshot frame not found: ${options.frame}`)
       }
+      const frameExistingLookup = this.buildBackendRefLookup(session.tabId)
+      const frameStartIdx = this.refCounters.get(session.tabId) ?? 1
       let formatted: FormattedAXTree
       if (targetFrame.sessionId) {
         await session.ensureChildAccessibility(targetFrame.sessionId)
@@ -560,7 +675,8 @@ export class SnapshotEngine {
           includeText: options.includeText,
           interactiveOnly: options.interactiveOnly,
           maxDepth: options.maxDepth,
-          startingRefIndex: 1,
+          startingRefIndex: frameStartIdx,
+          existingRefByBackendKey: frameExistingLookup,
         })
       } else {
         const frameRes = await session
@@ -571,7 +687,8 @@ export class SnapshotEngine {
             includeText: options.includeText,
             interactiveOnly: options.interactiveOnly,
             maxDepth: options.maxDepth,
-            startingRefIndex: 1,
+            startingRefIndex: frameStartIdx,
+            existingRefByBackendKey: frameExistingLookup,
           })
         } else {
           // Fallback via DOM.getFrameOwner subtree inside main AXTree
@@ -586,12 +703,13 @@ export class SnapshotEngine {
             interactiveOnly: options.interactiveOnly,
             maxDepth: options.maxDepth,
             scopeBackendNodeId: owner?.backendNodeId,
-            startingRefIndex: 1,
+            startingRefIndex: frameStartIdx,
+            existingRefByBackendKey: frameExistingLookup,
           })
         }
       }
 
-      this.refMaps.set(session.tabId, formatted.refs)
+      this.mergeTabRefs(session.tabId, formatted.refs, formatted.nextRefIndex)
       const frameHeader = `URL: ${url}${title ? ` | Title: ${title}` : ''} | Frame: ${cleanText(targetFrame.url || options.frame, 120)}`
       const frameFullText = `${frameHeader}\n\n${formatted.lines.join('\n') || '(empty frame accessibility tree)'}`
       return {
@@ -613,17 +731,89 @@ export class SnapshotEngine {
     const mainAxPromise = session.send<{ nodes: RawAXNode[] }>('Accessibility.getFullAXTree')
 
     const childSessions = options.includeIframes !== false && !options.scope ? session.getChildSessions() : []
+    const childSessionTargetIds = new Set(childSessions.map((c) => c.targetId).filter(Boolean))
+
+    // Also discover same-origin child iframes (Chromium's main Accessibility.getFullAXTree leaves Iframe nodes empty)
+    const sameOriginFramesPromise: Promise<Array<{ frameId: string; url: string; nodes: RawAXNode[] }>> =
+      options.includeIframes !== false && !options.scope
+        ? (async () => {
+            const treeRes = await session
+              .send<{
+                frameTree?: {
+                  frame: { id: string; parentId?: string; url: string }
+                  childFrames?: Array<unknown>
+                }
+              }>('Page.getFrameTree')
+              .catch(() => null)
+            const subFrames: Array<{ frameId: string; url: string }> = []
+            const walkTree = (
+              node: { frame?: { id: string; parentId?: string; url: string }; childFrames?: Array<unknown> } | undefined,
+            ) => {
+              if (!node?.frame) return
+              if (node.frame.parentId && !childSessionTargetIds.has(node.frame.id)) {
+                subFrames.push({ frameId: node.frame.id, url: node.frame.url || '' })
+              }
+              for (const sub of node.childFrames ?? []) {
+                walkTree(sub as typeof node)
+              }
+            }
+            walkTree(treeRes?.frameTree)
+            if (!subFrames.length) return []
+            return await Promise.all(
+              subFrames.map(async (sf) => {
+                const fRes = await session
+                  .send<{ nodes: RawAXNode[] }>('Accessibility.getFullAXTree', { frameId: sf.frameId })
+                  .catch(() => ({ nodes: [] as RawAXNode[] }))
+                return { frameId: sf.frameId, url: sf.url, nodes: fRes.nodes ?? [] }
+              }),
+            )
+          })()
+        : Promise.resolve([])
+
     const childAxPromises = childSessions.map(async (child) => {
       try {
         await session.ensureChildAccessibility(child.sessionId)
-        const childRes = await session.send<{ nodes: RawAXNode[] }>(
-          'Accessibility.getFullAXTree',
-          {},
-          { sessionId: child.sessionId },
-        )
-        return { child, nodes: childRes.nodes ?? [] }
+        const [childRes, childDomSnap, childVpRes, ownerRes] = await Promise.all([
+          session.send<{ nodes: RawAXNode[] }>(
+            'Accessibility.getFullAXTree',
+            {},
+            { sessionId: child.sessionId },
+          ),
+          options.viewportOnly
+            ? session
+                .send<RawDOMSnapshot>('DOMSnapshot.captureSnapshot', { computedStyles: [] }, { sessionId: child.sessionId })
+                .catch(() => null)
+            : Promise.resolve(null),
+          options.viewportOnly
+            ? session
+                .send<{ result?: { value?: { vw: number; vh: number; scrollX: number; scrollY: number } } }>(
+                  'Runtime.evaluate',
+                  {
+                    expression:
+                      '({ vw: window.innerWidth, vh: window.innerHeight, scrollX: Math.round(window.scrollX || 0), scrollY: Math.round(window.scrollY || 0) })',
+                    returnByValue: true,
+                  },
+                  { sessionId: child.sessionId },
+                )
+                .catch(() => null)
+            : Promise.resolve(null),
+          options.viewportOnly && child.targetId && !child.parentSessionId
+            ? session.send<{ backendNodeId?: number }>('DOM.getFrameOwner', { frameId: child.targetId }).catch(() => null)
+            : Promise.resolve(null),
+        ])
+        const vpVal = childVpRes?.result?.value
+        const childVisibleIds =
+          options.viewportOnly && childDomSnap && vpVal?.vw && vpVal?.vh
+            ? extractVisibleBackendIds(childDomSnap, vpVal)
+            : undefined
+        return {
+          child,
+          nodes: childRes.nodes ?? [],
+          visibleBackendNodeIds: childVisibleIds,
+          ownerBackendNodeId: ownerRes?.backendNodeId,
+        }
       } catch {
-        return { child, nodes: [] as RawAXNode[] }
+        return { child, nodes: [] as RawAXNode[], visibleBackendNodeIds: undefined, ownerBackendNodeId: undefined }
       }
     })
 
@@ -680,12 +870,13 @@ export class SnapshotEngine {
       throw new Error(`Snapshot scope selector not found: ${options.scope}`)
     })()
 
-    const [meta, rawDomSnap, mainRes, scopeBackendNodeId, childResults] = await Promise.all([
+    const [meta, rawDomSnap, mainRes, scopeBackendNodeId, childResults, sameOriginFrameResults] = await Promise.all([
       metaPromise,
       domSnapPromise,
       mainAxPromise,
       scopePromise,
       Promise.all(childAxPromises),
+      sameOriginFramesPromise,
     ])
 
     const m = meta.result?.value
@@ -740,6 +931,29 @@ export class SnapshotEngine {
       }
     }
 
+    // Reset per-tab ref numbering ONLY on a fresh full-page document navigation (URL changed AND
+    // zero DOM backendNodeId overlap with previous refs). Within the same document (SPA mutations,
+    // viewportOnly, scoped snapshots, or returnDiff), reuse existing [eN] refs for unchanged nodes
+    // and assign monotonic new IDs so previously issued refs are never silently clobbered.
+    const prevUrl = this.lastTabUrls.get(session.tabId)
+    let existingRefLookup = this.buildBackendRefLookup(session.tabId)
+    if (!options.scope && !options.viewportOnly && prevUrl && url && prevUrl !== url && existingRefLookup.size > 0) {
+      let hasOverlap = false
+      for (const n of mainNodes) {
+        if (n.backendDOMNodeId && existingRefLookup.has(`:${n.backendDOMNodeId}`)) {
+          hasOverlap = true
+          break
+        }
+      }
+      if (!hasOverlap) {
+        this.refMaps.delete(session.tabId)
+        this.refCounters.set(session.tabId, 1)
+        existingRefLookup = new Map()
+      }
+    }
+    if (url) this.lastTabUrls.set(session.tabId, url)
+    const startingRefIndex = this.refCounters.get(session.tabId) ?? 1
+
     const mainFormatted = formatAXTree(mainNodes, {
       includeText: options.includeText,
       interactiveOnly: options.interactiveOnly,
@@ -747,22 +961,50 @@ export class SnapshotEngine {
       scopeBackendNodeId,
       scopeBackendNodeIds,
       visibleBackendNodeIds,
-      startingRefIndex: 1,
+      startingRefIndex,
+      existingRefByBackendKey: existingRefLookup,
     })
 
     const allLines = [...mainFormatted.lines]
     const allRefs: Record<string, RefTarget> = { ...mainFormatted.refs }
     let nextRef = mainFormatted.nextRefIndex
 
+    // Merge same-origin child iframe AXTrees (filtered by multi-document visibleBackendNodeIds when viewportOnly)
+    for (const sf of sameOriginFrameResults) {
+      if (!sf.nodes.length) continue
+      const formatted = formatAXTree(sf.nodes, {
+        includeText: options.includeText,
+        interactiveOnly: options.interactiveOnly,
+        maxDepth: options.maxDepth,
+        visibleBackendNodeIds,
+        startingRefIndex: nextRef,
+        existingRefByBackendKey: existingRefLookup,
+      })
+      if (formatted.lines.length > 0) {
+        allLines.push(`- iframe "${cleanText(sf.url || sf.frameId, 100)}":`)
+        for (const line of formatted.lines) {
+          allLines.push(`  ${line}`)
+        }
+        Object.assign(allRefs, formatted.refs)
+        nextRef = formatted.nextRefIndex
+      }
+    }
+
     // Merge OOPIF child iframe results in deterministic order
-    for (const { child, nodes } of childResults) {
+    for (const { child, nodes, visibleBackendNodeIds: childVisIds, ownerBackendNodeId } of childResults) {
       if (!nodes.length) continue
+      // When viewportOnly is enabled and the host <iframe> itself is completely offscreen, skip its OOPIF contents
+      if (visibleBackendNodeIds && ownerBackendNodeId && !visibleBackendNodeIds.has(ownerBackendNodeId)) {
+        continue
+      }
       const formatted = formatAXTree(nodes, {
         sessionId: child.sessionId,
         includeText: options.includeText,
         interactiveOnly: options.interactiveOnly,
         maxDepth: options.maxDepth,
+        visibleBackendNodeIds: childVisIds,
         startingRefIndex: nextRef,
+        existingRefByBackendKey: existingRefLookup,
       })
       if (formatted.lines.length > 0) {
         allLines.push(`- iframe "${cleanText(child.url, 100)}":`)
@@ -774,7 +1016,7 @@ export class SnapshotEngine {
       }
     }
 
-    this.refMaps.set(session.tabId, allRefs)
+    this.mergeTabRefs(session.tabId, allRefs, nextRef)
 
     const modeFlags: string[] = []
     if (options.interactiveOnly) modeFlags.push('interactive')
@@ -871,7 +1113,7 @@ export class SnapshotEngine {
         return ref
       }
     }
-    let maxIdx = 0
+    let maxIdx = Math.max(0, (this.refCounters.get(tabId) ?? 1) - 1)
     for (const ref of Object.keys(map)) {
       const m = /^e(\d+)$/.exec(ref)
       if (m) {
@@ -881,6 +1123,7 @@ export class SnapshotEngine {
     }
     const newRef = `e${maxIdx + 1}`
     map[newRef] = { ref: newRef, ...entry }
+    this.refCounters.set(tabId, maxIdx + 2)
     return newRef
   }
 
@@ -890,5 +1133,7 @@ export class SnapshotEngine {
     this.lastFullSnapshot.delete(`${tabId}:full:vp`)
     this.lastFullSnapshot.delete(`${tabId}:interactive:vp`)
     this.refMaps.delete(tabId)
+    this.refCounters.delete(tabId)
+    this.lastTabUrls.delete(tabId)
   }
 }

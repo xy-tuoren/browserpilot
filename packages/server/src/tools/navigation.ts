@@ -1,5 +1,6 @@
 import { waitForPageLoad } from '@browserpilot/core'
 import { wrapUntrustedPageContent, type TabGroupColor } from '@browserpilot/protocol'
+import { assertBrowserOnlyUrl, isBrowserOnlyUrl } from './access-policy.js'
 import {
   formatFeedbackSuffix,
   normalizeNavigationUrl,
@@ -276,7 +277,7 @@ export async function executeNavigationTool(
 
   switch (name) {
     case 'browser_tabs': {
-      const tabs = await manager.listTabs()
+      const tabs = (await manager.listTabs()).filter((tab) => ctx.accessPolicy !== 'browser-only' || isBrowserOnlyUrl(tab.url))
       const formatted = tabs
         .map(
           (t) =>
@@ -329,13 +330,23 @@ export async function executeNavigationTool(
         return textResult(`Organized tabs (${res.groups.length} group(s), ${res.ungroupedCount} ungrouped):\n${summary}`, res)
       }
 
+      let tabIds = Array.isArray(args.tabIds) ? (args.tabIds as unknown[]).map(Number).filter(Number.isFinite) : undefined
+      if (ctx.accessPolicy === 'browser-only') {
+        const requested = tabIds?.length ? new Set(tabIds) : null
+        tabIds = (await manager.listTabs())
+          .filter((tab) => isBrowserOnlyUrl(tab.url) && (!requested || requested.has(tab.tabId)))
+          .map((tab) => tab.tabId)
+        // readTabsContext treats an empty ID list as all tabs.
+        if (!tabIds.length) return textResult('(no matching tabs)', { count: 0, tabs: [] })
+      }
       const ctxRes = await manager.readTabsContext({
-        tabIds: Array.isArray(args.tabIds) ? (args.tabIds as unknown[]).map(Number).filter(Number.isFinite) : undefined,
+        tabIds,
         tabGroup: typeof args.tabGroup === 'string' ? args.tabGroup : undefined,
         urlContains: typeof args.urlContains === 'string' ? args.urlContains : undefined,
         mode: (args.mode as 'summary' | 'markdown' | 'snapshot' | undefined) ?? 'summary',
         maxTabs: typeof args.maxTabs === 'number' ? args.maxTabs : undefined,
         maxCharsPerTab: typeof args.maxCharsPerTab === 'number' ? args.maxCharsPerTab : undefined,
+        validateTab: ctx.validateTab ? (tab) => ctx.validateTab!(tab, true) : undefined,
       })
       return textResult(ctxRes.formatted, { count: ctxRes.tabs.length, tabs: ctxRes.tabs })
     }
@@ -380,6 +391,7 @@ export async function executeNavigationTool(
         tabGroup: args.tabGroup as string | undefined,
         tabGroupColor: args.tabGroupColor as TabGroupColor | undefined,
       })
+      await ctx.validateTab?.(tab)
       if (sessionId) manager.getOrCreateSession(sessionId).activeTabId = tab.tabId
       if (/^https?:\/\//i.test(targetUrl)) {
         await waitForPageLoad(tab.session, { timeoutMs: 10_000, idleMs: 250, ignoreAboutBlank: true }).catch(() => {})
@@ -407,8 +419,13 @@ export async function executeNavigationTool(
         targetId = hit.tabId
       }
       if (targetId === undefined) throw new Error('Provide tabId or urlContains')
+      if (ctx.accessPolicy === 'browser-only') {
+        const target = (await manager.listTabs()).find((tab) => tab.tabId === targetId)
+        assertBrowserOnlyUrl(target?.url ?? '')
+      }
       await manager.getTransport().activateTab(targetId)
       const tab = await manager.getOrAttachTab(targetId)
+      await ctx.validateTab?.(tab)
       if (sessionId) manager.getOrCreateSession(sessionId).activeTabId = tab.tabId
       const meta = await tab.page.getUrlAndTitle()
       return textResult(`Selected and attached tab [${tab.tabId}]: ${meta.title} (${meta.url})`, { tabId: tab.tabId })
@@ -429,6 +446,22 @@ export async function executeNavigationTool(
     case 'browser_history': {
       const tab = await resolveTab()
       const action = String(args.action)
+      if (ctx.accessPolicy === 'browser-only' && (action === 'back' || action === 'forward')) {
+        const history = await tab.session.send<{
+          currentIndex: number
+          entries: Array<{ id: number; url: string }>
+        }>('Page.getNavigationHistory')
+        const target = history.entries[history.currentIndex + (action === 'back' ? -1 : 1)]
+        if (target) {
+          assertBrowserOnlyUrl(target.url)
+          // Navigate to the entry we checked, rather than reading the history
+          // index again after a concurrent page/user navigation.
+          await tab.session.send('Page.navigateToHistoryEntry', { entryId: target.id })
+          await waitForPageLoad(tab.session, { timeoutMs: 5_000 })
+        }
+        const res = await tab.page.getUrlAndTitle()
+        return textResult(`History ${action} complete: ${res.url} ("${res.title}")`)
+      }
       const res =
         action === 'reload'
           ? await tab.page.reload(Boolean(args.ignoreCache))

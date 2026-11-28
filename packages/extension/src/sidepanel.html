@@ -55,23 +55,21 @@
       display: flex;
       flex-direction: column;
       height: 100vh;
+      overflow: hidden;
       transition: background 140ms ease, color 140ms ease;
     }
     header {
-      padding: 12px 14px;
+      padding: 10px 12px;
       background: var(--surface);
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+      flex-shrink: 0;
     }
-    .header-right {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .title { font-weight: 650; font-size: 14px; color: var(--text-strong); }
+    .header-right { display: flex; align-items: center; gap: 6px; }
+    .title { font-weight: 650; font-size: 13.5px; color: var(--text-strong); white-space: nowrap; }
     .pill {
       font: 600 11px/1 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
       padding: 4px 8px;
@@ -82,42 +80,46 @@
     }
     .pill.on { background: var(--pill-on-bg); color: var(--pill-on-text); }
     .toolbar {
-      padding: 10px 14px;
+      padding: 8px 12px;
       display: flex;
-      gap: 8px;
+      gap: 6px;
       border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
     }
     .tabs {
       display: flex;
       border-bottom: 1px solid var(--border);
       background: var(--surface);
-      padding: 0 10px;
-      gap: 4px;
+      padding: 0 8px;
+      gap: 2px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      flex-shrink: 0;
     }
+    .tabs::-webkit-scrollbar { display: none; }
     .tab-btn {
       background: transparent;
       border: 0;
       border-bottom: 2px solid transparent;
       border-radius: 0;
       color: var(--muted-strong);
-      padding: 8px 10px;
+      padding: 8px 8px;
       font-size: 12px;
       font-weight: 600;
+      flex-shrink: 0;
     }
-    .tab-btn.active {
-      color: var(--accent);
-      border-bottom-color: var(--accent);
-    }
+    .tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); }
     button {
       cursor: pointer;
       border: 1px solid var(--border-strong);
       background: var(--btn-bg);
       color: var(--text-strong);
       font: 500 12px/1.2 inherit;
-      padding: 7px 10px;
+      padding: 6px 10px;
       border-radius: 7px;
       white-space: nowrap;
     }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
     button.theme-btn {
       padding: 3px 7px;
       font-size: 11px;
@@ -127,7 +129,7 @@
     button.primary { background: #0d9488; border-color: #14b8a6; color: #fff; }
     button.danger { background: rgba(248, 113, 113, 0.16); border-color: rgba(248, 113, 113, 0.55); color: var(--err); }
     button.active-pill { background: var(--pill-on-bg); border-color: var(--accent); color: var(--pill-on-text); }
-    button:hover { opacity: 0.92; }
+    button:hover:not(:disabled) { opacity: 0.92; }
     .rec-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
     .fmt-row { display: flex; align-items: center; gap: 4px; margin-bottom: 8px; flex-wrap: wrap; }
     .fmt-btn { padding: 4px 8px; font-size: 11px; border-radius: 6px; }
@@ -154,11 +156,17 @@
     .step-del:hover { color: var(--err); }
     main {
       flex: 1;
+      min-height: 0;
       overflow-y: auto;
       padding: 12px 14px;
       display: flex;
       flex-direction: column;
       gap: 14px;
+    }
+    main.chat-mode {
+      padding: 0;
+      overflow: hidden;
+      gap: 0;
     }
     h2 {
       margin: 0 0 8px;
@@ -185,12 +193,7 @@
     .error { color: var(--err); }
     .info { color: var(--info); }
     .time { color: var(--muted); font-weight: 400; font-size: 11px; }
-    .detail {
-      margin-top: 4px;
-      font-size: 12px;
-      color: var(--detail);
-      word-break: break-word;
-    }
+    .detail { margin-top: 4px; font-size: 12px; color: var(--detail); word-break: break-word; }
     .muted { color: var(--muted); font-size: 12px; }
     .section-head {
       display: flex;
@@ -207,34 +210,21 @@
       gap: 6px;
       margin-bottom: 8px;
     }
-    .seg-btn {
-      padding: 6px 8px;
-      font-size: 12px;
-      text-align: center;
-    }
-    .input-row {
-      display: flex;
-      gap: 6px;
-      margin-bottom: 8px;
-    }
-    input[type="text"] {
-      flex: 1;
-      min-width: 0;
+    .seg-group.four { grid-template-columns: repeat(4, 1fr); }
+    .seg-btn { padding: 6px 8px; font-size: 12px; text-align: center; }
+    .input-row { display: flex; gap: 6px; margin-bottom: 8px; }
+    input[type="text"], select, textarea {
       border: 1px solid var(--border-strong);
       background: var(--bg);
       color: var(--text-strong);
       border-radius: 7px;
       padding: 6px 9px;
-      font: 12px/1.3 inherit;
+      font: 12px/1.35 inherit;
       outline: none;
     }
-    input[type="text"]:focus { border-color: var(--accent); }
-    .chips {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      margin-bottom: 6px;
-    }
+    input[type="text"] { flex: 1; min-width: 0; }
+    input[type="text"]:focus, select:focus, textarea:focus { border-color: var(--accent); }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
     .chip {
       display: inline-flex;
       align-items: center;
@@ -248,14 +238,7 @@
     }
     .chip.blocked { border-color: rgba(248, 113, 113, 0.45); color: var(--err); }
     .chip.allowed { border-color: rgba(52, 211, 153, 0.45); color: var(--ok); }
-    .chip button {
-      border: 0;
-      background: transparent;
-      color: inherit;
-      padding: 0 2px;
-      font-size: 13px;
-      line-height: 1;
-    }
+    .chip button { border: 0; background: transparent; color: inherit; padding: 0 2px; font-size: 13px; line-height: 1; }
     .sec-card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -263,6 +246,261 @@
       padding: 10px 11px;
       margin-bottom: 10px;
     }
+
+    /* Chat Tab */
+    #chat-section {
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      min-height: 0;
+    }
+    .chat-top {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .chat-agent-row { display: flex; gap: 5px; align-items: center; }
+    .chat-agent-row select { flex: 1; min-width: 0; padding: 5px 8px; }
+    .chat-ctx-row { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+    .chat-tab-badge {
+      font-size: 11px;
+      color: var(--muted-strong);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 150px;
+      margin-left: auto;
+    }
+    .chat-banner {
+      padding: 8px 10px;
+      font-size: 12px;
+      background: rgba(248, 113, 113, 0.12);
+      border-bottom: 1px solid rgba(248, 113, 113, 0.3);
+      color: var(--err);
+      flex-shrink: 0;
+    }
+    .chat-messages {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .chat-welcome {
+      margin: auto 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 12px;
+    }
+    .chat-welcome-title { font-weight: 650; font-size: 13.5px; color: var(--text-strong); margin-bottom: 6px; }
+    .chat-quick-prompts { display: flex; flex-direction: column; gap: 6px; }
+    .quick-chip {
+      text-align: left;
+      white-space: normal;
+      padding: 7px 10px;
+      font-size: 12px;
+      background: var(--bg);
+      border: 1px solid var(--border-strong);
+    }
+    .quick-chip:hover { border-color: var(--accent); color: var(--accent); }
+    .chat-msg { display: flex; flex-direction: column; }
+    .chat-msg.user { align-items: flex-end; }
+    .chat-msg.assistant { align-items: stretch; }
+    .chat-bubble {
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-size: 12.5px;
+      line-height: 1.5;
+      word-break: break-word;
+    }
+    .chat-bubble.user {
+      max-width: 88%;
+      background: var(--pill-on-bg);
+      border: 1px solid rgba(45, 212, 191, 0.35);
+      color: var(--text-strong);
+    }
+    .chat-bubble.assistant {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .chat-meta { font-size: 10.5px; color: var(--muted); margin-bottom: 4px; }
+    .chat-thinking {
+      background: var(--bg);
+      border: 1px dashed var(--border-strong);
+      border-radius: 7px;
+      padding: 4px 8px;
+      margin-bottom: 6px;
+      font-size: 11.5px;
+      color: var(--muted-strong);
+    }
+    .chat-thinking summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 5px; }
+    .chat-thinking summary::-webkit-details-marker { display: none; }
+    .chat-thinking-body {
+      margin: 6px 0 2px;
+      padding: 6px;
+      border-radius: 5px;
+      background: var(--surface);
+      font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+      white-space: pre-wrap;
+      max-height: 140px;
+      overflow-y: auto;
+      color: var(--muted-strong);
+    }
+    .chat-tools { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
+    .chat-tool {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 4px 8px;
+      font-size: 11.5px;
+    }
+    .chat-tool summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 5px; }
+    .chat-tool summary::-webkit-details-marker { display: none; }
+    .tool-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-strong); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tool-detail {
+      margin: 6px 0 2px;
+      padding: 6px;
+      border-radius: 5px;
+      background: var(--surface);
+      font: 11px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
+      white-space: pre-wrap;
+      max-height: 140px;
+      overflow-y: auto;
+      color: var(--detail);
+    }
+    .chat-perm-card {
+      background: rgba(56, 189, 248, 0.1);
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      border-radius: 8px;
+      padding: 8px 9px;
+      margin: 6px 0;
+    }
+    .chat-perm-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+    .chat-h { font-weight: 650; color: var(--text-strong); margin: 4px 0 2px; }
+    .chat-li { padding-left: 6px; }
+    .chat-inline-code {
+      padding: 1px 4px;
+      border-radius: 4px;
+      background: var(--bg);
+      font: 11.5px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .chat-code {
+      margin: 6px 0;
+      padding: 7px 8px;
+      border-radius: 6px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      overflow-x: auto;
+      font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .chat-composer-wrap {
+      position: relative;
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+      padding: 8px 10px;
+      flex-shrink: 0;
+    }
+    .slash-pop {
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: calc(100% + 4px);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 4px;
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      z-index: 10;
+    }
+    .slash-item {
+      border: 0;
+      background: transparent;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      text-align: left;
+    }
+    .slash-item:hover { background: var(--bg); }
+    .chat-composer { display: flex; gap: 6px; align-items: flex-end; }
+    .chat-composer textarea {
+      flex: 1;
+      min-width: 0;
+      resize: none;
+      min-height: 36px;
+      max-height: 110px;
+      padding: 7px 9px;
+    }
+    .chat-history-row { display: flex; gap: 5px; align-items: center; }
+    .chat-history-row select { flex: 1; min-width: 0; padding: 4px 7px; font-size: 11.5px; }
+    .chat-attachments {
+      display: none;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-bottom: 6px;
+    }
+    .inline-save-bar {
+      display: none;
+      gap: 6px;
+      align-items: center;
+      margin-bottom: 8px;
+      padding: 6px 8px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+    }
+    .inline-save-bar input { flex: 1; min-width: 0; padding: 5px 8px; }
+    .form-error {
+      margin-top: 6px;
+      font-size: 11.5px;
+      color: var(--err);
+      display: none;
+    }
+    .wf-output {
+      margin-top: 6px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 7px;
+      font-size: 11px;
+    }
+    .wf-output summary { cursor: pointer; color: var(--muted-strong); }
+    .wf-output pre {
+      margin: 5px 0 2px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 150px;
+      overflow-y: auto;
+      font: 11px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: var(--detail);
+    }
+    .chat-actions-row {
+      margin-top: 8px;
+      padding-top: 6px;
+      border-top: 1px dashed var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .chat-save-inline {
+      display: flex;
+      gap: 5px;
+      align-items: center;
+    }
+    .chat-save-inline input { flex: 1; min-width: 0; padding: 4px 7px; font-size: 11.5px; }
   </style>
 </head>
 <body>
@@ -282,15 +520,47 @@
   </div>
 
   <div class="tabs">
-    <button id="tab-activity" class="tab-btn active">动态</button>
+    <button id="tab-chat" class="tab-btn active">对话</button>
+    <button id="tab-activity" class="tab-btn">动态</button>
+    <button id="tab-workflows" class="tab-btn">工作流</button>
     <button id="tab-record" class="tab-btn">录制</button>
     <button id="tab-security" class="tab-btn">安全</button>
     <button id="tab-errors" class="tab-btn"><span id="lbl-tab-errors">报错</span> (<span id="err-count">0</span>)</button>
-    <button id="tab-network" class="tab-btn"><span id="lbl-tab-network">失败请求</span> (<span id="net-count">0</span>)</button>
+    <button id="tab-network" class="tab-btn"><span id="lbl-tab-network">请求</span> (<span id="net-count">0</span>)</button>
   </div>
 
-  <main>
-    <section id="tabs-section">
+  <main id="sp-main" class="chat-mode">
+    <section id="chat-section">
+      <div class="chat-top">
+        <div class="chat-agent-row">
+          <select id="chat-agent" aria-label="Local CLI Agent"></select>
+          <button id="chat-refresh-agents" class="fmt-btn" title="刷新本地 Agent 列表">↻</button>
+          <button id="chat-new" class="fmt-btn">新对话</button>
+        </div>
+        <div id="chat-history-row" class="chat-history-row" style="display:none">
+          <select id="chat-history" aria-label="Chat History"></select>
+          <button id="chat-del-conv" class="step-del" title="删除当前对话">×</button>
+        </div>
+        <div class="chat-ctx-row">
+          <button id="chat-ctx-toggle" class="fmt-btn active-pill">附带当前页</button>
+          <button id="chat-err-toggle" class="fmt-btn" style="display:none">附带报错</button>
+          <button id="chat-local-toggle" class="fmt-btn active-pill">仅浏览器工具</button>
+          <span id="chat-tab-badge" class="chat-tab-badge"></span>
+        </div>
+      </div>
+      <div id="chat-banner" class="chat-banner" style="display:none"></div>
+      <div id="chat-messages" class="chat-messages"></div>
+      <div class="chat-composer-wrap">
+        <div id="chat-slash-pop" class="slash-pop"></div>
+        <div id="chat-attachments" class="chat-attachments"></div>
+        <div class="chat-composer">
+          <textarea id="chat-input" rows="2" placeholder="输入指令让本地 Agent 操作当前网页…"></textarea>
+          <button id="chat-send" class="primary">发送</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="tabs-section" style="display:none">
       <div class="section-head">
         <h2 id="tabs-heading">当前受控标签页</h2>
         <button id="sp-organize-tabs" class="fmt-btn">整理标签</button>
@@ -298,15 +568,95 @@
       <div id="sp-tabs" class="muted">暂无受控标签页</div>
     </section>
 
-    <section id="feed-section">
+    <section id="feed-section" style="display:none">
       <div class="section-head">
         <h2 id="feed-heading">AI 实时操作动态</h2>
         <div id="activity-actions" class="head-actions">
+          <button id="act-save-sc" class="fmt-btn">存为快捷流</button>
           <button id="act-export" class="fmt-btn">导出 flow.json</button>
           <button id="act-clear" class="fmt-btn">清空</button>
         </div>
       </div>
+      <div id="act-sc-bar" class="inline-save-bar">
+        <input id="act-sc-name" type="text" placeholder="名称，如 daily-login" />
+        <button id="act-sc-confirm" class="fmt-btn primary">保存</button>
+        <button id="act-sc-cancel" class="step-del" title="Cancel">×</button>
+      </div>
+      <div id="act-sc-error" class="form-error"></div>
       <div id="sp-feed" class="muted">等待 AI 指令…</div>
+    </section>
+
+    <section id="workflows-section" style="display:none">
+      <div class="seg-group four">
+        <button id="wf-sub-shortcuts" class="seg-btn active-pill">快捷流</button>
+        <button id="wf-sub-schedules" class="seg-btn">定时任务</button>
+        <button id="wf-sub-memory" class="seg-btn">站点记忆</button>
+        <button id="wf-sub-agents" class="seg-btn">Agent</button>
+      </div>
+
+      <div id="wf-shortcuts-pane">
+        <div id="wf-shortcuts-list" class="muted"></div>
+      </div>
+
+      <div id="wf-schedules-pane" style="display:none">
+        <div id="wf-schedules-list" style="margin-bottom:10px"></div>
+        <div class="sec-card">
+          <h2 id="wf-sched-heading">新建定时 Agent 任务</h2>
+          <div class="input-row">
+            <input id="wf-sched-name" type="text" placeholder="任务名，如 daily-news" />
+            <input id="wf-sched-every" type="text" placeholder="1h" style="max-width:72px" />
+          </div>
+          <div class="input-row">
+            <select id="wf-sched-agent" style="flex:1"></select>
+          </div>
+          <div class="input-row" style="margin-bottom:0">
+            <input id="wf-sched-prompt" type="text" placeholder="定时指令…" />
+            <button id="wf-sched-add" class="primary">添加</button>
+          </div>
+          <div id="wf-sched-error" class="form-error"></div>
+        </div>
+      </div>
+
+      <div id="wf-memory-pane" style="display:none">
+        <div id="wf-memory-list" style="margin-bottom:10px"></div>
+        <div class="sec-card">
+          <h2 id="wf-mem-heading">为当前站点添加记忆</h2>
+          <div class="input-row">
+            <input id="wf-mem-key" type="text" placeholder="键名" />
+          </div>
+          <div class="input-row" style="margin-bottom:0">
+            <input id="wf-mem-val" type="text" placeholder="值" />
+            <button id="wf-mem-add" class="primary">添加</button>
+          </div>
+          <div id="wf-mem-error" class="form-error"></div>
+        </div>
+      </div>
+
+      <div id="wf-agents-pane" style="display:none">
+        <div id="wf-agents-list" style="margin-bottom:10px"></div>
+        <div class="sec-card">
+          <h2 id="wf-agent-heading">添加自定义本地 CLI Agent</h2>
+          <div class="input-row">
+            <input id="wf-agent-id" type="text" placeholder="ID，如 my-agent" />
+            <select id="wf-agent-proto" style="max-width:88px">
+              <option value="acp">ACP</option>
+              <option value="jsonl">JSONL</option>
+              <option value="stdio">Stdio</option>
+            </select>
+          </div>
+          <div class="input-row">
+            <input id="wf-agent-name" type="text" placeholder="名称（选填）" />
+          </div>
+          <div class="input-row">
+            <input id="wf-agent-cmd" type="text" placeholder="可执行命令或绝对路径" />
+          </div>
+          <div class="input-row" style="margin-bottom:0">
+            <input id="wf-agent-args" type="text" placeholder="参数（选填，支持 {{prompt}}）" />
+            <button id="wf-agent-add" class="primary">添加</button>
+          </div>
+          <div id="wf-agent-error" class="form-error"></div>
+        </div>
+      </div>
     </section>
 
     <section id="record-section" style="display:none">
@@ -314,8 +664,15 @@
         <button id="rec-toggle" class="primary">开始录制</button>
         <button id="rec-assert">+ 断言</button>
         <button id="rec-clear">清空</button>
+        <button id="rec-save-sc" class="fmt-btn">存为快捷流</button>
         <button id="rec-export" style="margin-left:auto">导出 flow.json</button>
       </div>
+      <div id="rec-sc-bar" class="inline-save-bar">
+        <input id="rec-sc-name" type="text" placeholder="名称，如 daily-login" />
+        <button id="rec-sc-confirm" class="fmt-btn primary">保存</button>
+        <button id="rec-sc-cancel" class="step-del" title="Cancel">×</button>
+      </div>
+      <div id="rec-sc-error" class="form-error"></div>
       <h2 id="rec-code-heading">生成代码</h2>
       <div class="fmt-row">
         <button id="fmt-pw" class="fmt-btn active-pill">Playwright</button>

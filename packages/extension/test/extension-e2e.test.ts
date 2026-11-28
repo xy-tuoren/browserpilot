@@ -433,12 +433,12 @@ describe('@browserpilot/extension real Chrome MV3 zero-click E2E', () => {
     await transport.ungroupTabs([existing!.tabId, extraTab.tabId])
     await transport.closeTab(extraTab.tabId)
 
-    // Open real Side Panel extension HTML page and verify Security tab switches approvalMode -> strict with ZERO console errors
+    // Open real Side Panel extension HTML page and verify Chat + Workflows + Security UI mount with ZERO console errors
     const spTab = (await transport.rpc('tabs.create', {
       url: `chrome-extension://${String(helloPayload?.extensionId)}/sidepanel.html`,
       active: false,
     })) as { tabId: number }
-    await new Promise((r) => setTimeout(r, 350))
+    await new Promise((r) => setTimeout(r, 450))
     await transport.rpc('tabs.close', { tabId: spTab.tabId })
 
     // Reset security rules so subsequent steps remain clean
@@ -454,6 +454,15 @@ describe('@browserpilot/extension real Chrome MV3 zero-click E2E', () => {
     const detachedTab = afterDetach.find((t) => t.tabId === existing!.tabId)
     expect(detachedTab?.attached).toBe(false)
     expect(detachedTab?.groupId).toBeUndefined()
+
+    // 11b. Plan A: attaching an existing ungrouped tab WITHOUT explicit tabGroup still groups it into "browserpilot" when groupTabs=true, and ungroups cleanly on detach
+    const reattached = await transport.attachTab(existing!.tabId)
+    expect(reattached.attached).toBe(true)
+    expect(reattached.groupTitle).toBe('browserpilot')
+    await transport.detachTab(existing!.tabId)
+    const afterSecondDetach = (await transport.listTabs()).find((t) => t.tabId === existing!.tabId)
+    expect(afterSecondDetach?.attached).toBe(false)
+    expect(afterSecondDetach?.groupId).toBeUndefined()
 
     // 12. Verify Chrome's real chrome://extensions Error Console recorded ZERO errors or warnings across run + live reload
     const finalErrCheck = await queryDeveloperPrivateErrors(true)

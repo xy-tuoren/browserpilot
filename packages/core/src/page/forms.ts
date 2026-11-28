@@ -1,6 +1,7 @@
 import path from 'node:path'
 import type { TabCDPSession } from '../cdp-client.js'
 import { sleep } from '../wait.js'
+import { releaseResolvedElement } from './actionability.js'
 import type {
   ClickOptions,
   FileChooserHandle,
@@ -15,11 +16,20 @@ import type {
 export interface PageFormsDeps {
   session: TabCDPSession
   tabId: number
+  evaluate: <T = unknown>(expression: string) => Promise<T>
   resolveElement: (
     target: string,
     timeoutMs?: number,
-    options?: { allowHidden?: boolean; strict?: boolean },
+    options?: { allowHidden?: boolean; strict?: boolean; needBackendNodeId?: boolean },
   ) => Promise<ResolvedElement>
+  resolveActionableForClick: (
+    target: string,
+    options?: { timeoutMs?: number; force?: boolean; strict?: boolean },
+  ) => Promise<{ el: ResolvedElement; underOwnPill: boolean }>
+  resolveActionableForFill: (
+    target: string,
+    options?: { timeoutMs?: number; force?: boolean; strict?: boolean },
+  ) => Promise<{ el: ResolvedElement; underOwnPill: boolean; isContentEditable: boolean }>
   mouseClick: (x: number, y: number) => Promise<void>
   pressKey: (combo: string) => Promise<void>
   click: (target: string, options?: ClickOptions) => Promise<void>
@@ -32,71 +42,49 @@ export async function fillElement(
   options: FillOptions,
   markReady: (meta?: PageActionReadyMeta) => Promise<void>,
 ): Promise<void> {
-  const resolveBudget = options.timeoutMs ?? 8_000
-  const actionBudget = options.timeoutMs ?? 1_500
-  const start = Date.now()
-  let actionDeadline: number | null = null
+  const checked = await deps.resolveActionableForFill(target, {
+    timeoutMs: options.timeoutMs,
+    force: options.force,
+    strict: options.strict,
+  })
+  let el = checked.el
+  const underOwnPill = checked.underOwnPill
 
-  let el!: ResolvedElement
-  let editableCheck!: { ok: boolean; reason?: string; isContentEditable?: boolean }
-
-  while (true) {
-    const remaining = Math.max(100, resolveBudget - (Date.now() - start))
-    el = await deps.resolveElement(target, remaining, { strict: options.strict })
-    if (options.force) break
-    if (actionDeadline === null) actionDeadline = Date.now() + actionBudget
-
-    const stateRes = await deps.session
-      .send<{ result?: { value?: { ok: boolean; reason?: string; isContentEditable?: boolean } } }>(
-        'Runtime.callFunctionOn',
-        {
-          objectId: el.objectId,
-          returnByValue: true,
-          functionDeclaration: `function() {
-            if (!this.isConnected) return { ok: false, reason: 'detached' };
-            if (this.disabled === true || this.getAttribute?.('aria-disabled') === 'true') {
-              return { ok: false, reason: 'disabled' };
-            }
-            if (this.readOnly === true || this.getAttribute?.('aria-readonly') === 'true') {
-              return { ok: false, reason: 'readonly' };
-            }
-            return { ok: true, isContentEditable: Boolean(this.isContentEditable) };
-          }`,
-        },
-        { sessionId: el.sessionId },
-      )
-      .catch(() => null)
-
-    editableCheck = stateRes?.result?.value ?? { ok: false, reason: 'detached' }
-    if (editableCheck.ok) break
-    if (Date.now() >= actionDeadline) {
-      if (editableCheck.reason === 'disabled') {
-        throw new Error(`Element "${target}" is disabled and cannot be filled.`)
-      }
-      if (editableCheck.reason === 'readonly') {
-        throw new Error(`Element "${target}" is read-only and cannot be filled (pass force: true to override).`)
-      }
-      throw new Error(`Element "${target}" detached from DOM before fill.`)
-    }
-    await sleep(editableCheck.reason === 'detached' ? 35 : 80)
-  }
-
-  await markReady({ box: el.box, point: el.center })
+  try {
+  await markReady({ box: el.box, point: el.center, element: el })
   void deps.session.transport
     .setControlBanner?.(deps.tabId, { active: true, status: `Filling ${target}`, mode: 'working' })
     .catch(() => {})
   void deps.session.transport.highlightElement?.(deps.tabId, el.box, `fill ${target}`).catch(() => {})
 
-  await deps.mouseClick(el.center.x, el.center.y)
+  if (underOwnPill) {
+    await deps
+      .evaluate(`(() => { const h = document.getElementById('__browserpilot_ui_host'); if (h) h.style.display = 'none'; })()`)
+      .catch(() => {})
+  }
+  try {
+    await deps.mouseClick(el.center.x, el.center.y)
+  } finally {
+    if (underOwnPill) {
+      await deps
+        .evaluate(`(() => { const h = document.getElementById('__browserpilot_ui_host'); if (h) h.style.display = ''; })()`)
+        .catch(() => {})
+    }
+  }
 
+  const shouldClear = options.clear !== false
   const selectAllFn = `function() {
-    if (!this.isConnected) return { hadContent: false, isContentEditable: false, connected: false };
+    if (!this.isConnected) return { hadContent: false, isContentEditable: false, connected: false, isFocused: false, beforeValue: '' };
     const doc = this.ownerDocument || document;
     const win = doc.defaultView || window;
     if (typeof this.focus === 'function') this.focus();
+    let act = doc.activeElement;
+    while (act && act.shadowRoot && act.shadowRoot.activeElement) act = act.shadowRoot.activeElement;
+    const isFocused = Boolean(act && (act === this || this.contains(act)));
     const isCE = Boolean(this.isContentEditable);
+    const beforeValue = !isCE && typeof this.value === 'string' ? this.value : '';
     let hadContent = false;
-    if (${options.clear !== false}) {
+    if (${shouldClear}) {
       if (!isCE && typeof this.value === 'string') {
         hadContent = this.value.length > 0;
         if (hadContent) {
@@ -118,12 +106,39 @@ export async function fillElement(
           sel?.addRange(range);
         }
       }
+    } else {
+      // Append mode (clear: false): move caret deterministically to the end of existing text
+      if (!isCE && typeof this.value === 'string') {
+        try {
+          if (typeof this.setSelectionRange === 'function') {
+            const len = this.value.length;
+            this.setSelectionRange(len, len);
+          }
+        } catch {}
+      } else if (isCE) {
+        try {
+          const range = doc.createRange();
+          range.selectNodeContents(this);
+          range.collapse(false);
+          const sel = win.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+        } catch {}
+      }
     }
-    return { hadContent, isContentEditable: isCE, connected: true };
+    return { hadContent, isContentEditable: isCE, connected: true, isFocused, beforeValue };
   }`
 
+  type SelState = {
+    hadContent: boolean
+    isContentEditable: boolean
+    connected: boolean
+    isFocused: boolean
+    beforeValue: string
+  }
+
   const selectRes = await deps.session
-    .send<{ result?: { value?: { hadContent: boolean; isContentEditable: boolean; connected: boolean } } }>(
+    .send<{ result?: { value?: SelState } }>(
       'Runtime.callFunctionOn',
       { objectId: el.objectId, returnByValue: true, functionDeclaration: selectAllFn },
       { sessionId: el.sessionId },
@@ -132,18 +147,25 @@ export async function fillElement(
 
   let selState = selectRes?.result?.value
   if (!selState || !selState.connected) {
+    releaseResolvedElement(deps.session, el)
     el = await deps.resolveElement(target, 2_000, { strict: options.strict })
     const retrySel = await deps.session
-      .send<{ result?: { value?: { hadContent: boolean; isContentEditable: boolean; connected: boolean } } }>(
+      .send<{ result?: { value?: SelState } }>(
         'Runtime.callFunctionOn',
         { objectId: el.objectId, returnByValue: true, functionDeclaration: selectAllFn },
         { sessionId: el.sessionId },
       )
       .catch(() => null)
-    selState = retrySel?.result?.value ?? { hadContent: false, isContentEditable: false, connected: true }
+    selState = retrySel?.result?.value ?? {
+      hadContent: false,
+      isContentEditable: false,
+      connected: true,
+      isFocused: true,
+      beforeValue: '',
+    }
   }
 
-  if (options.clear !== false && selState.hadContent) {
+  if (shouldClear && selState.hadContent && selState.isFocused) {
     if (selState.isContentEditable) {
       // Rich-text editors (ProseMirror, Slate, TipTap, Draft.js, Quill) track internal state
       // through native editing commands rather than raw DOM mutations.
@@ -152,7 +174,7 @@ export async function fillElement(
     await deps.pressKey('Backspace')
   }
 
-  if (value.length > 0) {
+  if (value.length > 0 && selState.isFocused) {
     await deps.session.send('Input.insertText', { text: value })
   }
 
@@ -161,17 +183,34 @@ export async function fillElement(
       'Runtime.callFunctionOn',
       {
         objectId: el.objectId,
-        arguments: [{ value }],
-        functionDeclaration: `function(expected) {
+        arguments: [{ value }, { value: selState.beforeValue }, { value: shouldClear }],
+        functionDeclaration: `function(expected, beforeVal, clearMode) {
           if (!this.isConnected) return;
           const tag = this.tagName?.toLowerCase();
-          if ((tag === 'input' || tag === 'textarea') && this.value !== expected) {
-            const proto = tag === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-            const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-            if (setter) setter.call(this, expected);
-            else this.value = expected;
-            this.dispatchEvent(new Event('input', { bubbles: true }));
-            this.dispatchEvent(new Event('change', { bubbles: true }));
+          if (tag === 'input' || tag === 'textarea') {
+            const applyNativeValue = (nextVal) => {
+              const proto = tag === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+              const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+              if (setter) setter.call(this, nextVal);
+              else this.value = nextVal;
+              this.dispatchEvent(new Event('input', { bubbles: true }));
+              this.dispatchEvent(new Event('change', { bubbles: true }));
+            };
+            if (!clearMode) {
+              // Append mode: only fall back if insertText had no effect at all
+              if (expected.length > 0 && this.value === beforeVal) {
+                applyNativeValue(beforeVal + expected);
+              }
+              return;
+            }
+            if (this.value !== expected) {
+              // Respect controlled mask/formatters (e.g. phone spaces or thousand commas) when insertText already succeeded
+              const stripMask = (s) => String(s).replace(/[\\s,_-]/g, '');
+              if (expected.length > 0 && this.value !== beforeVal && stripMask(this.value) === stripMask(expected)) {
+                return;
+              }
+              applyNativeValue(expected);
+            }
             return;
           }
           if (this.isContentEditable && expected.length > 0) {
@@ -189,6 +228,14 @@ export async function fillElement(
       { sessionId: el.sessionId },
     )
     .catch(() => {})
+  } finally {
+    try {
+      // Focus/input handlers can change the field type or replace the focused control.
+      await markReady({ box: el.box, point: el.center, element: el, inspectFocused: true })
+    } finally {
+      releaseResolvedElement(deps.session, el)
+    }
+  }
 }
 
 export async function typeIntoElement(
@@ -198,19 +245,47 @@ export async function typeIntoElement(
   options: { delayMs?: number },
   markReady: (meta?: PageActionReadyMeta) => Promise<void>,
 ): Promise<void> {
-  if (target) {
-    const el = await deps.resolveElement(target)
-    await markReady({ box: el.box, point: el.center })
-    await deps.click(target)
-  }
-  const delayMs = options.delayMs ?? 0
-  if (delayMs <= 0) {
-    await deps.session.send('Input.insertText', { text })
-    return
-  }
-  for (const ch of text) {
-    await deps.session.send('Input.insertText', { text: ch })
-    await sleep(delayMs)
+  let targetElement: ResolvedElement | undefined
+  try {
+    if (target) {
+      const { el, underOwnPill } = await deps.resolveActionableForClick(target)
+      targetElement = el
+      await markReady({ box: el.box, point: el.center, element: el })
+      if (underOwnPill) {
+        await deps
+          .evaluate(`(() => { const h = document.getElementById('__browserpilot_ui_host'); if (h) h.style.display = 'none'; })()`)
+          .catch(() => {})
+      }
+      try {
+        await deps.mouseClick(el.center.x, el.center.y)
+      } finally {
+        if (underOwnPill) {
+          await deps
+            .evaluate(`(() => { const h = document.getElementById('__browserpilot_ui_host'); if (h) h.style.display = ''; })()`)
+            .catch(() => {})
+        }
+      }
+    } else {
+      await markReady()
+    }
+    await markReady({ element: targetElement, inspectFocused: true })
+    const delayMs = options.delayMs ?? 0
+    if (delayMs <= 0) {
+      await deps.session.send('Input.insertText', { text })
+      return
+    }
+    for (const ch of text) {
+      await deps.session.send('Input.insertText', { text: ch })
+      await sleep(delayMs)
+    }
+  } finally {
+    try {
+      if (!target || targetElement) {
+        await markReady({ element: targetElement, inspectFocused: true })
+      }
+    } finally {
+      if (targetElement) releaseResolvedElement(deps.session, targetElement)
+    }
   }
 }
 
@@ -222,19 +297,25 @@ export async function setCheckboxState(
   markReady: (meta?: PageActionReadyMeta) => Promise<void>,
 ): Promise<boolean> {
   const el = await deps.resolveElement(target, options.timeoutMs)
-  await markReady({ box: el.box, point: el.center })
-  const res = await deps.session
-    .send<{ result?: { value?: boolean } }>(
-      'Runtime.callFunctionOn',
-      {
-        objectId: el.objectId,
-        functionDeclaration: `function() { return Boolean(this.checked || this.getAttribute?.('aria-checked') === 'true'); }`,
-        returnByValue: true,
-      },
-      { sessionId: el.sessionId },
-    )
-    .catch(() => null)
-  if (res?.result?.value === desiredChecked) return false
+  let currentChecked: boolean | undefined
+  try {
+    await markReady({ box: el.box, point: el.center })
+    const res = await deps.session
+      .send<{ result?: { value?: boolean } }>(
+        'Runtime.callFunctionOn',
+        {
+          objectId: el.objectId,
+          functionDeclaration: `function() { return Boolean(this.checked || this.getAttribute?.('aria-checked') === 'true'); }`,
+          returnByValue: true,
+        },
+        { sessionId: el.sessionId },
+      )
+      .catch(() => null)
+    currentChecked = res?.result?.value
+  } finally {
+    releaseResolvedElement(deps.session, el)
+  }
+  if (currentChecked === desiredChecked) return false
   await deps.click(target, { timeoutMs: options.timeoutMs, force: options.force })
   return true
 }
@@ -247,31 +328,35 @@ export async function setRangeInputValue(
 ): Promise<string> {
   const el = await deps.resolveElement(target, timeoutMs)
   const strVal = String(value)
-  const res = await deps.session.send<{ result?: { value?: string } }>(
-    'Runtime.callFunctionOn',
-    {
-      objectId: el.objectId,
-      arguments: [{ value: strVal }],
-      returnByValue: true,
-      functionDeclaration: `function(val) {
-        const tag = (this.tagName || '').toLowerCase();
-        if (tag === 'input') {
-          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-          if (setter) setter.call(this, val);
-          else this.value = val;
+  try {
+    const res = await deps.session.send<{ result?: { value?: string } }>(
+      'Runtime.callFunctionOn',
+      {
+        objectId: el.objectId,
+        arguments: [{ value: strVal }],
+        returnByValue: true,
+        functionDeclaration: `function(val) {
+          const tag = (this.tagName || '').toLowerCase();
+          if (tag === 'input') {
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+            if (setter) setter.call(this, val);
+            else this.value = val;
+            this.dispatchEvent(new Event('input', { bubbles: true }));
+            this.dispatchEvent(new Event('change', { bubbles: true }));
+            return this.value;
+          }
+          this.setAttribute('aria-valuenow', val);
           this.dispatchEvent(new Event('input', { bubbles: true }));
           this.dispatchEvent(new Event('change', { bubbles: true }));
-          return this.value;
-        }
-        this.setAttribute('aria-valuenow', val);
-        this.dispatchEvent(new Event('input', { bubbles: true }));
-        this.dispatchEvent(new Event('change', { bubbles: true }));
-        return val;
-      }`,
-    },
-    { sessionId: el.sessionId },
-  )
-  return res.result?.value ?? strVal
+          return val;
+        }`,
+      },
+      { sessionId: el.sessionId },
+    )
+    return res.result?.value ?? strVal
+  } finally {
+    releaseResolvedElement(deps.session, el)
+  }
 }
 
 export async function selectDropdownOption(
@@ -281,40 +366,44 @@ export async function selectDropdownOption(
   markReady: (meta?: PageActionReadyMeta) => Promise<void>,
 ): Promise<string[]> {
   const el = await deps.resolveElement(target)
-  await markReady({ box: el.box, point: el.center })
-  const res = await deps.session.send<{
-    result?: { value?: string[] }
-    exceptionDetails?: { exception?: { description?: string }; text?: string }
-  }>(
-    'Runtime.callFunctionOn',
-    {
-      objectId: el.objectId,
-      arguments: [{ value: wanted }],
-      returnByValue: true,
-      functionDeclaration: `function(vals) {
-        const opts = Array.from(this.options || []);
-        const selected = [];
-        if (this.multiple) {
-          for (const o of opts) o.selected = false;
-        }
-        for (const val of vals) {
-          const match = opts.find((o) => o.value === val || o.text.trim() === val);
-          if (!match) throw new Error('Option not found: ' + val);
-          match.selected = true;
-          if (!this.multiple) this.value = match.value;
-          selected.push(match.value);
-        }
-        this.dispatchEvent(new Event('input', { bubbles: true }));
-        this.dispatchEvent(new Event('change', { bubbles: true }));
-        return selected;
-      }`,
-    },
-    { sessionId: el.sessionId },
-  )
-  if (res.exceptionDetails) {
-    throw new Error(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text ?? 'selectOption failed')
+  try {
+    await markReady({ box: el.box, point: el.center })
+    const res = await deps.session.send<{
+      result?: { value?: string[] }
+      exceptionDetails?: { exception?: { description?: string }; text?: string }
+    }>(
+      'Runtime.callFunctionOn',
+      {
+        objectId: el.objectId,
+        arguments: [{ value: wanted }],
+        returnByValue: true,
+        functionDeclaration: `function(vals) {
+          const opts = Array.from(this.options || []);
+          const selected = [];
+          if (this.multiple) {
+            for (const o of opts) o.selected = false;
+          }
+          for (const val of vals) {
+            const match = opts.find((o) => o.value === val || o.text.trim() === val);
+            if (!match) throw new Error('Option not found: ' + val);
+            match.selected = true;
+            if (!this.multiple) this.value = match.value;
+            selected.push(match.value);
+          }
+          this.dispatchEvent(new Event('input', { bubbles: true }));
+          this.dispatchEvent(new Event('change', { bubbles: true }));
+          return selected;
+        }`,
+      },
+      { sessionId: el.sessionId },
+    )
+    if (res.exceptionDetails) {
+      throw new Error(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text ?? 'selectOption failed')
+    }
+    return res.result?.value ?? wanted
+  } finally {
+    releaseResolvedElement(deps.session, el)
   }
-  return res.result?.value ?? wanted
 }
 
 export async function waitForPageFileChooser(
@@ -385,23 +474,29 @@ export async function uploadElementFiles(
   target: string,
   filePaths: string[],
 ): Promise<void> {
-  const el = await deps.resolveElement(target, undefined, { allowHidden: true })
-  const meta = await deps.session
-    .send<{ result?: { value?: { isFileInput: boolean } } }>(
-      'Runtime.callFunctionOn',
-      {
-        objectId: el.objectId,
-        returnByValue: true,
-        functionDeclaration: `function() {
-          const tag = (this.tagName || '').toLowerCase();
-          return { isFileInput: tag === 'input' && (this.type || '').toLowerCase() === 'file' };
-        }`,
-      },
-      { sessionId: el.sessionId },
-    )
-    .catch(() => null)
+  const el = await deps.resolveElement(target, undefined, { allowHidden: true, needBackendNodeId: true })
+  let isFileInput = false
+  try {
+    const meta = await deps.session
+      .send<{ result?: { value?: { isFileInput: boolean } } }>(
+        'Runtime.callFunctionOn',
+        {
+          objectId: el.objectId,
+          returnByValue: true,
+          functionDeclaration: `function() {
+            const tag = (this.tagName || '').toLowerCase();
+            return { isFileInput: tag === 'input' && (this.type || '').toLowerCase() === 'file' };
+          }`,
+        },
+        { sessionId: el.sessionId },
+      )
+      .catch(() => null)
+    isFileInput = Boolean(meta?.result?.value?.isFileInput)
+  } finally {
+    releaseResolvedElement(deps.session, el)
+  }
 
-  if (meta?.result?.value?.isFileInput) {
+  if (isFileInput) {
     if (!el.backendNodeId) {
       throw new Error(`Cannot upload files: unable to resolve backendNodeId for ${target}`)
     }
@@ -437,20 +532,26 @@ export async function fillFormFields(
     let detectedType = kind
     if (kind === 'auto') {
       const el = await deps.resolveElement(field.target, undefined, { allowHidden: true })
-      const meta = await deps.session
-        .send<{ result?: { value?: { tag: string; inputType: string; role: string } } }>(
-          'Runtime.callFunctionOn',
-          {
-            objectId: el.objectId,
-            functionDeclaration: `function() { return { tag: (this.tagName || '').toLowerCase(), inputType: (this.type || '').toLowerCase(), role: (this.getAttribute?.('role') || '').toLowerCase() }; }`,
-            returnByValue: true,
-          },
-          { sessionId: el.sessionId },
-        )
-        .catch(() => null)
-      const tag = meta?.result?.value?.tag ?? ''
-      const inputType = meta?.result?.value?.inputType ?? ''
-      const role = meta?.result?.value?.role ?? ''
+      let metaVal: { tag: string; inputType: string; role: string } | undefined
+      try {
+        const meta = await deps.session
+          .send<{ result?: { value?: { tag: string; inputType: string; role: string } } }>(
+            'Runtime.callFunctionOn',
+            {
+              objectId: el.objectId,
+              functionDeclaration: `function() { return { tag: (this.tagName || '').toLowerCase(), inputType: (this.type || '').toLowerCase(), role: (this.getAttribute?.('role') || '').toLowerCase() }; }`,
+              returnByValue: true,
+            },
+            { sessionId: el.sessionId },
+          )
+          .catch(() => null)
+        metaVal = meta?.result?.value
+      } finally {
+        releaseResolvedElement(deps.session, el)
+      }
+      const tag = metaVal?.tag ?? ''
+      const inputType = metaVal?.inputType ?? ''
+      const role = metaVal?.role ?? ''
       if (tag === 'select') detectedType = 'select'
       else if (inputType === 'checkbox' || role === 'checkbox' || role === 'switch') detectedType = 'checkbox'
       else if (inputType === 'radio' || role === 'radio') detectedType = 'radio'

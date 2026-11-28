@@ -1,16 +1,18 @@
 import { formatConsoleLogs, formatNetworkEntries, formatStylesAsText } from '@browserpilot/core'
 import { redactNetworkEntry, redactSensitiveText, type ConsoleLevel } from '@browserpilot/protocol'
 import { enforceActionApproval } from './guardrails.js'
+import { isBrowserOnlyUrl } from './access-policy.js'
 import { textResult, type ToolDefinition, type ToolDispatchContext, type ToolExecutionResult } from './types.js'
 
 export const DEVTOOLS_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: 'browser_evaluate',
-    description: 'Evaluate a JavaScript expression in the page (or a specific iframe) context (supports async/Promises) and return JSON result.',
+    description: 'Evaluate a JavaScript expression in the page or iframe context. With target, expression must be a function called with the resolved element as this. Supports async/Promises.',
     inputSchema: {
       type: 'object',
       properties: {
         expression: { type: 'string' },
+        target: { type: 'string', description: 'Optional snapshot ref or locator; expression must be a function declaration using this for the element. Use a chained locator for iframe targets.' },
         frame: { type: 'string', description: 'Optional iframe CSS selector, frameId, name, or URL substring/regex' },
         tabId: { type: 'number' },
         sessionId: { type: 'string' },
@@ -206,7 +208,12 @@ export async function executeDevToolsTool(
     case 'browser_evaluate': {
       const tab = await resolveTab()
       await enforceActionApproval(tab, { action: 'evaluate', detail: `evaluate(${String(args.expression).slice(0, 80)})` })
-      const val = await tab.page.evaluate(String(args.expression), { frame: args.frame as string | undefined })
+      if (args.target !== undefined && args.frame !== undefined) {
+        throw new Error('Use a chained target locator instead of combining target and frame')
+      }
+      const val = typeof args.target === 'string'
+        ? await tab.page.readElementProperty(args.target, String(args.expression))
+        : await tab.page.evaluate(String(args.expression), { frame: args.frame as string | undefined })
       return textResult(typeof val === 'string' ? val : JSON.stringify(val, null, 2))
     }
 
@@ -233,6 +240,9 @@ export async function executeDevToolsTool(
       }
       if (typeof args.requestId === 'string') {
         const rawEntry = tab.network.getRequests({ count: 2000 }).find((r) => r.requestId === args.requestId)
+        if (ctx.accessPolicy === 'browser-only' && (!rawEntry || !isBrowserOnlyUrl(rawEntry.url))) {
+          throw new Error('Response body is unavailable in this browser-only session. Capture a new web request first.')
+        }
         const includeSensitive = Boolean(args.includeSensitive)
         const entry = rawEntry && !includeSensitive ? redactNetworkEntry(rawEntry) : rawEntry
         let body: { body: string; base64Encoded: boolean } | null = null

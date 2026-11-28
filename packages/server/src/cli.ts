@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { BROWSERPILOT_VERSION } from '@browserpilot/protocol'
+import { listDetectedAgents } from './agent/index.js'
 import { DaemonClient } from './client.js'
 import { parseFlags, printHelp } from './cli/args.js'
 import { runDirectToolShortcutCommand } from './cli/commands.js'
@@ -38,6 +39,34 @@ async function main(): Promise<void> {
 
   if (cmd === 'doctor') {
     await runDoctorCommand(flags)
+    return
+  }
+
+  if (cmd === 'agents') {
+    if (positional[1] === 'test') {
+      const targetId = positional[2]?.trim()
+      if (!targetId) throw new Error('Usage: browserpilot agents test <agentId>')
+      const client = await DaemonClient.connectOrStart()
+      const res = await client.testAgent(targetId)
+      if (flags.json) {
+        console.log(JSON.stringify(res, null, 2))
+      } else if (res.ok) {
+        console.log(`✓ ${res.name} [${res.protocol}] ready (${res.durationMs}ms): ${res.detail || res.resolvedPath}`)
+      } else {
+        console.error(`✕ ${res.name} [${res.protocol}] failed (${res.durationMs}ms): ${res.error}`)
+        process.exitCode = 1
+      }
+      return
+    }
+    const agents = await listDetectedAgents()
+    if (flags.json) {
+      console.log(JSON.stringify(agents, null, 2))
+      return
+    }
+    for (const a of agents) {
+      const mark = a.available ? '✓' : '·'
+      console.log(`${mark} ${a.id.padEnd(14)} [${a.protocol.padEnd(5)}] ${a.name} (${a.resolvedPath ?? 'not installed'})`)
+    }
     return
   }
 
@@ -139,6 +168,27 @@ async function main(): Promise<void> {
 
   if (cmd === 'trace') {
     await runTraceCommand(client, positional, flags, { tabId, sessionId, clientId })
+    return
+  }
+
+  if (cmd === 'ask') {
+    const prompt = positional.slice(1).join(' ').trim()
+    if (!prompt) throw new Error('Usage: browserpilot ask "<prompt>" [--agent <id>] [--local]')
+    await client.streamAgentChat(
+      {
+        agentId: typeof flags.agent === 'string' ? flags.agent : undefined,
+        prompt,
+        sessionId,
+        activeTab: tabId !== undefined ? { tabId } : undefined,
+        allowLocalTools: Boolean(flags.local),
+      },
+      (ev) => {
+        if (ev.type === 'delta') process.stdout.write(ev.text)
+        else if (ev.type === 'tool_call') process.stderr.write(`\n[tool] ${ev.name}\n`)
+        else if (ev.type === 'error') process.stderr.write(`\n[error] ${ev.message}\n`)
+        else if (ev.type === 'done') process.stdout.write('\n')
+      },
+    )
     return
   }
 

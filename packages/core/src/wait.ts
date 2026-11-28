@@ -155,7 +155,7 @@ export async function waitForCondition<T>(
   const deadline = Date.now() + timeoutMs
   let lastError: unknown
 
-  while (Date.now() <= deadline) {
+  while (true) {
     try {
       const value = await check()
       if (value) return value
@@ -163,7 +163,9 @@ export async function waitForCondition<T>(
     } catch (err) {
       lastError = err
     }
-    await sleep(intervalMs)
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) break
+    await sleep(Math.min(intervalMs, remaining))
   }
 
   const desc = options.description ?? 'condition'

@@ -44,6 +44,7 @@ export const DEFAULT_CONFIG: ExtensionConfig = {
 export interface AttachedTabRecord {
   tabId: number
   attachedAt: number
+  lastCommandAt: number
   tabGroup?: string
   tabGroupColor?: TabGroupColor
   groupedByExtension?: boolean
@@ -57,6 +58,18 @@ export type TransportMode = 'native' | 'websocket' | 'disconnected'
 export const bgState = {
   config: { ...DEFAULT_CONFIG } as ExtensionConfig,
   transportMode: 'disconnected' as TransportMode,
+  runtimeDaemon: null as {
+    httpUrl: string
+    token: string
+    version?: string
+    clientId?: string
+  } | null,
+  lastPinnedElement: null as {
+    tabId: number
+    selector?: string
+    text?: string
+    timestamp: number
+  } | null,
   attachedTabs: new Map<number, AttachedTabRecord>(),
   inFlightAttaches: new Map<number, Promise<AttachedTabRecord>>(),
   recentActivity: [] as ActivityLogEntry[],
@@ -81,13 +94,41 @@ export const bgState = {
 
 let eventEmitter: ((event: string, params?: Record<string, unknown>) => void) | null = null
 let reconnectTrigger: (() => void) | null = null
+let domainRulesChanged: (() => Promise<void>) | null = null
 
 export function registerStateHooks(hooks: {
   emitEvent: (event: string, params?: Record<string, unknown>) => void
   onTransportConfigChanged: () => void
+  onDomainRulesChanged?: () => Promise<void>
 }): void {
   eventEmitter = hooks.emitEvent
   reconnectTrigger = hooks.onTransportConfigChanged
+  domainRulesChanged = hooks.onDomainRulesChanged ?? null
+}
+
+export async function getSingleTabInfo(tabId: number): Promise<TabInfo | undefined> {
+  const t = await chrome.tabs.get(tabId).catch(() => null)
+  if (!t || t.id === undefined) return undefined
+  const rec = bgState.attachedTabs.get(t.id)
+  const gid = t.groupId !== undefined && t.groupId >= 0 ? t.groupId : undefined
+  let groupTitle: string | undefined = rec?.tabGroup
+  if (gid !== undefined && chrome.tabGroups?.get) {
+    const grp = await chrome.tabGroups.get(gid).catch(() => null)
+    if (grp?.title) groupTitle = grp.title
+  }
+  return {
+    tabId: t.id,
+    windowId: t.windowId,
+    url: t.url || t.pendingUrl || '',
+    title: t.title || '',
+    active: Boolean(t.active),
+    attached: Boolean(rec),
+    groupId: gid,
+    groupTitle,
+    openerTabId: t.openerTabId,
+    status: t.status,
+    favIconUrl: t.favIconUrl,
+  }
 }
 
 export async function listAllTabs(): Promise<TabInfo[]> {
@@ -339,6 +380,7 @@ export async function saveConfig(patch: Partial<ExtensionConfig>): Promise<Exten
   next.profileLabel = typeof next.profileLabel === 'string' ? next.profileLabel.trim() : ''
   bgState.config = next
   await chrome.storage.local.set({ [STORAGE_CONFIG_KEY]: bgState.config })
+  if (patch.domainRules) await domainRulesChanged?.()
   updateBadge()
   syncContextMenuLanguage()
   broadcastUiUpdate()
@@ -347,6 +389,7 @@ export async function saveConfig(patch: Partial<ExtensionConfig>): Promise<Exten
     approvalMode: bgState.config.approvalMode,
     profileLabel: bgState.config.profileLabel || undefined,
     paused: bgState.config.paused,
+    config: bgState.config,
   })
 
   if (bgState.config.daemonUrl !== prevUrl || bgState.config.authToken !== prevToken) {

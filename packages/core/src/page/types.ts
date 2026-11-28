@@ -19,6 +19,8 @@ export interface FillOptions {
   timeoutMs?: number
   force?: boolean
   strict?: boolean
+  /** Receives the final recording classification, including focus-driven changes. */
+  onInputSensitivity?: (sensitive: boolean) => void
 }
 
 export interface FileChooserHandle {
@@ -150,6 +152,8 @@ export interface ResolvedElement {
   backendNodeId?: number
   sessionId?: string
   frameOffset?: { x: number; y: number }
+  /** Offset from the OOPIF session viewport to the top-level viewport. */
+  sessionOffset?: { x: number; y: number }
   box: BoundingBox
   center: { x: number; y: number }
 }
@@ -157,6 +161,10 @@ export interface ResolvedElement {
 export interface PageActionReadyMeta {
   point?: { x: number; y: number }
   box?: BoundingBox
+  /** Live target for recording metadata; valid until markReady resolves. */
+  element?: { objectId: string; sessionId?: string }
+  /** Inspect focus after clicks that can delegate typing to another element. */
+  inspectFocused?: boolean
 }
 
 export interface PageActionTraceInput {

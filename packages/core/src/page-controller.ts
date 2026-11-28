@@ -1,7 +1,13 @@
 import type { FrameInfo } from '@browserpilot/protocol'
 import type { TabCDPSession } from './cdp-client.js'
 import { Locator, STABLE_LOCATOR_FUNCTION } from './locator.js'
-import { resolveActionableForClick, resolveElement } from './page/actionability.js'
+import {
+  readElementViewportBox,
+  releaseResolvedElement,
+  resolveActionableForClick,
+  resolveActionableForFill,
+  resolveElement,
+} from './page/actionability.js'
 import { capturePageScreenshot, exportPageToPDF } from './page/capture.js'
 import { findElementsByQuery, type FindElementMatch, type FindElementsOptions } from './page/find.js'
 import {
@@ -35,6 +41,7 @@ import {
 } from './page/forms.js'
 import { requestActionApproval, requestHumanHandoff, type ActionApprovalResult } from './page/handoff.js'
 import { modifierBitmask, PageInputDriver } from './page/input.js'
+import { isSensitiveInput } from './page/sensitive-input.js'
 import type {
   ClickOptions,
   DragOptions,
@@ -121,31 +128,49 @@ export class PageController {
   private async runTraced<T>(
     input: PageActionTraceInput,
     fn: (markReady: (meta?: PageActionReadyMeta) => Promise<void>) => Promise<T>,
+    onInputSensitivity?: (sensitive: boolean) => void,
   ): Promise<T> {
     const needTrace = this.traceDepth === 0 && Boolean(this.traceHook?.isActive())
     const needGif = this.traceDepth === 0 && Boolean(this.gifCaptureHook?.isRecording())
-    if (!needTrace && !needGif) {
+    const recordsInput = (input.action === 'fill' || input.action === 'type') && input.value !== undefined
+    if (!needTrace && !needGif && !(recordsInput && onInputSensitivity)) {
       return await fn(async () => {})
     }
+    // Start redacted so failed resolution never writes an unclassified secret to a trace.
+    const recordedInput = recordsInput
+      ? { ...input, title: `${input.action} ${input.target ?? 'keyboard'} = "<REDACTED>"`, value: '<REDACTED>' }
+      : input
     this.traceDepth++
     let capturedPoint = input.point
+    let observedSensitive = false
+    let inputSensitive = true
     const wrappedFn = async (traceMarkReady: (meta?: PageActionReadyMeta) => Promise<void>) => {
       const res = await fn(async (meta) => {
         if (meta?.point) capturedPoint = meta.point
+        if (recordsInput) {
+          observedSensitive ||= /password|passwd|pwd|secret|token/i.test(input.target ?? '') ||
+            await isSensitiveInput(this.session, meta?.element, meta?.inspectFocused)
+          inputSensitive = observedSensitive
+          recordedInput.title = observedSensitive
+            ? `${input.action} ${input.target ?? 'keyboard'} = "<REDACTED>"`
+            : input.title
+          recordedInput.value = observedSensitive ? '<REDACTED>' : input.value
+        }
         await traceMarkReady(meta)
       })
       if (needGif) {
-        await this.gifCaptureHook?.captureFrame(input.title, capturedPoint).catch(() => {})
+        await this.gifCaptureHook?.captureFrame(recordedInput.title, capturedPoint).catch(() => {})
       }
       return res
     }
     try {
       if (needTrace && this.traceHook) {
-        return await this.traceHook.runStep(input, wrappedFn)
+        return await this.traceHook.runStep(recordedInput, wrappedFn)
       }
       return await wrappedFn(async () => {})
     } finally {
       this.traceDepth--
+      if (recordsInput) onInputSensitivity?.(inputSensitive)
     }
   }
 
@@ -161,7 +186,10 @@ export class PageController {
     return {
       session: this.session,
       tabId: this.tabId,
+      evaluate: <T = unknown>(expr: string) => this.evaluate<T>(expr),
       resolveElement: (t, timeout, opts) => this.resolveElement(t, timeout, opts),
+      resolveActionableForClick: (t, opts) => resolveActionableForClick(this.actionabilityDeps, t, opts),
+      resolveActionableForFill: (t, opts) => resolveActionableForFill(this.actionabilityDeps, t, opts),
       mouseClick: (x, y) => this.mouseClick(x, y),
       pressKey: (combo) => this.pressKey(combo),
       click: (target, opts) => this.click(target, opts),
@@ -295,7 +323,7 @@ export class PageController {
   async resolveElement(
     target: string,
     timeoutMs: number = 8_000,
-    options: { allowHidden?: boolean; strict?: boolean } = {},
+    options: { allowHidden?: boolean; strict?: boolean; needBackendNodeId?: boolean } = {},
   ): Promise<ResolvedElement> {
     return await resolveElement(this.actionabilityDeps, target, timeoutMs, options)
   }
@@ -306,16 +334,27 @@ export class PageController {
 
   async readElementProperty<T = unknown>(target: string, functionDeclaration: string, timeoutMs = 8_000): Promise<T> {
     const el = await this.resolveElement(target, timeoutMs, { allowHidden: true })
-    const res = await this.session.send<{ result?: { value?: T } }>(
-      'Runtime.callFunctionOn',
-      {
-        objectId: el.objectId,
-        functionDeclaration,
-        returnByValue: true,
-      },
-      { sessionId: el.sessionId },
-    )
-    return res.result?.value as T
+    try {
+      const res = await this.session.send<{
+        result?: { value?: T }
+        exceptionDetails?: { text?: string; exception?: { description?: string } }
+      }>(
+        'Runtime.callFunctionOn',
+        {
+          objectId: el.objectId,
+          functionDeclaration,
+          returnByValue: true,
+          awaitPromise: true,
+        },
+        { sessionId: el.sessionId },
+      )
+      if (res.exceptionDetails) {
+        throw new Error(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text ?? 'Evaluation error')
+      }
+      return res.result?.value as T
+    } finally {
+      releaseResolvedElement(this.session, el)
+    }
   }
 
   async getLocatorString(target: string, timeoutMs = 8_000): Promise<string> {
@@ -349,6 +388,7 @@ export class PageController {
             strict: options.strict,
           })
           const el = checked.el
+          releaseResolvedElement(this.session, el)
           underOwnPill = checked.underOwnPill
           x = el.center.x
           y = el.center.y
@@ -412,6 +452,7 @@ export class PageController {
         let y: number
         if (typeof targetOrCoords === 'string') {
           const el = await this.resolveElement(targetOrCoords, timeoutMs)
+          releaseResolvedElement(this.session, el)
           x = el.center.x
           y = el.center.y
           await markReady({ box: el.box, point: el.center })
@@ -466,60 +507,93 @@ export class PageController {
     const mode = options.mode ?? 'auto'
     const startEl = typeof from === 'string' ? await this.resolveElement(from) : null
     const endEl = typeof to === 'string' ? await this.resolveElement(to) : null
-    const start = startEl ? startEl.center : (from as { x: number; y: number })
-    const end = endEl ? endEl.center : (to as { x: number; y: number })
+    try {
+      // Refresh startEl coordinates in case resolving `to` scrolled the viewport
+      let start = startEl ? startEl.center : (from as { x: number; y: number })
+      if (startEl && endEl) {
+        const refreshedStart = await readElementViewportBox(this.session, startEl)
+        if (refreshedStart) {
+          start = {
+            x: Math.round(refreshedStart.x + refreshedStart.width / 2),
+            y: Math.round(refreshedStart.y + refreshedStart.height / 2),
+          }
+        }
+      }
+      const end = endEl ? endEl.center : (to as { x: number; y: number })
 
-    let useHtml5 = mode === 'html5'
-    if (mode === 'auto') {
-      const checkDraggable = await this.evaluate<boolean>(
-        `(() => {
-          const el = document.elementFromPoint(${Math.round(start.x)}, ${Math.round(start.y)});
-          if (!el) return false;
-          const d = el.closest?.('[draggable="true"]');
-          return Boolean(d || el.draggable === true);
-        })()`,
-      ).catch(() => false)
-      useHtml5 = Boolean(checkDraggable)
-    }
+      let useHtml5 = mode === 'html5'
+      if (mode === 'auto') {
+        const checkDraggable = await this.evaluate<boolean>(
+          `(() => {
+            const deepHit = (root, x, y) => {
+              let h = root.elementFromPoint(x, y);
+              while (h && h.shadowRoot) {
+                const inner = h.shadowRoot.elementFromPoint(x, y);
+                if (!inner || inner === h) break;
+                h = inner;
+              }
+              return h;
+            };
+            const el = deepHit(document, ${Math.round(start.x)}, ${Math.round(start.y)});
+            if (!el) return false;
+            const d = el.closest?.('[draggable="true"]');
+            return Boolean(d || el.draggable === true);
+          })()`,
+        ).catch(() => false)
+        useHtml5 = Boolean(checkDraggable)
+      }
 
-    if (useHtml5) {
+      if (useHtml5) {
+        await this.mouseMove(start.x, start.y)
+        await this.evaluate(
+          `(() => {
+            const deepHit = (root, x, y) => {
+              let h = root.elementFromPoint(x, y);
+              while (h && h.shadowRoot) {
+                const inner = h.shadowRoot.elementFromPoint(x, y);
+                if (!inner || inner === h) break;
+                h = inner;
+              }
+              return h;
+            };
+            const sx = ${Math.round(start.x)}, sy = ${Math.round(start.y)};
+            const ex = ${Math.round(end.x)}, ey = ${Math.round(end.y)};
+            const rawSrc = deepHit(document, sx, sy);
+            const src = rawSrc?.closest?.('[draggable="true"]') || rawSrc;
+            const dst = deepHit(document, ex, ey);
+            if (!src || !dst) return false;
+            const dt = new DataTransfer();
+            const fire = (target, type, x, y) => {
+              const ev = new DragEvent(type, {
+                bubbles: true,
+                cancelable: true,
+                composed: true,
+                clientX: x,
+                clientY: y,
+                dataTransfer: dt,
+              });
+              target.dispatchEvent(ev);
+            };
+            fire(src, 'dragstart', sx, sy);
+            fire(dst, 'dragenter', ex, ey);
+            fire(dst, 'dragover', ex, ey);
+            fire(dst, 'drop', ex, ey);
+            fire(src, 'dragend', ex, ey);
+            return true;
+          })()`,
+        )
+        await this.mouseMove(end.x, end.y, { steps: Math.min(6, options.steps ?? 6) })
+        return
+      }
+
       await this.mouseMove(start.x, start.y)
-      await this.evaluate(
-        `(() => {
-          const sx = ${Math.round(start.x)}, sy = ${Math.round(start.y)};
-          const ex = ${Math.round(end.x)}, ey = ${Math.round(end.y)};
-          const rawSrc = document.elementFromPoint(sx, sy);
-          const src = rawSrc?.closest?.('[draggable="true"]') || rawSrc;
-          const dst = document.elementFromPoint(ex, ey);
-          if (!src || !dst) return false;
-          const dt = new DataTransfer();
-          const fire = (target, type, x, y) => {
-            const ev = new DragEvent(type, {
-              bubbles: true,
-              cancelable: true,
-              composed: true,
-              clientX: x,
-              clientY: y,
-              dataTransfer: dt,
-            });
-            target.dispatchEvent(ev);
-          };
-          fire(src, 'dragstart', sx, sy);
-          fire(dst, 'dragenter', ex, ey);
-          fire(dst, 'dragover', ex, ey);
-          fire(dst, 'drop', ex, ey);
-          fire(src, 'dragend', ex, ey);
-          return true;
-        })()`,
-      )
-      await this.mouseMove(end.x, end.y, { steps: Math.min(6, options.steps ?? 6) })
-      return
+      await this.mouseDown(start.x, start.y)
+      await this.mouseMove(end.x, end.y, { steps: options.steps ?? 12 })
+      await this.mouseUp(end.x, end.y)
+    } finally {
+      releaseResolvedElement(this.session, startEl)
+      releaseResolvedElement(this.session, endEl)
     }
-
-    await this.mouseMove(start.x, start.y)
-    await this.mouseDown(start.x, start.y)
-    await this.mouseMove(end.x, end.y, { steps: options.steps ?? 12 })
-    await this.mouseUp(end.x, end.y)
   }
 
   async tap(targetOrCoords: string | { x: number; y: number }, timeoutMs?: number): Promise<void> {
@@ -536,6 +610,7 @@ export class PageController {
       async (markReady) => {
         if (typeof targetOrCoords === 'string') {
           const el = await this.resolveElement(targetOrCoords, timeoutMs)
+          releaseResolvedElement(this.session, el)
           await markReady({ box: el.box, point: el.center })
           await this.input.touchTap(el.center.x, el.center.y)
         } else {
@@ -551,8 +626,12 @@ export class PageController {
     to: string | { x: number; y: number },
     options: SwipeOptions = {},
   ): Promise<void> {
-    const start = typeof from === 'string' ? (await this.resolveElement(from)).center : from
-    const end = typeof to === 'string' ? (await this.resolveElement(to)).center : to
+    const startEl = typeof from === 'string' ? await this.resolveElement(from) : null
+    const endEl = typeof to === 'string' ? await this.resolveElement(to) : null
+    releaseResolvedElement(this.session, startEl)
+    releaseResolvedElement(this.session, endEl)
+    const start = startEl ? startEl.center : (from as { x: number; y: number })
+    const end = endEl ? endEl.center : (to as { x: number; y: number })
     await this.runTraced(
       {
         action: 'swipe',
@@ -570,7 +649,7 @@ export class PageController {
       {
         resolveTargetNow: async (sel) => {
           try {
-            return await this.resolveElement(sel, 220)
+            return await this.resolveElement(sel, 0)
           } catch {
             return null
           }
@@ -615,6 +694,7 @@ export class PageController {
     deltaY?: number
     direction?: 'up' | 'down' | 'left' | 'right'
     amount?: number
+    settleMs?: number
   }): Promise<ScrollResult> {
     return probeAndScrollPage(
       {
@@ -641,10 +721,15 @@ export class PageController {
     await this.runTraced(
       { action: 'fill', title: `fill ${target} = ${JSON.stringify(preview)}`, target, value },
       (markReady) => fillElement(this.formsDeps, target, value, options, markReady),
+      options.onInputSensitivity,
     )
   }
 
-  async type(target: string | null, text: string, options: { delayMs?: number } = {}): Promise<void> {
+  async type(
+    target: string | null,
+    text: string,
+    options: { delayMs?: number; onInputSensitivity?: (sensitive: boolean) => void } = {},
+  ): Promise<void> {
     await this.runTraced(
       {
         action: 'type',
@@ -654,6 +739,7 @@ export class PageController {
         captureBeforeImmediately: !target,
       },
       (markReady) => typeIntoElement(this.formsDeps, target, text, options, markReady),
+      options.onInputSensitivity,
     )
   }
 

@@ -429,8 +429,21 @@ describe('@browserpilot/core v1.5 real-world complex SPA stress tests (real Chro
 
     // Start cross-origin OOPIF server on localhost (distinct origin from 127.0.0.1!)
     const oopifPort = await getFreePort()
-    oopifServer = http.createServer((_req, res) => {
+    oopifServer = http.createServer((req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      if (req.url === '/oopif-occluded') {
+        res.end(`<!doctype html><html><body style="margin:0;padding:12px;font-family:sans-serif;">
+          <button id="oopif-btn" style="width:160px;height:40px;">OOPIF Target</button>
+          <div id="oopif-out">idle</div>
+          <div id="oopif-modal" style="position:fixed;inset:0;background:rgba(15,23,42,0.85);color:#fff;z-index:20;">OOPIF Overlay</div>
+          <script>
+            document.getElementById('oopif-btn').addEventListener('click', () => {
+              document.getElementById('oopif-out').textContent = 'oopif-clicked';
+            });
+          </script>
+        </body></html>`)
+        return
+      }
       res.end(OOPIF_HTML)
     })
     await new Promise<void>((r) => oopifServer.listen(oopifPort, '127.0.0.1', r))
@@ -440,6 +453,65 @@ describe('@browserpilot/core v1.5 real-world complex SPA stress tests (real Chro
     const mainPort = await getFreePort()
     mainServer = http.createServer((req, res) => {
       const url = new URL(req.url || '/', `http://127.0.0.1:${mainPort}`)
+      if (url.pathname === '/same-origin-frame') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end(`<!doctype html><html><body style="margin:0;padding:6px;">
+          <button id="so-btn">Inside Same-Origin Frame</button>
+        </body></html>`)
+        return
+      }
+      if (url.pathname === '/accuracy-lab') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end(`<!doctype html><html><head><meta charset="utf-8"><title>Accuracy Lab</title>
+        <style>
+          body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; }
+          .wrap-box { width: 150px; line-height: 28px; font-size: 14px; border: 1px solid #cbd5e1; padding: 6px; }
+          .badge-wrap { position: relative; display: inline-block; margin-top: 12px; }
+          #badged-btn { width: 240px; height: 44px; }
+          #center-badge { position: absolute; left: 112px; top: 14px; width: 16px; height: 16px; background: #ef4444; z-index: 5; }
+        </style></head><body>
+          <div id="scoped-box"><button id="btn-alpha">Action Alpha</button></div>
+          <button id="btn-beta">Action Beta</button>
+          <div id="lab-out">none</div>
+
+          <div class="wrap-box">
+            <span id="prefix-pad">Leading filler text</span>
+            <a id="wrapped-link" href="#wrapped">go to next line link</a>
+          </div>
+
+          <div class="badge-wrap">
+            <button id="badged-btn">Wide Badged Action</button>
+            <div id="center-badge"></div>
+          </div>
+
+          <div class="vis-item">Visible</div>
+          <div class="vis-item" style="display:none">Hidden</div>
+
+          <iframe id="so-frame" src="/same-origin-frame" width="260" height="60" style="display:block;margin-top:10px;border:1px solid #94a3b8;"></iframe>
+
+          <div style="height: 920px;">Below-the-fold spacer</div>
+          <iframe id="oopif-occluded-frame" src="${oopifOrigin}/oopif-occluded" width="280" height="120" style="display:block;border:12px solid #0ea5e9;padding:8px;"></iframe>
+
+          <script>
+            document.getElementById('btn-beta').addEventListener('click', () => {
+              document.getElementById('lab-out').textContent = 'beta-clicked';
+            });
+            document.getElementById('wrapped-link').addEventListener('click', (e) => {
+              e.preventDefault();
+              document.getElementById('lab-out').textContent = 'wrapped-clicked';
+            });
+            document.getElementById('badged-btn').addEventListener('click', () => {
+              document.getElementById('lab-out').textContent = 'badged-clicked';
+            });
+            window.__keyLog = [];
+            window.addEventListener('keydown', (e) => {
+              if (e.key === 'Shift' || e.key === 'Meta' || e.key === 'Control' || e.key === 'Alt') return;
+              window.__keyLog.push({ key: e.key, code: e.code, keyCode: e.keyCode, shiftKey: e.shiftKey, metaKey: e.metaKey });
+            });
+          </script>
+        </body></html>`)
+        return
+      }
       if (url.pathname === '/rich-frame') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
         res.end(RICH_FRAME_HTML)
@@ -786,5 +858,73 @@ describe('@browserpilot/core v1.5 real-world complex SPA stress tests (real Chro
     await expect
       .poll(() => tab.page.evaluate<string>('document.getElementById("upload-result").textContent'), { timeout: 5000 })
       .toBe('alpha.txt=alpha-payload')
+  }, 45_000)
+
+  it('preserves snapshot refs across scoped/viewport snapshots, fast-fails stale refs, handles multiline/multi-point hits, enforces OOPIF internal occlusion, and maps punctuation/Shift/Plus keys', async () => {
+    if (!manager) return
+    const tab = await manager.openTab({ url: `${baseUrl}/accuracy-lab` })
+    await tab.page.navigate(`${baseUrl}/accuracy-lab`, { waitUntil: 'load' })
+
+    // 1. Ref persistence across scoped & viewportOnly snapshots + visible same-origin iframe inclusion
+    const fullSnap = await tab.snapshots.capture(tab.session, { interactiveOnly: true })
+    const betaRef = Object.entries(fullSnap.refs).find(([, r]) => r.name === 'Action Beta')?.[0]
+    expect(betaRef).toBeTruthy()
+
+    const scopedSnap = await tab.snapshots.capture(tab.session, { scope: '#scoped-box' })
+    expect(scopedSnap.text).toContain('Action Alpha')
+    expect(scopedSnap.text).not.toContain('Action Beta')
+
+    const vpSnap = await tab.snapshots.capture(tab.session, { viewportOnly: true })
+    expect(vpSnap.text).toContain('Inside Same-Origin Frame')
+    const betaRefAfterVp = Object.entries(vpSnap.refs).find(([, r]) => r.name === 'Action Beta')?.[0]
+    expect(betaRefAfterVp).toBe(betaRef)
+
+    // Clicking the earlier full-snapshot ref MUST still hit Action Beta (not clobbered by scoped/viewport snapshots!)
+    await tab.page.click(betaRef!)
+    expect(await tab.page.evaluate<string>('document.getElementById("lab-out").textContent')).toBe('beta-clicked')
+
+    // 2. Stale Ref fast-fail (<1.5s instead of waiting full 8s timeout!) with actionable role/name hint
+    await tab.page.evaluate('document.getElementById("btn-beta").remove(); true')
+    const tStale0 = Date.now()
+    await expect(tab.page.click(betaRef!)).rejects.toThrow(/Stale snapshot ref.*Action Beta.*role=button/i)
+    expect(Date.now() - tStale0).toBeLessThan(1_500)
+
+    // 3. Multiline wrapped inline <a> link (getClientRects) + center-occluded wide button (quadrant fallback)
+    await tab.page.click('#wrapped-link')
+    expect(await tab.page.evaluate<string>('document.getElementById("lab-out").textContent')).toBe('wrapped-clicked')
+    await tab.page.click('#badged-btn')
+    expect(await tab.page.evaluate<string>('document.getElementById("lab-out").textContent')).toBe('badged-clicked')
+
+    // 4. visible=false actually filters to hidden elements only
+    expect(await tab.locator('.vis-item').filter({ visible: false }).count()).toBe(1)
+    expect(await tab.locator('.vis-item').filter({ visible: false }).textContent()).toBe('Hidden')
+
+    // 5. Standard punctuation codes + Shift + literal '+' combos
+    await tab.page.pressKey('/')
+    await tab.page.pressKey('?')
+    await tab.page.pressKey('+')
+    await tab.page.pressKey('Shift+a')
+    await tab.page.pressKey('Cmd++')
+    const keyLog = await tab.page.evaluate<
+      Array<{ key: string; code: string; keyCode: number; shiftKey: boolean; metaKey: boolean }>
+    >('window.__keyLog')
+    expect(keyLog).toEqual([
+      { key: '/', code: 'Slash', keyCode: 191, shiftKey: false, metaKey: false },
+      { key: '?', code: 'Slash', keyCode: 191, shiftKey: true, metaKey: false },
+      { key: '+', code: 'Equal', keyCode: 187, shiftKey: true, metaKey: false },
+      { key: 'A', code: 'KeyA', keyCode: 65, shiftKey: true, metaKey: false },
+      { key: '+', code: 'Equal', keyCode: 187, shiftKey: true, metaKey: true },
+    ])
+
+    // 6. Below-the-fold bordered OOPIF: enforces internal occlusion AND clicks accurately after modal dismiss
+    await expect(
+      tab.page.click('#oopif-occluded-frame >> #oopif-btn', { timeoutMs: 450 }),
+    ).rejects.toThrow(/occluded.*oopif-modal/i)
+
+    await tab.page.evaluate('document.getElementById("oopif-modal").remove(); true', { frame: 'oopif-occluded' })
+    await tab.page.click('#oopif-occluded-frame >> #oopif-btn')
+    expect(
+      await tab.page.evaluate<string>('document.getElementById("oopif-out").textContent', { frame: 'oopif-occluded' }),
+    ).toBe('oopif-clicked')
   }, 45_000)
 })

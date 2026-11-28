@@ -5,6 +5,7 @@ import {
   isBlockedProfileWideCommand,
   type BoundingBox,
   type DownloadEntry,
+  type ExtensionConfig,
   type SomLabelItem,
   type TabGroupColor,
   type TabInfo,
@@ -50,8 +51,10 @@ export interface CDPTransport {
   ): Promise<T>
   onEvent(listener: (event: CDPEventPacket) => void): () => void
   onTabDetached?(listener: (tabId: number, reason: string) => void): () => void
+  onTabCreated?(listener: (info: { tabId: number; openerTabId?: number; url: string; title: string }) => void): () => void
   onPopupOpened?(listener: (info: { openerTabId: number; tabId: number; url: string }) => void): () => void
   onDownloadEvent?(listener: (entry: DownloadEntry) => void): () => void
+  getExtensionConfig?(): Promise<ExtensionConfig | null>
   listDownloads?(): Promise<DownloadEntry[]>
   listTabs(): Promise<TabInfo[]>
   createTab(options?: CreateTabOptions): Promise<TabInfo>
@@ -195,7 +198,33 @@ export class DirectCDPTransport implements CDPTransport {
     const params = msg.params ?? {}
 
     // Track target lifecycle
-    if (msg.method === 'Target.targetInfoChanged' && params.targetInfo) {
+    if (msg.method === 'Target.targetCreated' && params.targetInfo) {
+      const info = params.targetInfo as {
+        targetId: string
+        url?: string
+        title?: string
+        type?: string
+        openerId?: string
+      }
+      if (info.type === 'page' && info.targetId && !this.tabIdByTargetId.has(info.targetId)) {
+        const tabId = this.nextTabId++
+        this.tabIdByTargetId.set(info.targetId, tabId)
+        this.targetsByTabId.set(tabId, {
+          tabId,
+          targetId: info.targetId,
+          sessionId: '',
+          url: info.url ?? '',
+          title: info.title ?? '',
+        })
+        const openerTabId = info.openerId ? this.tabIdByTargetId.get(info.openerId) : undefined
+        this.events.emit('tab-created', {
+          tabId,
+          ...(openerTabId !== undefined ? { openerTabId } : {}),
+          url: info.url ?? '',
+          title: info.title ?? '',
+        })
+      }
+    } else if (msg.method === 'Target.targetInfoChanged' && params.targetInfo) {
       const info = params.targetInfo as { targetId: string; url?: string; title?: string; type?: string }
       const tabId = this.tabIdByTargetId.get(info.targetId)
       if (tabId !== undefined) {
@@ -386,6 +415,13 @@ export class DirectCDPTransport implements CDPTransport {
     return () => this.events.off('tab-detached', listener)
   }
 
+  onTabCreated(
+    listener: (info: { tabId: number; openerTabId?: number; url: string; title: string }) => void,
+  ): () => void {
+    this.events.on('tab-created', listener)
+    return () => this.events.off('tab-created', listener)
+  }
+
   async listTabs(): Promise<TabInfo[]> {
     await this.syncTargets()
     const list: TabInfo[] = []
@@ -405,16 +441,22 @@ export class DirectCDPTransport implements CDPTransport {
   async createTab(options?: CreateTabOptions): Promise<TabInfo> {
     const url = options?.url || 'about:blank'
     const { targetId } = await this.sendRaw<{ targetId: string }>('Target.createTarget', { url })
-    const tabId = this.nextTabId++
-    const rec: DirectTargetRecord = {
-      tabId,
-      targetId,
-      sessionId: '',
-      url,
-      title: '',
+    let tabId = this.tabIdByTargetId.get(targetId)
+    let rec = tabId !== undefined ? this.targetsByTabId.get(tabId) : undefined
+    if (tabId === undefined || !rec) {
+      tabId = this.nextTabId++
+      rec = {
+        tabId,
+        targetId,
+        sessionId: '',
+        url,
+        title: '',
+      }
+      this.targetsByTabId.set(tabId, rec)
+      this.tabIdByTargetId.set(targetId, tabId)
+    } else if (!rec.url) {
+      rec.url = url
     }
-    this.targetsByTabId.set(tabId, rec)
-    this.tabIdByTargetId.set(targetId, tabId)
     if (options?.active !== false) {
       this.activeTabId = tabId
       await this.sendRaw('Target.activateTarget', { targetId }).catch(() => {})

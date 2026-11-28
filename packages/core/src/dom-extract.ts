@@ -238,21 +238,22 @@ export class DOMExtractor {
       throw new Error(`Element not found for inspect: ${target}`)
     }
 
-    const locRes = await session
-      .send<{ result?: { value?: string } }>(
-        'Runtime.callFunctionOn',
-        {
-          objectId,
-          returnByValue: true,
-          functionDeclaration: STABLE_LOCATOR_FUNCTION,
-        },
-        { sessionId },
-      )
-      .catch(() => null)
-    const recommendedLocator = locRes?.result?.value || undefined
+    try {
+      const locRes = await session
+        .send<{ result?: { value?: string } }>(
+          'Runtime.callFunctionOn',
+          {
+            objectId,
+            returnByValue: true,
+            functionDeclaration: STABLE_LOCATOR_FUNCTION,
+          },
+          { sessionId },
+        )
+        .catch(() => null)
+      const recommendedLocator = locRes?.result?.value || undefined
 
-    const callRes = await session.send<{ result?: { value?: Omit<ElementInspectResult, 'formatted'> } }>(
-      'Runtime.callFunctionOn',
+      const callRes = await session.send<{ result?: { value?: Omit<ElementInspectResult, 'formatted'> } }>(
+        'Runtime.callFunctionOn',
       {
         objectId,
         arguments: [{ value: properties }],
@@ -364,6 +365,9 @@ export class DOMExtractor {
     }
 
     return { ...data, recommendedLocator, formatted: lines.join('\n') }
+    } finally {
+      void session.send('Runtime.releaseObject', { objectId }, { sessionId }).catch(() => {})
+    }
   }
 
   clearTab(tabId: number): void {

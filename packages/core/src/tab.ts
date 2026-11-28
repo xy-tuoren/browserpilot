@@ -68,6 +68,10 @@ export class BrowserPilotTab {
     this.page.setGifHook(this.gif)
   }
 
+  isInitialized(): boolean {
+    return this.initialized
+  }
+
   async ensureInitialized(): Promise<void> {
     if (this.initialized) return
     await this.session.ensureBaseDomains()
@@ -86,11 +90,38 @@ export class BrowserPilotTab {
     await this.ensureInitialized()
     const beforeLogId = this.console.getLatestId()
     const beforeTs = Date.now() - 1
-    const [beforeMeta, beforeTabsList] = await Promise.all([
-      this.page.getUrlAndTitle().catch(() => ({ url: '', title: '' })),
-      this.session.transport.listTabs().catch(() => []),
-    ])
-    const beforeTabs = new Set(beforeTabsList.map((t) => t.tabId))
+
+    const hasEventTabTracking = typeof this.session.transport.onTabCreated === 'function'
+    const createdByEvent = new Map<number, { tabId: number; url: string; title: string }>()
+    let beforeTabs: Set<number> | null = null
+    let offTabCreated: (() => void) | undefined
+    let offPopupOpened: (() => void) | undefined
+
+    if (hasEventTabTracking) {
+      offTabCreated = this.session.transport.onTabCreated?.((info) => {
+        if (info.tabId !== this.tabId) {
+          const prev = createdByEvent.get(info.tabId)
+          createdByEvent.set(info.tabId, {
+            tabId: info.tabId,
+            url: info.url || prev?.url || '',
+            title: info.title || prev?.title || '',
+          })
+        }
+      })
+      offPopupOpened = this.session.transport.onPopupOpened?.((info) => {
+        if (info.tabId !== this.tabId) {
+          const prev = createdByEvent.get(info.tabId)
+          createdByEvent.set(info.tabId, {
+            tabId: info.tabId,
+            url: info.url || prev?.url || '',
+            title: prev?.title || '',
+          })
+        }
+      })
+    } else {
+      const beforeTabsList = await this.session.transport.listTabs().catch(() => [])
+      beforeTabs = new Set(beforeTabsList.map((t) => t.tabId))
+    }
 
     let sawNavOrRequest = false
     const offNav = this.session.on('Page.frameNavigated', () => {
@@ -114,15 +145,26 @@ export class BrowserPilotTab {
     } finally {
       offNav()
       offReq()
+      offTabCreated?.()
+      offPopupOpened?.()
     }
 
-    const [meta, afterTabs] = await Promise.all([
-      this.page.getUrlAndTitle().catch(() => beforeMeta),
-      this.session.transport.listTabs().catch(() => []),
-    ])
-    const openedTabs = afterTabs
-      .filter((t) => !beforeTabs.has(t.tabId))
-      .map((t) => ({ tabId: t.tabId, url: t.url, title: t.title }))
+    let openedTabs: Array<{ tabId: number; url: string; title: string }>
+    let meta: { url: string; title: string }
+    if (hasEventTabTracking) {
+      meta = await this.page.getUrlAndTitle().catch(() => ({ url: '', title: '' }))
+      openedTabs = Array.from(createdByEvent.values())
+    } else {
+      const [afterMeta, afterTabs] = await Promise.all([
+        this.page.getUrlAndTitle().catch(() => ({ url: '', title: '' })),
+        this.session.transport.listTabs().catch(() => []),
+      ])
+      meta = afterMeta
+      openedTabs = afterTabs
+        .filter((t) => beforeTabs && !beforeTabs.has(t.tabId))
+        .map((t) => ({ tabId: t.tabId, url: t.url, title: t.title }))
+    }
+
     const dialogs = this.session.getDialogsSince(beforeTs).map((d) => ({
       type: d.type,
       message: d.message,

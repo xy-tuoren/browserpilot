@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { matchesDomainPattern } from '@browserpilot/protocol'
 import { ensureBrowserPilotHome, getBrowserPilotHomeDir } from './config.js'
+import { withFileLock, writeFileAtomic } from './file-store.js'
 import type { ReplayFlowStep } from './cli/replay.js'
 
 // ============================================================================
@@ -76,28 +77,34 @@ export async function saveShortcut(input: {
   await ensureBrowserPilotHome()
   const dir = getShortcutsDir()
   await fs.mkdir(dir, { recursive: true, mode: 0o700 })
-  const existing = await getShortcut(slug)
-  const now = Date.now()
-  const entry: SavedShortcut = {
-    name: slug,
-    ...(input.description?.trim() ? { description: input.description.trim() } : {}),
-    ...(input.steps?.length ? { steps: input.steps } : {}),
-    ...(input.code?.trim() ? { code: input.code.trim() } : {}),
-    createdAt: existing?.createdAt ?? now,
-    updatedAt: now,
-  }
-  await fs.writeFile(path.join(dir, `${slug}.json`), JSON.stringify(entry, null, 2) + '\n', { mode: 0o600 })
-  return entry
+  const filePath = path.join(dir, `${slug}.json`)
+  return await withFileLock(filePath, async () => {
+    const existing = await getShortcut(slug)
+    const now = Date.now()
+    const entry: SavedShortcut = {
+      name: slug,
+      ...(input.description?.trim() ? { description: input.description.trim() } : {}),
+      ...(input.steps?.length ? { steps: input.steps } : {}),
+      ...(input.code?.trim() ? { code: input.code.trim() } : {}),
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    }
+    await writeFileAtomic(filePath, JSON.stringify(entry, null, 2) + '\n', 0o600)
+    return entry
+  })
 }
 
 export async function deleteShortcut(name: string): Promise<boolean> {
   const slug = sanitizeShortcutName(name)
-  try {
-    await fs.unlink(path.join(getShortcutsDir(), `${slug}.json`))
-    return true
-  } catch {
-    return false
-  }
+  const filePath = path.join(getShortcutsDir(), `${slug}.json`)
+  return await withFileLock(filePath, async () => {
+    try {
+      await fs.unlink(filePath)
+      return true
+    } catch {
+      return false
+    }
+  })
 }
 
 // ============================================================================
@@ -139,7 +146,7 @@ async function readMemoryStore(): Promise<SiteMemoryStore> {
 
 async function writeMemoryStore(store: SiteMemoryStore): Promise<void> {
   await ensureBrowserPilotHome()
-  await fs.writeFile(getMemoryPath(), JSON.stringify(store, null, 2) + '\n', { mode: 0o600 })
+  await writeFileAtomic(getMemoryPath(), JSON.stringify(store, null, 2) + '\n', 0o600)
 }
 
 export async function listSiteMemories(): Promise<SiteMemoryStore> {
@@ -161,36 +168,42 @@ export async function setSiteMemory(
   const domain = normalizeMemoryDomain(domainOrUrl)
   const cleanKey = key.trim()
   if (!cleanKey) throw new Error('Memory key cannot be empty')
-  const store = await readMemoryStore()
-  if (!store[domain]) store[domain] = {}
-  const item: SiteMemoryItem = {
-    value,
-    ...(note?.trim() ? { note: note.trim() } : {}),
-    updatedAt: Date.now(),
-  }
-  store[domain][cleanKey] = item
-  await writeMemoryStore(store)
-  return { domain, key: cleanKey, item }
+  return await withFileLock(getMemoryPath(), async () => {
+    const store = await readMemoryStore()
+    if (!store[domain]) store[domain] = {}
+    const item: SiteMemoryItem = {
+      value,
+      ...(note?.trim() ? { note: note.trim() } : {}),
+      updatedAt: Date.now(),
+    }
+    store[domain][cleanKey] = item
+    await writeMemoryStore(store)
+    return { domain, key: cleanKey, item }
+  })
 }
 
 export async function deleteSiteMemory(domainOrUrl: string, key?: string): Promise<boolean> {
   const domain = normalizeMemoryDomain(domainOrUrl)
-  const store = await readMemoryStore()
-  if (!store[domain]) return false
-  if (key?.trim()) {
-    const k = key.trim()
-    if (!(k in store[domain])) return false
-    delete store[domain][k]
-    if (Object.keys(store[domain]).length === 0) delete store[domain]
-  } else {
-    delete store[domain]
-  }
-  await writeMemoryStore(store)
-  return true
+  return await withFileLock(getMemoryPath(), async () => {
+    const store = await readMemoryStore()
+    if (!store[domain]) return false
+    if (key?.trim()) {
+      const k = key.trim()
+      if (!(k in store[domain])) return false
+      delete store[domain][k]
+      if (Object.keys(store[domain]).length === 0) delete store[domain]
+    } else {
+      delete store[domain]
+    }
+    await writeMemoryStore(store)
+    return true
+  })
 }
 
 export async function clearSiteMemories(): Promise<void> {
-  await writeMemoryStore({})
+  await withFileLock(getMemoryPath(), async () => {
+    await writeMemoryStore({})
+  })
 }
 
 // ============================================================================
@@ -213,21 +226,25 @@ export async function listTrustedDomains(): Promise<string[]> {
 
 export async function addTrustedDomain(domainOrUrl: string): Promise<string[]> {
   const domain = normalizeMemoryDomain(domainOrUrl)
-  const list = await listTrustedDomains()
-  if (!list.includes(domain)) {
-    list.push(domain)
-    await ensureBrowserPilotHome()
-    await fs.writeFile(getTrustedDomainsPath(), JSON.stringify(list, null, 2) + '\n', { mode: 0o600 })
-  }
-  return list
+  return await withFileLock(getTrustedDomainsPath(), async () => {
+    const list = await listTrustedDomains()
+    if (!list.includes(domain)) {
+      list.push(domain)
+      await ensureBrowserPilotHome()
+      await writeFileAtomic(getTrustedDomainsPath(), JSON.stringify(list, null, 2) + '\n', 0o600)
+    }
+    return list
+  })
 }
 
 export async function removeTrustedDomain(domainOrUrl: string): Promise<string[]> {
   const domain = normalizeMemoryDomain(domainOrUrl)
-  const list = (await listTrustedDomains()).filter((d) => d !== domain)
-  await ensureBrowserPilotHome()
-  await fs.writeFile(getTrustedDomainsPath(), JSON.stringify(list, null, 2) + '\n', { mode: 0o600 })
-  return list
+  return await withFileLock(getTrustedDomainsPath(), async () => {
+    const list = (await listTrustedDomains()).filter((d) => d !== domain)
+    await ensureBrowserPilotHome()
+    await writeFileAtomic(getTrustedDomainsPath(), JSON.stringify(list, null, 2) + '\n', 0o600)
+    return list
+  })
 }
 
 export async function isUrlTrustedForApproval(url: string, extraTrusted: string[] = []): Promise<boolean> {
