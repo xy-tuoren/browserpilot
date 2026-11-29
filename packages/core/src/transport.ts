@@ -50,6 +50,8 @@ export interface CDPTransport {
     timeoutMs?: number,
   ): Promise<T>
   onEvent(listener: (event: CDPEventPacket) => void): () => void
+  /** Current child attachments for a newly created session; does not replay general CDP events. */
+  getAttachedTargetEvents?(tabId: number): CDPEventPacket[]
   onTabDetached?(listener: (tabId: number, reason: string) => void): () => void
   onTabCreated?(listener: (info: { tabId: number; openerTabId?: number; url: string; title: string }) => void): () => void
   onPopupOpened?(listener: (info: { openerTabId: number; tabId: number; url: string }) => void): () => void

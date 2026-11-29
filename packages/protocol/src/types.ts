@@ -108,7 +108,7 @@ export interface SnapshotOptions {
   showDiffSinceLastCall?: boolean
   /** CSS selector or ref to scope the snapshot to a subtree */
   scope?: string
-  /** Optional iframe selector, frameId, or URL substring/regex to snapshot a single frame only */
+  /** Optional iframe locator (including a >> chain), frameId, name, or URL substring/regex to snapshot a single frame only */
   frame?: string
   /** Include non-interactive text/structure nodes (default true) */
   includeText?: boolean
@@ -116,7 +116,7 @@ export interface SnapshotOptions {
   interactiveOnly?: boolean
   /** Restrict snapshot to elements intersecting the visible viewport (+120px lookahead margin) */
   viewportOnly?: boolean
-  /** Soft character budget for large pages (0 disables truncation) */
+  /** Maximum length of snapshot text, including the header and truncation notice (0 disables truncation) */
   maxChars?: number
   /** Maximum depth to traverse (default 40) */
   maxDepth?: number
@@ -129,6 +129,7 @@ export interface FrameInfo {
   parentId?: string
   url: string
   name?: string
+  /** Owning CDP session. Its in-process descendant frames share this ID. */
   sessionId?: string
   crossOrigin: boolean
 }

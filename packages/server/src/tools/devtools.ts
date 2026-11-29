@@ -13,7 +13,7 @@ export const DEVTOOLS_TOOL_DEFINITIONS: ToolDefinition[] = [
       properties: {
         expression: { type: 'string' },
         target: { type: 'string', description: 'Optional snapshot ref or locator; expression must be a function declaration using this for the element. Use a chained locator for iframe targets.' },
-        frame: { type: 'string', description: 'Optional iframe CSS selector, frameId, name, or URL substring/regex' },
+        frame: { type: 'string', description: 'Optional iframe locator (including >> chains), frameId, name, or URL substring/regex' },
         tabId: { type: 'number' },
         sessionId: { type: 'string' },
       },

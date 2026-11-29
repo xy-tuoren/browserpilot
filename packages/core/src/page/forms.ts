@@ -42,6 +42,31 @@ export async function fillElement(
   options: FillOptions,
   markReady: (meta?: PageActionReadyMeta) => Promise<void>,
 ): Promise<void> {
+  const deadline = Date.now() + (options.timeoutMs ?? 8_000)
+  // Replacement fills are idempotent; an append may already have reached a
+  // remounted control, so replaying it could duplicate user data.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const complete = await fillElementAttempt(deps, target, value, {
+      ...options,
+      timeoutMs: Math.max(0, deadline - Date.now()),
+    }, markReady)
+    if (complete) return
+    if (options.clear === false) {
+      throw new Error(`Input "${target}" changed while appending. The text may already be present; inspect the field before retrying.`)
+    }
+    if (Date.now() >= deadline) break
+  }
+  throw new Error(`Input "${target}" changed while filling and could not be verified after a bounded retry.`)
+}
+
+async function fillElementAttempt(
+  deps: PageFormsDeps,
+  target: string,
+  value: string,
+  options: FillOptions,
+  markReady: (meta?: PageActionReadyMeta) => Promise<void>,
+): Promise<boolean> {
+  const deadline = Date.now() + (options.timeoutMs ?? 8_000)
   const checked = await deps.resolveActionableForFill(target, {
     timeoutMs: options.timeoutMs,
     force: options.force,
@@ -82,7 +107,7 @@ export async function fillElement(
     while (act && act.shadowRoot && act.shadowRoot.activeElement) act = act.shadowRoot.activeElement;
     const isFocused = Boolean(act && (act === this || this.contains(act)));
     const isCE = Boolean(this.isContentEditable);
-    const beforeValue = !isCE && typeof this.value === 'string' ? this.value : '';
+    const beforeValue = isCE ? (this.innerText ?? this.textContent ?? '').replace(/\\u200B/g, '') : typeof this.value === 'string' ? this.value : '';
     let hadContent = false;
     if (${shouldClear}) {
       if (!isCE && typeof this.value === 'string') {
@@ -126,7 +151,7 @@ export async function fillElement(
         } catch {}
       }
     }
-    return { hadContent, isContentEditable: isCE, connected: true, isFocused, beforeValue };
+    return { hadContent, isContentEditable: isCE, connected: this.isConnected, isFocused, beforeValue };
   }`
 
   type SelState = {
@@ -148,7 +173,12 @@ export async function fillElement(
   let selState = selectRes?.result?.value
   if (!selState || !selState.connected) {
     releaseResolvedElement(deps.session, el)
-    el = await deps.resolveElement(target, 2_000, { strict: options.strict })
+    el = (await deps.resolveActionableForFill(target, {
+      timeoutMs: Math.max(0, Math.min(deadline - Date.now(), 2_000)),
+      strict: options.strict,
+      force: options.force,
+    })).el
+    await markReady({ box: el.box, point: el.center, element: el })
     const retrySel = await deps.session
       .send<{ result?: { value?: SelState } }>(
         'Runtime.callFunctionOn',
@@ -156,13 +186,8 @@ export async function fillElement(
         { sessionId: el.sessionId },
       )
       .catch(() => null)
-    selState = retrySel?.result?.value ?? {
-      hadContent: false,
-      isContentEditable: false,
-      connected: true,
-      isFocused: true,
-      beforeValue: '',
-    }
+    selState = retrySel?.result?.value
+    if (!selState?.connected) return false
   }
 
   if (shouldClear && selState.hadContent && selState.isFocused) {
@@ -172,14 +197,31 @@ export async function fillElement(
       await deps.pressKey(process.platform === 'darwin' ? 'Cmd+a' : 'Ctrl+a')
     }
     await deps.pressKey('Backspace')
+    // Clearing can itself remount the control or transfer focus. Never send
+    // insertText to a different field merely because the old field was focused.
+    const afterClear = await deps.session.send<{ result?: { value?: { connected: boolean; focused: boolean } } }>(
+      'Runtime.callFunctionOn',
+      {
+        objectId: el.objectId,
+        returnByValue: true,
+        functionDeclaration: `function() {
+          let active = this.ownerDocument.activeElement;
+          while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+          return { connected: this.isConnected, focused: active === this || this.contains(active) };
+        }`,
+      },
+      { sessionId: el.sessionId },
+    )
+    if (!afterClear.result?.value?.connected) return false
+    selState.isFocused = afterClear.result.value.focused
   }
 
   if (value.length > 0 && selState.isFocused) {
     await deps.session.send('Input.insertText', { text: value })
   }
 
-  await deps.session
-    .send(
+  const fallback = await deps.session
+    .send<{ exceptionDetails?: unknown }>(
       'Runtime.callFunctionOn',
       {
         objectId: el.objectId,
@@ -205,8 +247,8 @@ export async function fillElement(
             }
             if (this.value !== expected) {
               // Respect controlled mask/formatters (e.g. phone spaces or thousand commas) when insertText already succeeded
-              const stripMask = (s) => String(s).replace(/[\\s,_-]/g, '');
-              if (expected.length > 0 && this.value !== beforeVal && stripMask(this.value) === stripMask(expected)) {
+              const stripMask = (s) => String(s).replace(/[\\s,_-]/g, '').toLowerCase();
+              if (this.type !== 'password' && stripMask(expected).length > 0 && this.value !== beforeVal && stripMask(this.value) === stripMask(expected)) {
                 return;
               }
               applyNativeValue(expected);
@@ -227,7 +269,56 @@ export async function fillElement(
       },
       { sessionId: el.sessionId },
     )
-    .catch(() => {})
+  if (fallback.exceptionDetails) {
+    throw new Error(`Unable to verify the value of input "${target}" after filling.`)
+  }
+
+  // Read after the editing handlers and their microtasks. A retained remote
+  // object can refer to a detached input even though the CDP command succeeded.
+  const readValue = () => deps.session.send<{
+    result?: { value?: { connected: boolean; matches: boolean } }
+    exceptionDetails?: unknown
+  }>('Runtime.callFunctionOn', {
+    objectId: el.objectId,
+    arguments: [{ value }, { value: selState.beforeValue }, { value: shouldClear }],
+    returnByValue: true,
+    functionDeclaration: `function(expected, beforeVal, clearMode) {
+      if (!this.isConnected) return { connected: false, matches: false };
+      const desired = clearMode ? expected : beforeVal + expected;
+      let matches = false;
+      if (this.isContentEditable) {
+        const text = (s) => String(s).replace(/\\u200B/g, '').replace(/\\u00A0/g, ' ').replace(/\\r\\n?/g, '\\n');
+        const current = text(this.innerText ?? this.textContent ?? '');
+        // A trailing line break may be the editable block's layout terminator.
+        matches = current === text(desired) || current === text(desired) + '\\n';
+      } else if (typeof this.value === 'string') {
+        const unmask = (s) => String(s).replace(/[\\s,_-]/g, '').toLowerCase();
+        const formatted = this.type !== 'password' && unmask(desired).length > 0
+          && (clearMode || this.value !== beforeVal) && unmask(this.value) === unmask(desired);
+        matches = this.value === desired || formatted;
+      }
+      return { connected: true, matches };
+    }`,
+  }, { sessionId: el.sessionId })
+  let verified = await readValue()
+  if (verified.result?.value?.connected === false) {
+    // A framework may preserve the completed edit in a replacement node. Check
+    // that postcondition before replaying even an otherwise idempotent fill.
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) return false
+    releaseResolvedElement(deps.session, el)
+    el = await deps.resolveElement(target, Math.min(remaining, 1_000), {
+      allowHidden: true,
+      strict: options.strict,
+    })
+    await markReady({ box: el.box, point: el.center, element: el })
+    verified = await readValue()
+    if (!verified.result?.value?.connected || !verified.result.value.matches) return false
+  }
+  if (!verified.result?.value?.matches || verified.exceptionDetails) {
+    throw new Error(`Input "${target}" did not accept the requested value; fill could not be verified.`)
+  }
+  return true
   } finally {
     try {
       // Focus/input handlers can change the field type or replace the focused control.

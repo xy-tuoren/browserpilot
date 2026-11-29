@@ -5,6 +5,17 @@ import { BROWSERPILOT_VERSION } from '@browserpilot/protocol'
 
 export type CliFlags = Record<string, string | boolean>
 
+/** Shared by the CLI entrypoint and shortcut dispatch tests so target aliases cannot diverge. */
+export function resolveCliTarget(flags: CliFlags): { tabId?: number; sessionId?: string; clientId?: string } {
+  return {
+    clientId: typeof flags.client === 'string' ? flags.client
+      : typeof flags.browser === 'string' ? flags.browser
+        : typeof flags.profile === 'string' ? flags.profile : undefined,
+    tabId: typeof flags.tab === 'string' ? Number(flags.tab) : undefined,
+    sessionId: typeof flags.s === 'string' ? flags.s : typeof flags.session === 'string' ? flags.session : undefined,
+  }
+}
+
 export function resolveServerEntryDir(metaUrl: string): string {
   const dir = path.dirname(fileURLToPath(metaUrl))
   const base = path.basename(dir)
@@ -154,7 +165,9 @@ Stateful Sessions, Replay, Codegen & Visual Trace:
   browserpilot codegen [url] [--format playwright|browserpilot|skill|batch] [-o <file>] [--duration <sec>] [--tab <id>]
   browserpilot trace <start|stop|status|open> [path] [--title <str>] [--open] [--json] [--tab <id>]
 
-Direct Quick Commands (pass --browser <name> | --profile <label> | --client <id> to target a specific browser):
+Session and direct commands accept --browser <name> | --profile <label> | --client <id> to target a browser.
+
+Direct Quick Commands:
   browserpilot status
   browserpilot tabs [list|read-all|group|ungroup|organize] [--mode summary|markdown|snapshot] [--strategy domain|topic] [--ids 1,2] [--title <name>] [--color <c>]
   browserpilot frames [--tab <id>]

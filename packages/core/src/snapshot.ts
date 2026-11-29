@@ -1,6 +1,6 @@
 import { createTwoFilesPatch } from 'diff'
-import type { RefTarget, SnapshotOptions, SnapshotResult } from '@browserpilot/protocol'
-import type { TabCDPSession } from './cdp-client.js'
+import type { FrameInfo, RefTarget, SnapshotOptions, SnapshotResult } from '@browserpilot/protocol'
+import type { ResolvedFrameContext, TabCDPSession } from './cdp-client.js'
 
 export interface RawAXValue {
   type?: string
@@ -147,6 +147,10 @@ function cleanText(raw: unknown, maxLen: number = 140): string {
 
 export interface FormatAXTreeOptions {
   sessionId?: string
+  /** Document frame used when CDP only includes frameId on the AX root. */
+  frameId?: string
+  /** Shared across frame trees to avoid rendering nodes already included by a parent tree. */
+  visitedBackendKeys?: Set<string>
   includeText?: boolean
   interactiveOnly?: boolean
   maxDepth?: number
@@ -207,6 +211,7 @@ export function formatAXTree(nodes: RawAXNode[], options: FormatAXTreeOptions = 
   }
 
   const visited = new Set<string>()
+  const treeBackendKeys = new Set<string>()
 
   function renderNode(
     node: RawAXNode,
@@ -214,9 +219,14 @@ export function formatAXTree(nodes: RawAXNode[], options: FormatAXTreeOptions = 
     parentName: string,
     parentLeafText: string,
     ancestorVisible: boolean,
+    parentFrameId?: string,
   ): void {
     if (depth > maxDepth || visited.has(node.nodeId)) return
     visited.add(node.nodeId)
+    const backendKey = node.backendDOMNodeId === undefined ? undefined : `${options.sessionId ?? ''}:${node.backendDOMNodeId}`
+    if (backendKey && options.visitedBackendKeys?.has(backendKey)) return
+    if (backendKey && options.visitedBackendKeys) treeBackendKeys.add(backendKey)
+    const frameId = node.frameId ?? parentFrameId
 
     const role = String(node.role?.value ?? '')
     if (SKIPPED_ROLES.has(role)) return
@@ -232,7 +242,7 @@ export function formatAXTree(nodes: RawAXNode[], options: FormatAXTreeOptions = 
         : ancestorVisible
 
     if (node.ignored) {
-      for (const child of children) renderNode(child, depth, parentName, parentLeafText, selfVisible)
+      for (const child of children) renderNode(child, depth, parentName, parentLeafText, selfVisible, frameId)
       return
     }
 
@@ -243,7 +253,7 @@ export function formatAXTree(nodes: RawAXNode[], options: FormatAXTreeOptions = 
 
     // Root container: recurse transparently
     if (role === 'RootWebArea' || role === 'WebArea') {
-      for (const child of children) renderNode(child, depth, name, '', false)
+      for (const child of children) renderNode(child, depth, name, '', false, frameId)
       return
     }
 
@@ -264,7 +274,7 @@ export function formatAXTree(nodes: RawAXNode[], options: FormatAXTreeOptions = 
       ? isInteractive || CONTAINER_LANDMARK_ROLES.has(role)
       : isInteractive || LANDMARK_AND_STRUCTURE_ROLES.has(role)
     if (!isMeaningful) {
-      for (const child of children) renderNode(child, depth, parentName, parentLeafText, selfVisible)
+      for (const child of children) renderNode(child, depth, parentName, parentLeafText, selfVisible, frameId)
       return
     }
 
@@ -294,7 +304,7 @@ export function formatAXTree(nodes: RawAXNode[], options: FormatAXTreeOptions = 
       refs[ref] = {
         ref,
         backendDOMNodeId: node.backendDOMNodeId,
-        frameId: node.frameId,
+        frameId,
         sessionId: options.sessionId,
         role,
         name,
@@ -336,7 +346,7 @@ export function formatAXTree(nodes: RawAXNode[], options: FormatAXTreeOptions = 
     // Recurse children (suppress duplicate/split StaticText fragments already covered by leaf-labeled ancestor)
     const nextLeafText = fullRawName && LEAF_LABELED_ROLES.has(role) ? fullRawName : parentLeafText
     for (const child of children) {
-      renderNode(child, depth + 1, name || parentName, nextLeafText, selfVisible)
+      renderNode(child, depth + 1, name || parentName, nextLeafText, selfVisible, frameId)
     }
 
     // In viewportOnly mode, drop offscreen nodes that ended up with no rendered visible descendants
@@ -365,8 +375,9 @@ export function formatAXTree(nodes: RawAXNode[], options: FormatAXTreeOptions = 
   }
 
   for (const start of startNodes) {
-    renderNode(start, 0, '', '', false)
+    renderNode(start, 0, '', '', false, options.frameId ?? nodes[0]?.frameId)
   }
+  for (const key of treeBackendKeys) options.visitedBackendKeys?.add(key)
   return { lines, refs, nextRefIndex: refCounter, skippedOffscreen }
 }
 
@@ -442,37 +453,49 @@ function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-export function applyCharBudget(
-  headerLine: string,
-  lines: string[],
-  maxChars: number,
-): { text: string; truncated: boolean; omittedLines: number } {
-  const fullBody = lines.join('\n')
-  const fullText = `${headerLine}\n\n${fullBody}`
-  if (!maxChars || maxChars <= 0 || fullText.length <= maxChars) {
-    return { text: fullText, truncated: false, omittedLines: 0 }
+type BudgetedText = { text: string; truncated: boolean; omittedLines: number }
+
+function limitSnapshotText(text: string, maxChars = 0): BudgetedText {
+  if (!(maxChars > 0) || text.length <= maxChars) return { text, truncated: false, omittedLines: 0 }
+
+  const limit = Math.floor(maxChars)
+  const headerEnd = text.indexOf('\n')
+  const header = headerEnd < 0 ? text : text.slice(0, headerEnd)
+  const body = text.slice(header.length).replace(/^\n\n?/, '')
+  const lines = body ? body.split('\n') : []
+  const hint = limit >= 240 ? '. Narrow with scope or search' : ''
+  const footer = (omitted: number) => `[Truncated: ${omitted} lines omitted${hint}]`
+  const reserve = footer(lines.length).length
+  if (reserve > limit) {
+    return { text: limit >= '[Truncated]'.length ? '[Truncated]' : '…'.slice(0, limit), truncated: true, omittedLines: lines.length }
   }
 
-  const reserveFooter = 180
-  const budget = Math.max(200, maxChars - headerLine.length - reserveFooter)
-  const kept: string[] = []
-  let used = 0
+  // A long URL or title must leave room for both the notice and the document itself.
+  const available = limit - reserve - 2
+  let shownHeader = header
+  if (header.length > available) {
+    const headerLimit = Math.floor(available / 2)
+    shownHeader = headerLimit > 0 ? header.slice(0, headerLimit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…' : ''
+  }
+  const prefix = shownHeader ? `${shownHeader}\n\n` : ''
+  let used = prefix.length + reserve
+  let kept = 0
   for (const line of lines) {
-    const cost = line.length + 1
-    if (used + cost > budget && kept.length > 0) break
-    kept.push(line)
-    used += cost
+    if (used + line.length + 1 > limit) break
+    used += line.length + 1 // Each retained line has a newline before the footer.
+    kept++
   }
-  const omitted = Math.max(0, lines.length - kept.length)
-  if (omitted === 0) {
-    return { text: fullText, truncated: false, omittedLines: 0 }
-  }
-  const footer = `\n... [Truncated: showing ${kept.length}/${lines.length} lines (${used}/${fullBody.length} chars, ${omitted} omitted). Narrow with viewportOnly: true, interactiveOnly: true, scope: "#selector", or search: "keyword"]`
-  return {
-    text: `${headerLine}\n\n${kept.join('\n')}${footer}`,
-    truncated: true,
-    omittedLines: omitted,
-  }
+  const omittedLines = lines.length - kept
+  return { text: prefix + [...lines.slice(0, kept), footer(omittedLines)].join('\n'), truncated: true, omittedLines }
+}
+
+export function applyCharBudget(headerLine: string, lines: string[], maxChars: number): BudgetedText {
+  return limitSnapshotText(`${headerLine}\n\n${lines.join('\n')}`, maxChars)
+}
+
+function presentSnapshot(text: string, options: SnapshotOptions): BudgetedText {
+  const filtered = options.search === undefined ? text : filterSnapshotLines(text, options.search)
+  return limitSnapshotText(filtered, options.maxChars)
 }
 
 interface RawDOMSnapshotDoc {
@@ -594,6 +617,7 @@ export class SnapshotEngine {
   private refMaps = new Map<number, Record<string, RefTarget>>()
   private refCounters = new Map<number, number>()
   private lastTabUrls = new Map<number, string>()
+  private mainFrameIds = new Map<number, string>()
 
   private buildBackendRefLookup(tabId: number): Map<string, string> {
     const map = this.refMaps.get(tabId)
@@ -623,7 +647,83 @@ export class SnapshotEngine {
     this.refCounters.set(tabId, Math.max(prevCounter, nextRefIndex))
   }
 
+  private async resolveScope(
+    session: TabCDPSession,
+    scope: string,
+    frame?: ResolvedFrameContext,
+  ): Promise<number> {
+    const existingRef = this.getRef(session.tabId, scope)
+    if (existingRef) {
+      if (existingRef.sessionId !== frame?.sessionId ||
+        (frame?.frameId && existingRef.frameId && existingRef.frameId !== frame.frameId)) {
+        throw new Error(`Snapshot scope ref belongs to a different frame: ${scope}`)
+      }
+      return existingRef.backendDOMNodeId
+    }
+    const route = { sessionId: frame?.sessionId }
+    const found = await session.send<{ result?: { objectId?: string } }>('Runtime.evaluate', {
+      expression: `(() => {
+        const raw = ${JSON.stringify(scope)};
+        const roleMatch = /^role=([a-z0-9_-]+)$/i.exec(raw.trim());
+        const queue = [document];
+        while (queue.length) {
+          const root = queue.shift();
+          try {
+            const hit = root.querySelector(roleMatch ? '[role="' + roleMatch[1] + '"], ' + roleMatch[1] : raw);
+            if (hit) return hit;
+          } catch {}
+          for (const el of root.querySelectorAll('*')) {
+            if (el.shadowRoot) queue.push(el.shadowRoot);
+          }
+        }
+        return null;
+      })()`,
+      ...(frame?.contextId !== undefined ? { contextId: frame.contextId } : {}),
+    }, route)
+    const objectId = found.result?.objectId
+    if (!objectId) throw new Error(`Snapshot scope selector not found: ${scope}`)
+    try {
+      const desc = await session.send<{ node: { backendNodeId: number } }>('DOM.describeNode', { objectId }, route)
+      return desc.node.backendNodeId
+    } finally {
+      await session.send('Runtime.releaseObject', { objectId }, route).catch(() => {})
+    }
+  }
+
+  private async scopeDescendants(
+    session: TabCDPSession,
+    nodes: RawAXNode[],
+    scopeBackendNodeId?: number,
+    sessionId?: string,
+  ): Promise<Set<number> | undefined> {
+    if (scopeBackendNodeId === undefined || nodes.some((n) => n.backendDOMNodeId === scopeBackendNodeId)) return undefined
+    type DomDescNode = { backendNodeId?: number; children?: DomDescNode[]; shadowRoots?: DomDescNode[] }
+    const desc = await session.send<{ node?: DomDescNode }>('DOM.describeNode', {
+      backendNodeId: scopeBackendNodeId,
+      depth: 4,
+      pierce: true,
+    }, { sessionId }).catch(() => null)
+    if (!desc?.node) return undefined
+    const axBackendIds = new Set(nodes.map((n) => n.backendDOMNodeId).filter((id): id is number => id !== undefined))
+    const matched = new Set<number>()
+    const walk = (node: DomDescNode): void => {
+      if (node.backendNodeId && node.backendNodeId !== scopeBackendNodeId && axBackendIds.has(node.backendNodeId)) {
+        matched.add(node.backendNodeId)
+        return
+      }
+      for (const sr of node.shadowRoots ?? []) walk(sr)
+      for (const child of node.children ?? []) walk(child)
+    }
+    walk(desc.node)
+    return matched.size ? matched : undefined
+  }
+
   async capture(session: TabCDPSession, options: SnapshotOptions = {}): Promise<SnapshotResult> {
+    // A scoped ref carries its own CDP route, including ordinary frames inside an OOPIF.
+    const scopeRef = options.scope ? this.getRef(session.tabId, options.scope) : undefined
+    if (!options.frame && scopeRef && (scopeRef.sessionId || (scopeRef.frameId && scopeRef.frameId !== this.mainFrameIds.get(session.tabId)))) {
+      return this.capture(session, { ...options, frame: scopeRef.frameId ?? scopeRef.sessionId })
+    }
     await Promise.all([session.ensureBaseDomains(), session.enableDomain('Accessibility').catch(() => {})])
 
     const metaPromise = session.send<{
@@ -660,54 +760,30 @@ export class SnapshotEngine {
       if (!targetFrame) {
         throw new Error(`Snapshot frame not found: ${options.frame}`)
       }
-      const frameExistingLookup = this.buildBackendRefLookup(session.tabId)
-      const frameStartIdx = this.refCounters.get(session.tabId) ?? 1
-      let formatted: FormattedAXTree
-      if (targetFrame.sessionId) {
-        await session.ensureChildAccessibility(targetFrame.sessionId)
-        const childRes = await session.send<{ nodes: RawAXNode[] }>(
+      if (targetFrame.sessionId) await session.ensureChildAccessibility(targetFrame.sessionId)
+      const route = { sessionId: targetFrame.sessionId }
+      const [frameRes, scopeBackendNodeId] = await Promise.all([
+        session.send<{ nodes: RawAXNode[] }>(
           'Accessibility.getFullAXTree',
-          {},
-          { sessionId: targetFrame.sessionId },
-        )
-        formatted = formatAXTree(childRes.nodes ?? [], {
-          sessionId: targetFrame.sessionId,
-          includeText: options.includeText,
-          interactiveOnly: options.interactiveOnly,
-          maxDepth: options.maxDepth,
-          startingRefIndex: frameStartIdx,
-          existingRefByBackendKey: frameExistingLookup,
-        })
-      } else {
-        const frameRes = await session
-          .send<{ nodes: RawAXNode[] }>('Accessibility.getFullAXTree', { frameId: targetFrame.frameId })
-          .catch(() => ({ nodes: [] as RawAXNode[] }))
-        if (frameRes.nodes && frameRes.nodes.length > 0) {
-          formatted = formatAXTree(frameRes.nodes, {
-            includeText: options.includeText,
-            interactiveOnly: options.interactiveOnly,
-            maxDepth: options.maxDepth,
-            startingRefIndex: frameStartIdx,
-            existingRefByBackendKey: frameExistingLookup,
-          })
-        } else {
-          // Fallback via DOM.getFrameOwner subtree inside main AXTree
-          const [owner, mainRes] = await Promise.all([
-            targetFrame.frameId
-              ? session.send<{ backendNodeId?: number }>('DOM.getFrameOwner', { frameId: targetFrame.frameId }).catch(() => null)
-              : Promise.resolve(null),
-            session.send<{ nodes: RawAXNode[] }>('Accessibility.getFullAXTree'),
-          ])
-          formatted = formatAXTree(mainRes.nodes ?? [], {
-            includeText: options.includeText,
-            interactiveOnly: options.interactiveOnly,
-            maxDepth: options.maxDepth,
-            scopeBackendNodeId: owner?.backendNodeId,
-            startingRefIndex: frameStartIdx,
-            existingRefByBackendKey: frameExistingLookup,
-          })
-        }
-      }
+          targetFrame.frameId ? { frameId: targetFrame.frameId } : {},
+          route,
+        ),
+        options.scope ? this.resolveScope(session, options.scope, targetFrame) : Promise.resolve(undefined),
+      ])
+      const nodes = frameRes.nodes ?? []
+      const scopeBackendNodeIds = await this.scopeDescendants(session, nodes, scopeBackendNodeId, targetFrame.sessionId)
+      const formatted = formatAXTree(nodes, {
+        sessionId: targetFrame.sessionId,
+        frameId: targetFrame.frameId,
+        includeText: options.includeText,
+        interactiveOnly: options.interactiveOnly,
+        maxDepth: options.maxDepth,
+        scopeBackendNodeId,
+        scopeBackendNodeIds,
+        // Allocate after the final await so concurrent captures cannot reuse a ref for another frame.
+        startingRefIndex: this.refCounters.get(session.tabId) ?? 1,
+        existingRefByBackendKey: this.buildBackendRefLookup(session.tabId),
+      })
 
       this.mergeTabRefs(session.tabId, formatted.refs, formatted.nextRefIndex)
       const frameHeader = `URL: ${url}${title ? ` | Title: ${title}` : ''} | Frame: ${cleanText(targetFrame.url || options.frame, 120)}`
@@ -715,7 +791,7 @@ export class SnapshotEngine {
       return {
         url: targetFrame.url || url,
         title,
-        text: options.search !== undefined ? filterSnapshotLines(frameFullText, options.search) : frameFullText,
+        ...presentSnapshot(frameFullText, options),
         isDiff: false,
         totalRefs: Object.keys(formatted.refs).length,
         refs: formatted.refs,
@@ -730,153 +806,61 @@ export class SnapshotEngine {
       : Promise.resolve(null)
     const mainAxPromise = session.send<{ nodes: RawAXNode[] }>('Accessibility.getFullAXTree')
 
-    const childSessions = options.includeIframes !== false && !options.scope ? session.getChildSessions() : []
-    const childSessionTargetIds = new Set(childSessions.map((c) => c.targetId).filter(Boolean))
-
-    // Also discover same-origin child iframes (Chromium's main Accessibility.getFullAXTree leaves Iframe nodes empty)
-    const sameOriginFramesPromise: Promise<Array<{ frameId: string; url: string; nodes: RawAXNode[] }>> =
-      options.includeIframes !== false && !options.scope
-        ? (async () => {
-            const treeRes = await session
-              .send<{
-                frameTree?: {
-                  frame: { id: string; parentId?: string; url: string }
-                  childFrames?: Array<unknown>
-                }
-              }>('Page.getFrameTree')
-              .catch(() => null)
-            const subFrames: Array<{ frameId: string; url: string }> = []
-            const walkTree = (
-              node: { frame?: { id: string; parentId?: string; url: string }; childFrames?: Array<unknown> } | undefined,
-            ) => {
-              if (!node?.frame) return
-              if (node.frame.parentId && !childSessionTargetIds.has(node.frame.id)) {
-                subFrames.push({ frameId: node.frame.id, url: node.frame.url || '' })
-              }
-              for (const sub of node.childFrames ?? []) {
-                walkTree(sub as typeof node)
-              }
-            }
-            walkTree(treeRes?.frameTree)
-            if (!subFrames.length) return []
-            return await Promise.all(
-              subFrames.map(async (sf) => {
-                const fRes = await session
-                  .send<{ nodes: RawAXNode[] }>('Accessibility.getFullAXTree', { frameId: sf.frameId })
-                  .catch(() => ({ nodes: [] as RawAXNode[] }))
-                return { frameId: sf.frameId, url: sf.url, nodes: fRes.nodes ?? [] }
-              }),
-            )
+    // Frame identity and CDP routing are separate: one OOPIF session can own several documents.
+    const frameResultsPromise = (async () => {
+      if (options.includeIframes === false || options.scope) return []
+      const frames = await session.listFrames()
+      const framesById = new Map(frames.map((frame) => [frame.frameId, frame]))
+      const subFrames = [...framesById.values()].filter((frame) => frame.parentId !== undefined || frame.sessionId)
+      const accessibilityBySession = new Map(
+        [...new Set(subFrames.map((frame) => frame.sessionId).filter((id): id is string => Boolean(id)))]
+          .map((id) => [id, session.ensureChildAccessibility(id)]),
+      )
+      const visibilityBySession = new Map<string, Promise<Set<number> | undefined>>()
+      const childVisibility = (sessionId: string): Promise<Set<number> | undefined> => {
+        let pending = visibilityBySession.get(sessionId)
+        if (!pending) {
+          pending = (async () => {
+            const [snap, vp] = await Promise.all([
+              session.send<RawDOMSnapshot>('DOMSnapshot.captureSnapshot', { computedStyles: [] }, { sessionId }).catch(() => null),
+              session.send<{ result?: { value?: { vw: number; vh: number; scrollX: number; scrollY: number } } }>(
+                'Runtime.evaluate',
+                { expression: '({ vw: window.innerWidth, vh: window.innerHeight, scrollX: Math.round(window.scrollX || 0), scrollY: Math.round(window.scrollY || 0) })', returnByValue: true },
+                { sessionId },
+              ).catch(() => null),
+            ])
+            const viewport = vp?.result?.value
+            return viewport?.vw && viewport?.vh ? extractVisibleBackendIds(snap, viewport) : undefined
           })()
-        : Promise.resolve([])
-
-    const childAxPromises = childSessions.map(async (child) => {
-      try {
-        await session.ensureChildAccessibility(child.sessionId)
-        const [childRes, childDomSnap, childVpRes, ownerRes] = await Promise.all([
-          session.send<{ nodes: RawAXNode[] }>(
-            'Accessibility.getFullAXTree',
-            {},
-            { sessionId: child.sessionId },
-          ),
-          options.viewportOnly
-            ? session
-                .send<RawDOMSnapshot>('DOMSnapshot.captureSnapshot', { computedStyles: [] }, { sessionId: child.sessionId })
-                .catch(() => null)
-            : Promise.resolve(null),
-          options.viewportOnly
-            ? session
-                .send<{ result?: { value?: { vw: number; vh: number; scrollX: number; scrollY: number } } }>(
-                  'Runtime.evaluate',
-                  {
-                    expression:
-                      '({ vw: window.innerWidth, vh: window.innerHeight, scrollX: Math.round(window.scrollX || 0), scrollY: Math.round(window.scrollY || 0) })',
-                    returnByValue: true,
-                  },
-                  { sessionId: child.sessionId },
-                )
-                .catch(() => null)
-            : Promise.resolve(null),
-          options.viewportOnly && child.targetId && !child.parentSessionId
-            ? session.send<{ backendNodeId?: number }>('DOM.getFrameOwner', { frameId: child.targetId }).catch(() => null)
-            : Promise.resolve(null),
-        ])
-        const vpVal = childVpRes?.result?.value
-        const childVisibleIds =
-          options.viewportOnly && childDomSnap && vpVal?.vw && vpVal?.vh
-            ? extractVisibleBackendIds(childDomSnap, vpVal)
-            : undefined
-        return {
-          child,
-          nodes: childRes.nodes ?? [],
-          visibleBackendNodeIds: childVisibleIds,
-          ownerBackendNodeId: ownerRes?.backendNodeId,
+          visibilityBySession.set(sessionId, pending)
         }
-      } catch {
-        return { child, nodes: [] as RawAXNode[], visibleBackendNodeIds: undefined, ownerBackendNodeId: undefined }
+        return pending
       }
-    })
-
-    // Resolve optional scope element in parallel with meta + AXTree
-    const scopePromise: Promise<number | undefined> = (async () => {
-      if (!options.scope) return undefined
-      const existingRef = this.getRef(session.tabId, options.scope)
-      if (existingRef) return existingRef.backendDOMNodeId
-      const doc = await session.send<{ root: { nodeId: number } }>('DOM.getDocument', { depth: 0 })
-      const found = await session
-        .send<{ nodeId: number }>('DOM.querySelector', {
-          nodeId: doc.root.nodeId,
-          selector: options.scope,
-        })
-        .catch(() => ({ nodeId: 0 }))
-      if (found.nodeId) {
-        const desc = await session.send<{ node: { backendNodeId: number } }>('DOM.describeNode', {
-          nodeId: found.nodeId,
-        })
-        return desc.node.backendNodeId
-      }
-      // Deep Shadow DOM / role fallback
-      const evalFound = await session
-        .send<{ result?: { objectId?: string } }>('Runtime.evaluate', {
-          expression: `(() => {
-            const raw = ${JSON.stringify(options.scope)};
-            const roleMatch = /^role=([a-z0-9_-]+)$/i.exec(raw.trim());
-            const queue = [document];
-            while (queue.length) {
-              const root = queue.shift();
-              if (roleMatch) {
-                const hit = root.querySelector('[role="' + roleMatch[1] + '"], ' + roleMatch[1]);
-                if (hit) return hit;
-              } else {
-                try {
-                  const hit = root.querySelector(raw);
-                  if (hit) return hit;
-                } catch {}
-              }
-              for (const el of root.querySelectorAll('*')) {
-                if (el.shadowRoot) queue.push(el.shadowRoot);
-              }
-            }
-            return null;
-          })()`,
-        })
-        .catch(() => null)
-      if (evalFound?.result?.objectId) {
-        const desc = await session.send<{ node: { backendNodeId: number } }>('DOM.describeNode', {
-          objectId: evalFound.result.objectId,
-        })
-        return desc.node.backendNodeId
-      }
-      throw new Error(`Snapshot scope selector not found: ${options.scope}`)
+      return Promise.all(subFrames.map(async (frame) => {
+        const parentSessionId = frame.parentId ? framesById.get(frame.parentId)?.sessionId : undefined
+        try {
+          if (frame.sessionId) await accessibilityBySession.get(frame.sessionId)
+          const [result, visibleBackendNodeIds, owner] = await Promise.all([
+            session.send<{ nodes: RawAXNode[] }>('Accessibility.getFullAXTree', { frameId: frame.frameId }, { sessionId: frame.sessionId }),
+            options.viewportOnly && frame.sessionId ? childVisibility(frame.sessionId) : Promise.resolve(undefined),
+            options.viewportOnly && frame.parentId
+              ? session.send<{ backendNodeId?: number }>('DOM.getFrameOwner', { frameId: frame.frameId }, { sessionId: parentSessionId }).catch(() => null)
+              : Promise.resolve(null),
+          ])
+          return { frame, nodes: result.nodes ?? [], visibleBackendNodeIds, ownerBackendNodeId: owner?.backendNodeId }
+        } catch {
+          return { frame, nodes: [] as RawAXNode[], visibleBackendNodeIds: undefined, ownerBackendNodeId: undefined }
+        }
+      }))
     })()
 
-    const [meta, rawDomSnap, mainRes, scopeBackendNodeId, childResults, sameOriginFrameResults] = await Promise.all([
+    const scopePromise = options.scope ? this.resolveScope(session, options.scope) : Promise.resolve(undefined)
+    const [meta, rawDomSnap, mainRes, scopeBackendNodeId, frameResults] = await Promise.all([
       metaPromise,
       domSnapPromise,
       mainAxPromise,
       scopePromise,
-      Promise.all(childAxPromises),
-      sameOriginFramesPromise,
+      frameResultsPromise,
     ])
 
     const m = meta.result?.value
@@ -900,36 +884,10 @@ export class SnapshotEngine {
         : undefined
 
     const mainNodes = mainRes.nodes ?? []
+    if (mainNodes[0]?.frameId) this.mainFrameIds.set(session.tabId, mainNodes[0].frameId)
 
-    // If scope targets a Web Component / Shadow host or generic wrapper omitted from AXTree,
-    // pierce into its shadowRoots & DOM children to collect matching descendant AX backendNodeIds.
-    let scopeBackendNodeIds: Set<number> | undefined
-    if (scopeBackendNodeId !== undefined && !mainNodes.some((n) => n.backendDOMNodeId === scopeBackendNodeId)) {
-      type DomDescNode = { backendNodeId?: number; children?: DomDescNode[]; shadowRoots?: DomDescNode[] }
-      const desc = await session
-        .send<{ node?: DomDescNode }>('DOM.describeNode', {
-          backendNodeId: scopeBackendNodeId,
-          depth: 4,
-          pierce: true,
-        })
-        .catch(() => null)
-      if (desc?.node) {
-        const axBackendIds = new Set(
-          mainNodes.map((n) => n.backendDOMNodeId).filter((id): id is number => id !== undefined),
-        )
-        const matched = new Set<number>()
-        const walkDom = (node: DomDescNode): void => {
-          if (node.backendNodeId && node.backendNodeId !== scopeBackendNodeId && axBackendIds.has(node.backendNodeId)) {
-            matched.add(node.backendNodeId)
-            return
-          }
-          for (const sr of node.shadowRoots ?? []) walkDom(sr)
-          for (const ch of node.children ?? []) walkDom(ch)
-        }
-        walkDom(desc.node)
-        if (matched.size > 0) scopeBackendNodeIds = matched
-      }
-    }
+    // Shadow hosts and generic wrappers can be absent from the AX tree.
+    const scopeBackendNodeIds = await this.scopeDescendants(session, mainNodes, scopeBackendNodeId)
 
     // Reset per-tab ref numbering ONLY on a fresh full-page document navigation (URL changed AND
     // zero DOM backendNodeId overlap with previous refs). Within the same document (SPA mutations,
@@ -954,7 +912,9 @@ export class SnapshotEngine {
     if (url) this.lastTabUrls.set(session.tabId, url)
     const startingRefIndex = this.refCounters.get(session.tabId) ?? 1
 
+    const visitedBackendKeys = new Set<string>()
     const mainFormatted = formatAXTree(mainNodes, {
+      visitedBackendKeys,
       includeText: options.includeText,
       interactiveOnly: options.interactiveOnly,
       maxDepth: options.maxDepth,
@@ -969,48 +929,34 @@ export class SnapshotEngine {
     const allRefs: Record<string, RefTarget> = { ...mainFormatted.refs }
     let nextRef = mainFormatted.nextRefIndex
 
-    // Merge same-origin child iframe AXTrees (filtered by multi-document visibleBackendNodeIds when viewportOnly)
-    for (const sf of sameOriginFrameResults) {
-      if (!sf.nodes.length) continue
-      const formatted = formatAXTree(sf.nodes, {
-        includeText: options.includeText,
-        interactiveOnly: options.interactiveOnly,
-        maxDepth: options.maxDepth,
-        visibleBackendNodeIds,
-        startingRefIndex: nextRef,
-        existingRefByBackendKey: existingRefLookup,
-      })
-      if (formatted.lines.length > 0) {
-        allLines.push(`- iframe "${cleanText(sf.url || sf.frameId, 100)}":`)
-        for (const line of formatted.lines) {
-          allLines.push(`  ${line}`)
-        }
-        Object.assign(allRefs, formatted.refs)
-        nextRef = formatted.nextRefIndex
-      }
+    const frameResultById = new Map(frameResults.map((result) => [result.frame.frameId, result]))
+    const frameIsVisible = (frame: FrameInfo, seen = new Set<string>()): boolean => {
+      if (!options.viewportOnly || !frame.parentId || seen.has(frame.frameId)) return true
+      seen.add(frame.frameId)
+      const result = frameResultById.get(frame.frameId)
+      const parent = frameResultById.get(frame.parentId)
+      if (parent && !frameIsVisible(parent.frame, seen)) return false
+      const parentVisibleIds = parent?.frame.sessionId ? parent.visibleBackendNodeIds : visibleBackendNodeIds
+      return !result?.ownerBackendNodeId || !parentVisibleIds || parentVisibleIds.has(result.ownerBackendNodeId)
     }
 
-    // Merge OOPIF child iframe results in deterministic order
-    for (const { child, nodes, visibleBackendNodeIds: childVisIds, ownerBackendNodeId } of childResults) {
-      if (!nodes.length) continue
-      // When viewportOnly is enabled and the host <iframe> itself is completely offscreen, skip its OOPIF contents
-      if (visibleBackendNodeIds && ownerBackendNodeId && !visibleBackendNodeIds.has(ownerBackendNodeId)) {
-        continue
-      }
+    // Render each document once even when Chromium embeds its AX nodes in an ancestor response.
+    for (const { frame, nodes, visibleBackendNodeIds: frameVisibleIds } of frameResults) {
+      if (!nodes.length || !frameIsVisible(frame)) continue
       const formatted = formatAXTree(nodes, {
-        sessionId: child.sessionId,
+        sessionId: frame.sessionId,
+        frameId: frame.frameId,
         includeText: options.includeText,
         interactiveOnly: options.interactiveOnly,
         maxDepth: options.maxDepth,
-        visibleBackendNodeIds: childVisIds,
+        visibleBackendNodeIds: frame.sessionId ? frameVisibleIds : visibleBackendNodeIds,
+        visitedBackendKeys,
         startingRefIndex: nextRef,
         existingRefByBackendKey: existingRefLookup,
       })
       if (formatted.lines.length > 0) {
-        allLines.push(`- iframe "${cleanText(child.url, 100)}":`)
-        for (const line of formatted.lines) {
-          allLines.push(`  ${line}`)
-        }
+        allLines.push(`- iframe "${cleanText(frame.url || frame.frameId, 100)}":`)
+        for (const line of formatted.lines) allLines.push(`  ${line}`)
         Object.assign(allRefs, formatted.refs)
         nextRef = formatted.nextRefIndex
       }
@@ -1037,55 +983,18 @@ export class SnapshotEngine {
       this.lastFullSnapshot.set(snapshotCacheKey, rawFullText)
     }
 
-    if (options.search !== undefined) {
-      const wantDiff = options.showDiffSinceLastCall === true && prevFull !== undefined
-      const source = wantDiff ? computeDiffIfShorter(prevFull, rawFullText, headerLine).text : rawFullText
-      return {
-        url,
-        title,
-        text: filterSnapshotLines(source, options.search),
-        isDiff: wantDiff,
-        totalRefs: Object.keys(allRefs).length,
-        refs: allRefs,
-        truncated: false,
-        omittedLines: 0,
-      }
-    }
-
-    const showDiff = options.showDiffSinceLastCall ?? !options.scope
-    if (showDiff && prevFull !== undefined) {
-      const diffed = computeDiffIfShorter(prevFull, rawFullText, headerLine)
-      const diffLines = diffed.text.split('\n').slice(2)
-      const budgetedDiff =
-        options.maxChars && options.maxChars > 0 && diffed.text.length > options.maxChars
-          ? applyCharBudget(headerLine, diffLines, options.maxChars)
-          : { text: diffed.text, truncated: false, omittedLines: 0 }
-      return {
-        url,
-        title,
-        text: budgetedDiff.text,
-        isDiff: diffed.isDiff,
-        totalRefs: Object.keys(allRefs).length,
-        refs: allRefs,
-        truncated: budgetedDiff.truncated,
-        omittedLines: budgetedDiff.omittedLines,
-      }
-    }
-
-    const budgeted =
-      options.maxChars && options.maxChars > 0 && allLines.length > 0
-        ? applyCharBudget(headerLine, allLines, options.maxChars)
-        : { text: rawFullText, truncated: false, omittedLines: 0 }
+    const showDiff = options.showDiffSinceLastCall ?? (options.search === undefined && !options.scope)
+    const output = showDiff && prevFull !== undefined
+      ? computeDiffIfShorter(prevFull, rawFullText, headerLine)
+      : { text: rawFullText, isDiff: false }
 
     return {
       url,
       title,
-      text: budgeted.text,
-      isDiff: false,
+      ...presentSnapshot(output.text, options),
+      isDiff: output.isDiff,
       totalRefs: Object.keys(allRefs).length,
       refs: allRefs,
-      truncated: budgeted.truncated,
-      omittedLines: budgeted.omittedLines,
     }
   }
 
@@ -1135,5 +1044,6 @@ export class SnapshotEngine {
     this.refMaps.delete(tabId)
     this.refCounters.delete(tabId)
     this.lastTabUrls.delete(tabId)
+    this.mainFrameIds.delete(tabId)
   }
 }

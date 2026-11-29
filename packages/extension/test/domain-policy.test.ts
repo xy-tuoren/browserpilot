@@ -29,7 +29,7 @@ describe('extension domain policy on attached tabs', () => {
     }
     bgState.attachedTabs.clear()
     bgState.attachedTabs.set(tab.id, {
-      tabId: tab.id, attachedAt: Date.now(), lastCommandAt: 0, childSessions: new Set(),
+      tabId: tab.id, attachedAt: Date.now(), lastCommandAt: 0, childSessions: new Map(),
     })
     registerStateHooks({ emitEvent: () => {}, onTransportConfigChanged: () => {}, onDomainRulesChanged: detachDisallowedTabs })
   })

@@ -29,7 +29,7 @@ export async function evaluateInPage<T = unknown>(
     returnByValue: true,
     userGesture: true,
   }
-  if (contextId !== undefined && !sessionId) evalParams.contextId = contextId
+  if (contextId !== undefined) evalParams.contextId = contextId
 
   const res = await session.send<{
     result?: { value?: T; description?: string; type?: string }

@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { wrapUntrustedPageContent } from '@browserpilot/protocol'
-import { DirectCDPTransport, SessionManager } from '../src/index.js'
+import { DirectCDPTransport, SessionManager, waitForFunction, waitForText } from '../src/index.js'
 
 const CHROME_CANDIDATES = [
   process.env.BROWSERPILOT_CHROME_BIN,
@@ -314,8 +314,18 @@ describe('@browserpilot/core Complex Page Archetypes B: 2-Level Cross-Origin OOP
     threeDsUrl = `http://localhost:${p3ds}`
 
     // Origin C: Level-2 nested 3DS verification OOPIF
-    threeDsSrv = http.createServer((_req, res) => {
+    threeDsSrv = http.createServer((req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      if (req.url === '/console') {
+        res.end('<h1>Outer console</h1><iframe id="first" name="first" src="/entry" width="380" height="140"></iframe>')
+        return
+      }
+      if (req.url === '/entry') {
+        res.end(`<h1>Entry form</h1><input aria-label="Transfer code" id="code">
+          <button onclick="document.querySelector('output').textContent = document.querySelector('input').value">Confirm transfer</button>
+          <output></output>`)
+        return
+      }
       res.end(`<!doctype html><html><head><meta charset="utf-8" /><title>3DS Verify</title></head>
         <body>
           <h4>3DS Challenge</h4>
@@ -354,6 +364,11 @@ describe('@browserpilot/core Complex Page Archetypes B: 2-Level Cross-Origin OOP
     // Origin A: Main app hosting all archetypes
     mainSrv = http.createServer((req, res) => {
       const u = new URL(req.url || '/', mainUrl)
+      if (u.pathname === '/nested-frames') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end(`<h1>Warehouse</h1><iframe id="outer" src="${threeDsUrl}/console" width="500" height="320"></iframe>`)
+        return
+      }
       if (u.pathname === '/oopif') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
         res.end(`<!doctype html><html><head><meta charset="utf-8" /><title>Checkout Parent</title></head>
@@ -488,6 +503,53 @@ describe('@browserpilot/core Complex Page Archetypes B: 2-Level Cross-Origin OOP
 
     await manager.closeTab(tab.tabId)
   }, 25_000)
+
+  it('discovers, reads and uses a same-origin form inside an out-of-process iframe', async (t) => {
+    if (!chromeBin || !manager) return t.skip()
+    const tab = await manager.openTab({ url: `${mainUrl}/nested-frames` })
+    try {
+      await expect.poll(async () => (await tab.page.listFrames()).length).toBe(3)
+      const frames = await tab.page.listFrames()
+      const main = frames.find((f) => f.url === `${mainUrl}/nested-frames`)!
+      const outer = frames.find((f) => f.url === `${threeDsUrl}/console`)!
+      const inner = frames.find((f) => f.url === `${threeDsUrl}/entry`)!
+      expect(outer.sessionId).toBeTruthy()
+      expect(outer.parentId).toBe(main.frameId)
+      expect(inner).toMatchObject({ parentId: outer.frameId, sessionId: outer.sessionId })
+
+      const full = await tab.snapshots.capture(tab.session, { showDiffSinceLastCall: false })
+      const code = Object.values(full.refs).filter((r) => r.role === 'textbox' && r.name === 'Transfer code')
+      const submit = Object.values(full.refs).find((r) => r.role === 'button' && r.name === 'Confirm transfer')!
+      expect(code).toHaveLength(1)
+      expect(code[0]).toMatchObject({ frameId: inner.frameId, sessionId: outer.sessionId })
+      const chain = 'iframe#outer >> iframe#first'
+      for (const frame of [inner.frameId, inner.url, chain]) {
+        const result = await tab.snapshots.capture(tab.session, { frame, showDiffSinceLastCall: false })
+        expect(result.refs[code[0].ref]?.name).toBe('Transfer code')
+        expect(result.text).not.toContain('Outer console')
+        expect(await tab.page.evaluate('document.querySelector("h1").textContent', { frame })).toBe('Entry form')
+      }
+      expect(await tab.page.evaluate('document.querySelector("h1").textContent', { frame: outer.frameId })).toBe('Outer console')
+      expect(await tab.page.waitForLocator('#code', { frame: chain, timeoutMs: 1500 })).toBe(true)
+      expect(await waitForText(tab.session, 'Entry form', { frame: inner.frameId, timeoutMs: 1500 })).toBe(true)
+      await tab.page.fill(code[0].ref, 'RIVER-42')
+      await tab.page.click(submit.ref)
+      expect(await waitForFunction(tab.session, 'document.querySelector("output").textContent', { frame: chain, timeoutMs: 1500 })).toBe('RIVER-42')
+
+      // Two iframe owners can have the same URL. Each selector must target the selected document.
+      await tab.page.evaluate(`(() => {
+        const second = document.querySelector('iframe').cloneNode();
+        second.id = second.name = 'second'; document.body.append(second);
+      })()`, { frame: outer.frameId })
+      await tab.page.waitForLocator('iframe#outer >> iframe#second >> #code')
+      const names = await Promise.all(['first', 'second'].map((id) =>
+        tab.page.evaluate('window.name', { frame: `iframe#outer >> iframe#${id}` })))
+      expect(names).toEqual(['first', 'second'])
+      expect(await tab.session.resolveFrame('iframe#outer >> iframe#missing')).toBeNull()
+    } finally {
+      await manager.closeTab(tab.tabId)
+    }
+  }, 15_000)
 
   it('Archetype 5: drives IntersectionObserver infinite-scroll feed, sr-only radio swatches, slider, HTML5 Kanban DnD & pointer sortable list', async () => {
     if (!chromeBin || !manager) return

@@ -293,7 +293,7 @@ export const INTERACTION_TOOL_DEFINITIONS: ToolDefinition[] = [
         responseMethod: { type: 'string', description: 'Optional HTTP method filter for responseUrl' },
         fn: { type: 'string', description: 'JavaScript expression or arrow function polled until truthy' },
         popup: { type: 'boolean', description: 'Wait for a newly opened tab/popup and return its tabId' },
-        frame: { type: 'string', description: 'Optional iframe selector/URL/frameId for selector, text, or fn wait' },
+        frame: { type: 'string', description: 'Optional iframe locator (including >> chains), URL, name, or frameId for selector, text, or fn wait' },
         pageLoad: { type: 'boolean' },
         ms: { type: 'number' },
         timeoutMs: { type: 'number' },

@@ -2,6 +2,8 @@ import { EventEmitter } from 'node:events'
 import {
   DEFAULT_CDP_TIMEOUT_MS,
   isBlockedProfileWideCommand,
+  updateAttachedTargets,
+  type AttachedTargetInfo,
   type BoundingBox,
   type BridgeEvent,
   type BridgeMessage,
@@ -39,6 +41,7 @@ export class ExtensionBridgeTransport implements CDPTransport {
   private pending = new Map<string, PendingRpc>()
   private events = new EventEmitter()
   private cachedConfig: ExtensionConfig | null = null
+  private attachedTargets = new Map<number, Map<string, AttachedTargetInfo>>()
   private unsubMsg: () => void
   private unsubClose: () => void
 
@@ -49,6 +52,7 @@ export class ExtensionBridgeTransport implements CDPTransport {
     this.unsubMsg = channel.onMessage((msg) => this.handleMessage(msg))
     this.unsubClose = channel.onClose(() => {
       this.cachedConfig = null
+      this.attachedTargets.clear()
       for (const [, p] of this.pending) {
         clearTimeout(p.timer)
         p.reject(new Error(`Extension bridge closed while awaiting ${p.method}`))
@@ -70,6 +74,16 @@ export class ExtensionBridgeTransport implements CDPTransport {
       this.pending.delete(res.id)
       clearTimeout(p.timer)
       if (res.ok) {
+        if (p.method === 'tabs.attach' && res.result && typeof res.result === 'object') {
+          const result = res.result as { tabId?: number; childTargets?: AttachedTargetInfo[] }
+          if (typeof result.tabId === 'number' && Array.isArray(result.childTargets)) {
+            const targets = new Map<string, AttachedTargetInfo>()
+            for (const target of result.childTargets) {
+              updateAttachedTargets(targets, 'Target.attachedToTarget', target as unknown as Record<string, unknown>, target.parentSessionId)
+            }
+            this.attachedTargets.set(result.tabId, targets)
+          }
+        }
         if (p.method === 'extension.setConfig' && res.result && typeof res.result === 'object') {
           this.cachedConfig = res.result as ExtensionConfig
         } else if (p.method === 'extension.getConfig' && res.result && typeof res.result === 'object') {
@@ -86,15 +100,26 @@ export class ExtensionBridgeTransport implements CDPTransport {
       const ev = msg as BridgeEvent
       const params = ev.params ?? {}
       if (ev.event === 'cdp.event') {
-        this.events.emit('cdp-event', {
+        const packet: CDPEventPacket = {
           tabId: Number(params.tabId),
           method: String(params.method),
           params: (params.params as Record<string, unknown>) ?? {},
           sessionId: params.sessionId as string | undefined,
-        } satisfies CDPEventPacket)
+        }
+        if (packet.method.startsWith('Target.')) {
+          let targets = this.attachedTargets.get(packet.tabId)
+          if (!targets) {
+            targets = new Map()
+            this.attachedTargets.set(packet.tabId, targets)
+          }
+          updateAttachedTargets(targets, packet.method, packet.params, packet.sessionId)
+        }
+        this.events.emit('cdp-event', packet)
       } else if (ev.event === 'tab.detached') {
+        this.attachedTargets.delete(Number(params.tabId))
         this.events.emit('tab-detached', Number(params.tabId), String(params.reason ?? 'detached'))
       } else if (ev.event === 'tab.removed') {
+        this.attachedTargets.delete(Number(params.tabId))
         this.events.emit('tab-detached', Number(params.tabId), 'tab_removed')
       } else if (ev.event === 'tab.created') {
         this.events.emit('tab-created', {
@@ -183,6 +208,19 @@ export class ExtensionBridgeTransport implements CDPTransport {
     return () => this.events.off('cdp-event', listener)
   }
 
+  getAttachedTargetEvents(tabId: number): CDPEventPacket[] {
+    return [...(this.attachedTargets.get(tabId)?.values() ?? [])].map((target) => ({
+      tabId,
+      method: 'Target.attachedToTarget',
+      params: {
+        sessionId: target.sessionId,
+        targetInfo: { ...target.targetInfo },
+        ...(target.waitingForDebugger !== undefined ? { waitingForDebugger: target.waitingForDebugger } : {}),
+      },
+      ...(target.parentSessionId ? { sessionId: target.parentSessionId } : {}),
+    }))
+  }
+
   onTabDetached(listener: (tabId: number, reason: string) => void): () => void {
     this.events.on('tab-detached', listener)
     return () => this.events.off('tab-detached', listener)
@@ -244,6 +282,7 @@ export class ExtensionBridgeTransport implements CDPTransport {
 
   async closeTab(tabId: number): Promise<void> {
     await this.rpc('tabs.close', { tabId })
+    this.attachedTargets.delete(tabId)
   }
 
   async activateTab(tabId: number): Promise<void> {
@@ -256,6 +295,7 @@ export class ExtensionBridgeTransport implements CDPTransport {
 
   async detachTab(tabId: number): Promise<void> {
     await this.rpc('tabs.detach', { tabId })
+    this.attachedTargets.delete(tabId)
   }
 
   async groupTabs(options: {
@@ -317,6 +357,7 @@ export class ExtensionBridgeTransport implements CDPTransport {
   }
 
   async close(): Promise<void> {
+    this.attachedTargets.clear()
     this.unsubMsg()
     this.unsubClose()
     this.channel.close()

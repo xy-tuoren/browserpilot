@@ -1,0 +1,6 @@
+{
+  "expected_exit_code": 1,
+  "actual_exit_code": 1,
+  "report_created": false,
+  "stderr": "Error: Chrome version mismatch: expected 0.0.0.0, observed 156.0.8078.4\n    at main (scripts/agent-eval.mjs:130:81)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n"
+}

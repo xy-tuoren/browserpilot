@@ -1,5 +1,5 @@
 import { computeStableDomSelector } from '@browserpilot/protocol'
-import type { TabCDPSession } from '../cdp-client.js'
+import type { ResolvedFrameContext, TabCDPSession } from '../cdp-client.js'
 import { splitLocatorChain } from './parser.js'
 
 export type LocatorVisibilityMode = 'prefer-visible' | 'visible-only' | 'any'
@@ -10,16 +10,6 @@ export interface LocatorQueryResult {
   frameId?: string
   frameOffset: { x: number; y: number }
   count: number
-}
-
-interface CrossOriginHandoff {
-  __bpCrossOrigin: true
-  src: string
-  id: string
-  name: string
-  offsetX: number
-  offsetY: number
-  remainingStages: string[]
 }
 
 /**
@@ -451,16 +441,8 @@ function buildInPageChainEvaluator(
         let innerDoc = null
         try { innerDoc = iframe.contentDocument; } catch {}
         if (!innerDoc) {
-          globalThis.__bpLastCrossOriginIframe = iframe
-          return {
-            __bpCrossOrigin: true,
-            src: iframe.src || iframe.getAttribute('src') || '',
-            id: iframe.id || '',
-            name: iframe.name || iframe.getAttribute('name') || '',
-            offsetX: frameOffsetX + contentX,
-            offsetY: frameOffsetY + contentY,
-            remainingStages: STAGES.slice(idx),
-          }
+          // Keep the actual owner in this result. Concurrent selectors may cross different frames.
+          return { __proto__: null, iframe, nextStage: idx, offsetX: frameOffsetX + contentX, offsetY: frameOffsetY + contentY }
         }
         frameOffsetX += contentX
         frameOffsetY += contentY
@@ -494,7 +476,7 @@ function buildInPageChainEvaluator(
     }
 
     if (RETURN_MODE === 'count') {
-      return { count: finalList.length, offsetX: frameOffsetX, offsetY: frameOffsetY };
+      return finalList.length;
     }
     const chosen = finalList[0] || null;
     if (!chosen) return null;
@@ -504,57 +486,46 @@ function buildInPageChainEvaluator(
   })()`
 }
 
-function matchChildSession(session: TabCDPSession, desc: CrossOriginHandoff, iframeFrameId?: string) {
-  const children = session.getChildSessions()
-  if (!children.length) return undefined
-  if (iframeFrameId) {
-    const byFrameId = children.find((c) => c.targetId === iframeFrameId)
-    if (byFrameId) return byFrameId
+/** Read the embedded frame's CDP identity before releasing its owner element. */
+async function readFrameIdAndRelease(session: TabCDPSession, objectId: string, sessionId?: string): Promise<string | undefined> {
+  try {
+    const { node } = await session.send<{ node: { nodeName: string; frameId?: string; contentDocument?: { frameId?: string } } }>(
+      'DOM.describeNode', { objectId }, { sessionId },
+    )
+    if (node.nodeName === 'IFRAME' || node.nodeName === 'FRAME') return node.frameId ?? node.contentDocument?.frameId
+  } catch {
+    // The owner may have detached between resolving the locator and describing it.
+  } finally {
+    void session.send('Runtime.releaseObject', { objectId }, { sessionId }).catch(() => {})
   }
-  const src = (desc.src || '').trim()
-  if (src && src !== 'about:blank') {
-    const exact = children.find((c) => c.url === src)
-    if (exact) return exact
-    const partial = children.find((c) => c.url && (c.url.startsWith(src) || src.startsWith(c.url)))
-    if (partial) return partial
-    // Do NOT blindly return an unrelated OOPIF whose URL differs from desc.src;
-    // allow caller to resolve in-process same-site cross-origin frames via resolveFrame().
-    return children.find((c) => !c.url || c.url === 'about:blank')
-  }
-  if (children.length === 1) return children[0]
-  return children.find((c) => c.type === 'iframe')
+  return undefined
 }
 
-async function readCrossOriginIframeFrameId(
-  session: TabCDPSession,
-  opts: { sessionId?: string; contextId?: number },
-): Promise<string | undefined> {
-  const params: Record<string, unknown> = {
-    expression:
-      '(() => { const el = globalThis.__bpLastCrossOriginIframe || null; delete globalThis.__bpLastCrossOriginIframe; return el; })()',
-    returnByValue: false,
-  }
-  if (opts.contextId !== undefined && !opts.sessionId) params.contextId = opts.contextId
-  const iframeObj = await session
-    .send<{ result?: { objectId?: string } }>('Runtime.evaluate', params, { sessionId: opts.sessionId })
-    .catch(() => null)
-  const oid = iframeObj?.result?.objectId
-  if (!oid) return undefined
-  const desc = await session
-    .send<{ node?: { frameId?: string; contentDocument?: { frameId?: string } } }>(
-      'DOM.describeNode',
-      { objectId: oid },
-      { sessionId: opts.sessionId },
+async function readFrameHandoff(session: TabCDPSession, objectId: string, sessionId?: string) {
+  try {
+    const { result } = await session.send<{ result: Array<{ name: string; value?: { objectId?: string; value?: number } }> }>(
+      'Runtime.getProperties', { objectId, ownProperties: true }, { sessionId },
     )
-    .catch(() => null)
-  void session.send('Runtime.releaseObject', { objectId: oid }, { sessionId: opts.sessionId }).catch(() => {})
-  return desc?.node?.contentDocument?.frameId ?? desc?.node?.frameId
+    const props = new Map(result.map(({ name, value }) => [name, value]))
+    const ownerId = props.get('iframe')?.objectId
+    const frameId = ownerId && await readFrameIdAndRelease(session, ownerId, sessionId)
+    const nextStage = props.get('nextStage')?.value
+    if (frameId && nextStage !== undefined) {
+      return { frameId, nextStage, offsetX: props.get('offsetX')?.value ?? 0, offsetY: props.get('offsetY')?.value ?? 0 }
+    }
+  } catch {
+    // A navigation can invalidate the handoff object.
+  } finally {
+    void session.send('Runtime.releaseObject', { objectId }, { sessionId }).catch(() => {})
+  }
+  return undefined
 }
 
 async function evaluateStages(
   session: TabCDPSession,
   stages: string[],
   opts: {
+    mode: 'first' | 'count'
     visibilityMode: LocatorVisibilityMode
     sessionId?: string
     contextId?: number
@@ -562,70 +533,36 @@ async function evaluateStages(
     skipMetaRead?: boolean
   },
 ): Promise<LocatorQueryResult> {
-  const expr = buildInPageChainEvaluator(stages, opts.visibilityMode, 'first')
-  const evalParams: Record<string, unknown> = { expression: expr, returnByValue: false }
-  if (opts.contextId !== undefined && !opts.sessionId) evalParams.contextId = opts.contextId
-
+  const expression = buildInPageChainEvaluator(stages, opts.visibilityMode, opts.mode)
   const res = await session
-    .send<{ result?: { objectId?: string; subtype?: string; type?: string; value?: unknown } }>(
-      'Runtime.evaluate',
-      evalParams,
-      { sessionId: opts.sessionId },
+    .send<{ result?: { objectId?: string; subtype?: string; value?: unknown } }>(
+      'Runtime.evaluate', { expression, returnByValue: false, contextId: opts.contextId }, { sessionId: opts.sessionId },
     )
     .catch(() => null)
-
   const obj = res?.result
-  if (!obj || !obj.objectId) {
-    return { count: 0, frameOffset: opts.frameOffset }
-  }
+  const miss = { count: 0, frameOffset: opts.frameOffset }
+  if (opts.mode === 'count' && typeof obj?.value === 'number') return { ...miss, count: obj.value }
+  if (!obj?.objectId) return miss
 
   if (obj.subtype !== 'node') {
-    const handoff = await session
-      .send<{ result?: { value?: CrossOriginHandoff | null } }>(
-        'Runtime.callFunctionOn',
-        {
-          objectId: obj.objectId,
-          functionDeclaration: `function() { return this && this.__bpCrossOrigin ? this : null; }`,
-          returnByValue: true,
-        },
-        { sessionId: opts.sessionId },
-      )
-      .catch(() => null)
-    void session.send('Runtime.releaseObject', { objectId: obj.objectId }, { sessionId: opts.sessionId }).catch(() => {})
-
-    const desc = handoff?.result?.value
-    if (desc && desc.__bpCrossOrigin) {
-      const iframeFrameId = await readCrossOriginIframeFrameId(session, opts)
-      const child = matchChildSession(session, desc, iframeFrameId)
-      const nextOffset = {
-        x: opts.frameOffset.x + desc.offsetX,
-        y: opts.frameOffset.y + desc.offsetY,
-      }
-      if (child) {
-        await session.send('Runtime.enable', {}, { sessionId: child.sessionId }).catch(() => {})
-        await session.send('DOM.enable', {}, { sessionId: child.sessionId }).catch(() => {})
-        return await evaluateStages(session, desc.remainingStages, {
-          visibilityMode: opts.visibilityMode,
-          sessionId: child.sessionId,
-          frameOffset: nextOffset,
-          skipMetaRead: opts.skipMetaRead,
-        })
-      }
-      // Fallback for in-process same-site cross-origin iframes (e.g. app.example.com -> billing.example.com,
-      // or 127.0.0.1:portA -> 127.0.0.1:portB) where contentDocument is blocked by SOP but no OOPIF target is spawned.
-      const resolvedFrame = await session.resolveFrame(desc.src || desc.name || desc.id).catch(() => null)
-      if (resolvedFrame && (resolvedFrame.sessionId || resolvedFrame.contextId !== undefined)) {
-        return await evaluateStages(session, desc.remainingStages, {
-          visibilityMode: opts.visibilityMode,
-          sessionId: resolvedFrame.sessionId,
-          contextId: resolvedFrame.contextId,
-          frameOffset: nextOffset,
-          skipMetaRead: opts.skipMetaRead,
-        })
-      }
-      return { count: 0, frameOffset: opts.frameOffset }
+    const handoff = await readFrameHandoff(session, obj.objectId, opts.sessionId)
+    if (!handoff || handoff.nextStage <= 0 || handoff.nextStage >= stages.length) return miss
+    let route: Pick<ResolvedFrameContext, 'sessionId' | 'contextId'> | undefined =
+      session.getChildSessions().find((child) => child.targetId === handoff.frameId)
+    if (!route) {
+      // In-process cross-origin frames have no target of their own. Resolve the exact
+      // frame ID in its owning session, never another frame with a similar URL.
+      const frame = (await session.listFrames()).find((f) => f.frameId === handoff.frameId)
+      if (!frame) return miss
+      route = await session.resolveFrameContext(frame).catch(() => undefined)
+      if (!route) return miss
     }
-    return { count: 0, frameOffset: opts.frameOffset }
+    return await evaluateStages(session, stages.slice(handoff.nextStage), {
+      ...opts,
+      sessionId: route.sessionId,
+      contextId: route.contextId,
+      frameOffset: { x: opts.frameOffset.x + handoff.offsetX, y: opts.frameOffset.y + handoff.offsetY },
+    })
   }
 
   if (opts.skipMetaRead) {
@@ -662,47 +599,6 @@ async function evaluateStages(
   }
 }
 
-async function evaluateStagesCount(
-  session: TabCDPSession,
-  stages: string[],
-  opts: { visibilityMode: LocatorVisibilityMode; sessionId?: string; contextId?: number },
-): Promise<number> {
-  const expr = buildInPageChainEvaluator(stages, opts.visibilityMode, 'count')
-  const evalParams: Record<string, unknown> = { expression: expr, returnByValue: true }
-  if (opts.contextId !== undefined && !opts.sessionId) evalParams.contextId = opts.contextId
-
-  const res = await session
-    .send<{ result?: { value?: { count?: number } & Partial<CrossOriginHandoff> } }>(
-      'Runtime.evaluate',
-      evalParams,
-      { sessionId: opts.sessionId },
-    )
-    .catch(() => null)
-  const val = res?.result?.value
-  if (!val) return 0
-  if (val.__bpCrossOrigin && val.remainingStages) {
-    const desc = val as CrossOriginHandoff
-    const iframeFrameId = await readCrossOriginIframeFrameId(session, opts)
-    const child = matchChildSession(session, desc, iframeFrameId)
-    if (child) {
-      return await evaluateStagesCount(session, desc.remainingStages, {
-        visibilityMode: opts.visibilityMode,
-        sessionId: child.sessionId,
-      })
-    }
-    const resolvedFrame = await session.resolveFrame(desc.src || desc.name || desc.id).catch(() => null)
-    if (resolvedFrame && (resolvedFrame.sessionId || resolvedFrame.contextId !== undefined)) {
-      return await evaluateStagesCount(session, desc.remainingStages, {
-        visibilityMode: opts.visibilityMode,
-        sessionId: resolvedFrame.sessionId,
-        contextId: resolvedFrame.contextId,
-      })
-    }
-    return 0
-  }
-  return val.count ?? 0
-}
-
 /**
  * Resolves a chained/rich locator across Shadow DOM, same-origin iframes, and cross-origin OOPIF frames.
  */
@@ -722,6 +618,7 @@ export async function queryLocator(
     return { count: 0, frameOffset: options.frameOffset ?? { x: 0, y: 0 } }
   }
   return await evaluateStages(session, stages, {
+    mode: 'first',
     visibilityMode: options.visibilityMode ?? 'prefer-visible',
     sessionId: options.sessionId,
     contextId: options.contextId,
@@ -741,11 +638,21 @@ export async function countLocatorMatches(
 ): Promise<number> {
   const stages = splitLocatorChain(rawSelector)
   if (!stages.length) return 0
-  return await evaluateStagesCount(session, stages, {
+  const result = await evaluateStages(session, stages, {
+    mode: 'count',
     visibilityMode: options.visibilityMode ?? 'prefer-visible',
     sessionId: options.sessionId,
     contextId: options.contextId,
+    frameOffset: { x: 0, y: 0 },
   })
+  return result.count
+}
+
+/** Resolve an iframe owner with the same locator grammar as actions, including `>>` chains. */
+export async function queryFrameId(session: TabCDPSession, selector: string): Promise<string | undefined> {
+  const owner = await queryLocator(session, selector, { visibilityMode: 'any', skipMetaRead: true })
+  if (owner.objectId) return await readFrameIdAndRelease(session, owner.objectId, owner.sessionId)
+  return undefined
 }
 
 /**

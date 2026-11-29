@@ -1,0 +1,40 @@
+{
+  "scope": "Measurement entry point validation, not a new BrowserPilot versus official paired experiment",
+  "actual_collection": {
+    "source": "agent-eval.json",
+    "chrome_version": "156.0.8078.4",
+    "passed": 7,
+    "total": 7,
+    "tool_calls": 33,
+    "tool_errors": 1,
+    "tool_error_note": "One expected sandbox denial in a passing guardrail task",
+    "tool_seconds": 3.2524934979999998,
+    "wall_seconds": 3.2534114599999993,
+    "all_task_trace_aggregates_verified": true,
+    "model_tool_roundtrips": null,
+    "wrong_actions": null,
+    "official_arm_executed": false
+  },
+  "synthetic_demo": {
+    "directory": "synthetic-demo",
+    "planned": 6,
+    "recorded": 6,
+    "data_kind": "synthetic-demo"
+  },
+  "chrome_mismatch": {
+    "source": "chrome-mismatch-validation.json",
+    "rejected": true
+  },
+  "source_head_at_validation": "feadb1e6a3c98173c5161d17165e4e867808694a",
+  "source_state": "Rebuilt from the current working tree with pnpm build before sampling. The revision identifies the base commit.",
+  "published_paths": "Absolute executable and checkout paths were shortened for publication. Measurements and error messages are preserved.",
+  "server_dist_cli_sha256": "d6332bfeb601998ada91bf9c64a4fe91455aa38103c79629f13a4c09653de13a",
+  "acceptance_commands": [
+    "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_benchmark_pairs.py' -v",
+    "node --test scripts/benchmark-measurements.test.mjs",
+    "node --check scripts/agent-eval.mjs",
+    "python3 scripts/benchmark_pairs.py demo <new-output-directory>",
+    "python3 scripts/benchmark_pairs.py validate <new-output-directory>/plan.json <new-output-directory>/results.jsonl --complete",
+    "BROWSERPILOT_HOME=<isolated-directory> BROWSERPILOT_CHROME_BIN=<Chrome-for-Testing-binary> node scripts/agent-eval.mjs --json --output <new-report.json> --chrome-version 156.0.8078.4"
+  ]
+}

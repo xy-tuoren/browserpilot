@@ -1,0 +1,457 @@
+{
+  "measurement": {
+    "schema_version": 1,
+    "data_kind": "measured",
+    "measurement_mode": "scripted",
+    "model": null,
+    "chrome_version": "156.0.8078.4",
+    "chrome_version_evidence": {
+      "Browser": "Chrome/156.0.8078.4",
+      "Protocol-Version": "1.3"
+    },
+    "chrome_path": "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    "timing_scope": "Monotonic elapsed time around each MCP callTool, including failed calls and transport. Setup/listTools/cleanup excluded; no model time.",
+    "limitations": "Seven deterministic workflows, not the eight-task agent comparison. No official arm, business wrong-action instrumentation or model-roundtrip measurement. Token counts are byte/4 estimates."
+  },
+  "schema": {
+    "coreTools": 20,
+    "fullTools": 59,
+    "coreBytes": 13091,
+    "fullBytes": 37547,
+    "coreTokens": 3273,
+    "fullTokens": 9387,
+    "schemaReductionPct": 65.1
+  },
+  "passed": 7,
+  "total": 7,
+  "tasks": [
+    {
+      "fullTokens": 20517,
+      "interactiveTokens": 3250,
+      "viewportInteractiveTokens": 242,
+      "scopedTokens": 53,
+      "viewportSavingsPct": 98.8,
+      "id": "eval-snapshots",
+      "name": "Enterprise 11k-DOM Snapshot Budgeting",
+      "passed": true,
+      "error": null,
+      "started_at": "2026-11-29T16:28:43.951Z",
+      "finished_at": "2026-11-29T16:28:44.696Z",
+      "durationMs": 744.2062500000001,
+      "metrics": {
+        "wall_seconds": 0.7442062500000001,
+        "tool_seconds": 0.7440311249999999,
+        "tool_calls": 5,
+        "tool_errors": 0,
+        "wrong_actions": null,
+        "model_tool_roundtrips": null
+      },
+      "unavailable": {
+        "wrong_actions": "Business-level wrong actions are not instrumented by this fixture suite; tool errors are counted separately.",
+        "model_tool_roundtrips": "Deterministic script execution; no model was invoked. Tool calls are not model roundtrips."
+      }
+    },
+    {
+      "estimatedCallsWithoutDiff": 4,
+      "estimatedToolCallSavingsPct": 50,
+      "diffResponseTokens": 1477,
+      "id": "eval-return-diff",
+      "name": "returnDiff Call Pattern",
+      "passed": true,
+      "error": null,
+      "started_at": "2026-11-29T16:28:44.696Z",
+      "finished_at": "2026-11-29T16:28:44.922Z",
+      "durationMs": 226.21487500000012,
+      "metrics": {
+        "wall_seconds": 0.22621487500000012,
+        "tool_seconds": 0.2261586239999997,
+        "tool_calls": 2,
+        "tool_errors": 0,
+        "wrong_actions": null,
+        "model_tool_roundtrips": null
+      },
+      "unavailable": {
+        "wrong_actions": "Business-level wrong actions are not instrumented by this fixture suite; tool errors are counted separately.",
+        "model_tool_roundtrips": "Deterministic script execution; no model was invoked. Tool calls are not model roundtrips."
+      }
+    },
+    {
+      "id": "eval-shadow",
+      "name": "3-Level Shadow DOM Web Components",
+      "passed": true,
+      "error": null,
+      "started_at": "2026-11-29T16:28:44.922Z",
+      "finished_at": "2026-11-29T16:28:45.093Z",
+      "durationMs": 170.65258399999993,
+      "metrics": {
+        "wall_seconds": 0.17065258399999994,
+        "tool_seconds": 0.17056879200000027,
+        "tool_calls": 5,
+        "tool_errors": 0,
+        "wrong_actions": null,
+        "model_tool_roundtrips": null
+      },
+      "unavailable": {
+        "wrong_actions": "Business-level wrong actions are not instrumented by this fixture suite; tool errors are counted separately.",
+        "model_tool_roundtrips": "Deterministic script execution; no model was invoked. Tool calls are not model roundtrips."
+      }
+    },
+    {
+      "framesDetected": 3,
+      "id": "eval-frames",
+      "name": "2-Level Cross-Origin + OOPIF Frames",
+      "passed": true,
+      "error": null,
+      "started_at": "2026-11-29T16:28:45.093Z",
+      "finished_at": "2026-11-29T16:28:45.560Z",
+      "durationMs": 467.059041,
+      "metrics": {
+        "wall_seconds": 0.46705904099999995,
+        "tool_seconds": 0.46697758299999975,
+        "tool_calls": 7,
+        "tool_errors": 0,
+        "wrong_actions": null,
+        "model_tool_roundtrips": null
+      },
+      "unavailable": {
+        "wrong_actions": "Business-level wrong actions are not instrumented by this fixture suite; tool errors are counted separately.",
+        "model_tool_roundtrips": "Deterministic script execution; no model was invoked. Tool calls are not model roundtrips."
+      }
+    },
+    {
+      "id": "eval-scroll",
+      "name": "Infinite-Scroll Catalog Discovery",
+      "passed": true,
+      "error": null,
+      "started_at": "2026-11-29T16:28:45.560Z",
+      "finished_at": "2026-11-29T16:28:46.816Z",
+      "durationMs": 1256.3570419999996,
+      "metrics": {
+        "wall_seconds": 1.2563570419999996,
+        "tool_seconds": 1.256249374,
+        "tool_calls": 4,
+        "tool_errors": 0,
+        "wrong_actions": null,
+        "model_tool_roundtrips": null
+      },
+      "unavailable": {
+        "wrong_actions": "Business-level wrong actions are not instrumented by this fixture suite; tool errors are counted separately.",
+        "model_tool_roundtrips": "Deterministic script execution; no model was invoked. Tool calls are not model roundtrips."
+      }
+    },
+    {
+      "boundaryEnforced": true,
+      "sandboxBlockedFsExec": true,
+      "id": "eval-guardrails",
+      "name": "Strict CSP + Untrusted Boundary + Restricted Sandbox",
+      "passed": true,
+      "error": null,
+      "started_at": "2026-11-29T16:28:46.816Z",
+      "finished_at": "2026-11-29T16:28:46.961Z",
+      "durationMs": 145.3997089999998,
+      "metrics": {
+        "wall_seconds": 0.1453997089999998,
+        "tool_seconds": 0.14527145800000016,
+        "tool_calls": 3,
+        "tool_errors": 1,
+        "wrong_actions": null,
+        "model_tool_roundtrips": null
+      },
+      "unavailable": {
+        "wrong_actions": "Business-level wrong actions are not instrumented by this fixture suite; tool errors are counted separately.",
+        "model_tool_roundtrips": "Deterministic script execution; no model was invoked. Tool calls are not model roundtrips."
+      }
+    },
+    {
+      "fillMs": 19,
+      "clickMs": 59,
+      "findRef": "e1",
+      "multiTabOk": true,
+      "id": "eval-find",
+      "name": "Fuzzy Find + Multi-Tab Context + Action Latency",
+      "passed": true,
+      "error": null,
+      "started_at": "2026-11-29T16:28:46.961Z",
+      "finished_at": "2026-11-29T16:28:47.205Z",
+      "durationMs": 243.5219589999997,
+      "metrics": {
+        "wall_seconds": 0.2435219589999997,
+        "tool_seconds": 0.24323654200000008,
+        "tool_calls": 7,
+        "tool_errors": 0,
+        "wrong_actions": null,
+        "model_tool_roundtrips": null
+      },
+      "unavailable": {
+        "wrong_actions": "Business-level wrong actions are not instrumented by this fixture suite; tool errors are counted separately.",
+        "model_tool_roundtrips": "Deterministic script execution; no model was invoked. Tool calls are not model roundtrips."
+      }
+    }
+  ],
+  "trace": [
+    {
+      "task_id": "eval-snapshots",
+      "tool_name": "browser_open_tab",
+      "started_at": "2026-11-29T16:28:43.951Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:44.399Z",
+      "elapsed_seconds": 0.44720400000000005
+    },
+    {
+      "task_id": "eval-snapshots",
+      "tool_name": "browser_snapshot",
+      "started_at": "2026-11-29T16:28:44.399Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:44.482Z",
+      "elapsed_seconds": 0.08320754199999987
+    },
+    {
+      "task_id": "eval-snapshots",
+      "tool_name": "browser_snapshot",
+      "started_at": "2026-11-29T16:28:44.482Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:44.553Z",
+      "elapsed_seconds": 0.07073362500000008
+    },
+    {
+      "task_id": "eval-snapshots",
+      "tool_name": "browser_snapshot",
+      "started_at": "2026-11-29T16:28:44.553Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:44.628Z",
+      "elapsed_seconds": 0.07495524999999997
+    },
+    {
+      "task_id": "eval-snapshots",
+      "tool_name": "browser_snapshot",
+      "started_at": "2026-11-29T16:28:44.628Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:44.696Z",
+      "elapsed_seconds": 0.06793070799999987
+    },
+    {
+      "task_id": "eval-return-diff",
+      "tool_name": "browser_fill",
+      "started_at": "2026-11-29T16:28:44.696Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:44.799Z",
+      "elapsed_seconds": 0.10361304099999984
+    },
+    {
+      "task_id": "eval-return-diff",
+      "tool_name": "browser_click",
+      "started_at": "2026-11-29T16:28:44.799Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:44.922Z",
+      "elapsed_seconds": 0.12254558299999985
+    },
+    {
+      "task_id": "eval-shadow",
+      "tool_name": "browser_navigate",
+      "started_at": "2026-11-29T16:28:44.922Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:45.015Z",
+      "elapsed_seconds": 0.0927247080000002
+    },
+    {
+      "task_id": "eval-shadow",
+      "tool_name": "browser_snapshot",
+      "started_at": "2026-11-29T16:28:45.015Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:45.016Z",
+      "elapsed_seconds": 0.0013679169999998068
+    },
+    {
+      "task_id": "eval-shadow",
+      "tool_name": "browser_fill",
+      "started_at": "2026-11-29T16:28:45.016Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:45.032Z",
+      "elapsed_seconds": 0.016474958000000015
+    },
+    {
+      "task_id": "eval-shadow",
+      "tool_name": "browser_click",
+      "started_at": "2026-11-29T16:28:45.033Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:45.092Z",
+      "elapsed_seconds": 0.05924479200000019
+    },
+    {
+      "task_id": "eval-shadow",
+      "tool_name": "browser_evaluate",
+      "started_at": "2026-11-29T16:28:45.092Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:45.093Z",
+      "elapsed_seconds": 0.0007564170000000558
+    },
+    {
+      "task_id": "eval-frames",
+      "tool_name": "browser_navigate",
+      "started_at": "2026-11-29T16:28:45.093Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:45.199Z",
+      "elapsed_seconds": 0.106751125
+    },
+    {
+      "task_id": "eval-frames",
+      "tool_name": "browser_wait",
+      "started_at": "2026-11-29T16:28:45.199Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:45.453Z",
+      "elapsed_seconds": 0.2532361249999999
+    },
+    {
+      "task_id": "eval-frames",
+      "tool_name": "browser_frames",
+      "started_at": "2026-11-29T16:28:45.453Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:45.454Z",
+      "elapsed_seconds": 0.0014752499999999599
+    },
+    {
+      "task_id": "eval-frames",
+      "tool_name": "browser_fill",
+      "started_at": "2026-11-29T16:28:45.454Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:45.476Z",
+      "elapsed_seconds": 0.0223762499999998
+    },
+    {
+      "task_id": "eval-frames",
+      "tool_name": "browser_fill",
+      "started_at": "2026-11-29T16:28:45.476Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:45.502Z",
+      "elapsed_seconds": 0.025172291999999742
+    },
+    {
+      "task_id": "eval-frames",
+      "tool_name": "browser_click",
+      "started_at": "2026-11-29T16:28:45.502Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:45.559Z",
+      "elapsed_seconds": 0.057217375000000174
+    },
+    {
+      "task_id": "eval-frames",
+      "tool_name": "browser_wait",
+      "started_at": "2026-11-29T16:28:45.559Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:45.560Z",
+      "elapsed_seconds": 0.0007491660000000593
+    },
+    {
+      "task_id": "eval-scroll",
+      "tool_name": "browser_navigate",
+      "started_at": "2026-11-29T16:28:45.560Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:45.651Z",
+      "elapsed_seconds": 0.09141116599999986
+    },
+    {
+      "task_id": "eval-scroll",
+      "tool_name": "browser_scroll",
+      "started_at": "2026-11-29T16:28:45.651Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:46.744Z",
+      "elapsed_seconds": 1.0924295830000001
+    },
+    {
+      "task_id": "eval-scroll",
+      "tool_name": "browser_click",
+      "started_at": "2026-11-29T16:28:46.744Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:46.815Z",
+      "elapsed_seconds": 0.07162895799999978
+    },
+    {
+      "task_id": "eval-scroll",
+      "tool_name": "browser_evaluate",
+      "started_at": "2026-11-29T16:28:46.815Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:46.816Z",
+      "elapsed_seconds": 0.000779667000000245
+    },
+    {
+      "task_id": "eval-guardrails",
+      "tool_name": "browser_navigate",
+      "started_at": "2026-11-29T16:28:46.816Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:46.935Z",
+      "elapsed_seconds": 0.11896624999999994
+    },
+    {
+      "task_id": "eval-guardrails",
+      "tool_name": "browser_snapshot",
+      "started_at": "2026-11-29T16:28:46.935Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:46.954Z",
+      "elapsed_seconds": 0.018956916999999976
+    },
+    {
+      "task_id": "eval-guardrails",
+      "tool_name": "browser_exec",
+      "started_at": "2026-11-29T16:28:46.954Z",
+      "error": "ERROR: Error: Blocked module \"child_process\" in restricted exec sandbox mode (BROWSERPILOT_SANDBOX_MODE=restricted). Use built-in BrowserPilot CDP globals instead.\n    at packages/server/dist/chunk-L643RYS2.js:11709:15\n    at browserpilot-session-default.js:2:1\n    at browserpilot-session-default.js:3:3\n    at Script.runInContext (node:vm:149:12)\n    at SessionManager.exec (packages/server/dist/chunk-L643RYS2.js:12556:30)\n    at executeContextTool (packages/server/dist/chunk-L643RYS2.js:17783:33)\n    at executeTool (packages/server/dist/chunk-L643RYS2.js:19731:193)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async callTool (packages/server/dist/chunk-L643RYS2.js:15576:14)\n    at async packages/server/dist/chunk-L643RYS2.js:15651:20",
+      "finished_at": "2026-11-29T16:28:46.961Z",
+      "elapsed_seconds": 0.0073482910000002444
+    },
+    {
+      "task_id": "eval-find",
+      "tool_name": "browser_navigate",
+      "started_at": "2026-11-29T16:28:46.962Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:47.094Z",
+      "elapsed_seconds": 0.13269849999999997
+    },
+    {
+      "task_id": "eval-find",
+      "tool_name": "browser_find",
+      "started_at": "2026-11-29T16:28:47.094Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:47.104Z",
+      "elapsed_seconds": 0.009969416999999793
+    },
+    {
+      "task_id": "eval-find",
+      "tool_name": "browser_fill",
+      "started_at": "2026-11-29T16:28:47.104Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:47.123Z",
+      "elapsed_seconds": 0.01922591700000021
+    },
+    {
+      "task_id": "eval-find",
+      "tool_name": "browser_find",
+      "started_at": "2026-11-29T16:28:47.123Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:47.133Z",
+      "elapsed_seconds": 0.009491708000000017
+    },
+    {
+      "task_id": "eval-find",
+      "tool_name": "browser_click",
+      "started_at": "2026-11-29T16:28:47.133Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:47.192Z",
+      "elapsed_seconds": 0.05943941600000016
+    },
+    {
+      "task_id": "eval-find",
+      "tool_name": "browser_evaluate",
+      "started_at": "2026-11-29T16:28:47.192Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:47.195Z",
+      "elapsed_seconds": 0.0027980419999998956
+    },
+    {
+      "task_id": "eval-find",
+      "tool_name": "browser_tabs_context",
+      "started_at": "2026-11-29T16:28:47.195Z",
+      "error": null,
+      "finished_at": "2026-11-29T16:28:47.205Z",
+      "elapsed_seconds": 0.009613542000000053
+    }
+  ]
+}

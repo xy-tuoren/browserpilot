@@ -498,10 +498,10 @@ describe('@browserpilot/core Complex Page Archetypes A: Enterprise 10k-DOM Admin
     expect(vpSnap.text).toContain('Inspect #1')
     expect(vpSnap.text).not.toContain('Inspect #290')
 
-    // Soft character budget truncates cleanly with actionable guidance footer
+    // The header, retained lines and guidance must fit in the requested budget.
     expect(budgetedSnap.truncated).toBe(true)
     expect(budgetedSnap.omittedLines).toBeGreaterThan(50)
-    expect(budgetedSnap.text.length).toBeLessThanOrEqual(3800)
+    expect(budgetedSnap.text.length).toBeLessThanOrEqual(3500)
     expect(budgetedSnap.text).toContain('[Truncated:')
 
     // Scoped snapshot isolates just the filter bar

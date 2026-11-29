@@ -4,6 +4,7 @@ import {
   DEFAULT_DAEMON_HOST,
   DEFAULT_DAEMON_PORT,
   MAX_ACTIVITY_BUFFER,
+  type AttachedTargetInfo,
   type ActivityLogEntry,
   type ExtensionConfig,
   type ExtensionState,
@@ -49,7 +50,8 @@ export interface AttachedTabRecord {
   tabGroupColor?: TabGroupColor
   groupedByExtension?: boolean
   assignedGroupId?: number
-  childSessions: Set<string>
+  childSessions: Map<string, AttachedTargetInfo>
+  needsChildTargetRecovery?: boolean
   lastPinnedVar?: string
 }
 
@@ -72,6 +74,7 @@ export const bgState = {
   } | null,
   attachedTabs: new Map<number, AttachedTabRecord>(),
   inFlightAttaches: new Map<number, Promise<AttachedTabRecord>>(),
+  workerReady: undefined as Promise<void> | undefined,
   recentActivity: [] as ActivityLogEntry[],
   recentErrors: [] as Array<{ timestamp: number; tabId: number; text: string; url?: string }>,
   recentFailedRequests: [] as Array<{

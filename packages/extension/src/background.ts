@@ -7,6 +7,7 @@ import {
 import {
   connectBridge,
   disconnectTransport,
+  forwardDebuggerEvent,
   resetBridgeBackoff,
   scheduleConnect,
   sendEvent,
@@ -85,15 +86,7 @@ async function sendTabMessageEnsureInjected(tabId: number, payload: Record<strin
 chrome.debugger.onEvent.addListener((source, method, params) => {
   const tabId = source.tabId
   if (tabId === undefined) return
-  const sessionId = (source as chrome.debugger.DebuggerSession).sessionId
   const p = (params as Record<string, unknown>) ?? {}
-
-  const rec = bgState.attachedTabs.get(tabId)
-  if (rec && method === 'Target.attachedToTarget' && typeof p.sessionId === 'string') {
-    rec.childSessions.add(p.sessionId)
-  } else if (rec && method === 'Target.detachedFromTarget' && typeof p.sessionId === 'string') {
-    rec.childSessions.delete(p.sessionId)
-  }
 
   if (method === 'Runtime.consoleAPICalled' && p.type === 'error') {
     const args = (p.args as Array<{ value?: unknown; description?: string }> | undefined) ?? []
@@ -147,12 +140,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     broadcastUiUpdate()
   }
 
-  sendEvent('cdp.event', {
-    tabId,
-    method,
-    params: p,
-    ...(sessionId ? { sessionId } : {}),
-  })
+  forwardDebuggerEvent(source, method, p)
 })
 
 chrome.debugger.onDetach.addListener((source, reason) => {
@@ -628,11 +616,9 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 })
 
 // Boot sequence (restores debugger-attached tabs seamlessly across MV3 SW sleep/wake cycles)
-void loadConfig()
-  .then(() => restoreAttachedTabsOnBoot())
-  .catch(() => {})
-  .finally(() => {
-    updateBadge()
-    broadcastBannerToAttachedTabs()
-    void connectBridge()
-  })
+bgState.workerReady = loadConfig().then(restoreAttachedTabsOnBoot).catch(() => {})
+void bgState.workerReady.then(() => {
+  updateBadge()
+  broadcastBannerToAttachedTabs()
+  void connectBridge()
+})

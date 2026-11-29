@@ -6,7 +6,7 @@ import { describeRecordedStep, type RecordedStep, type TabGroupColor } from '@br
 import { DaemonClient } from '../client.js'
 import { isDaemonReachable, readDaemonConfig } from '../config.js'
 import { BrowserPilotDaemon } from '../daemon.js'
-import { getExtensionDistPath, printToolOutput, type CliFlags } from './args.js'
+import { getExtensionDistPath, printToolOutput, resolveCliTarget, type CliFlags } from './args.js'
 import { installDaemonService, uninstallDaemonService } from './service.js'
 import { findChromeBinary } from './setup-doctor.js'
 
@@ -142,8 +142,10 @@ export async function runSessionCommand(
   flags: CliFlags,
 ): Promise<void> {
   const sub = positional[1] || 'list'
+  const { clientId } = resolveCliTarget(flags)
   if (sub === 'new') {
     const sess = await client.createSession({
+      clientId,
       id: typeof flags.id === 'string' ? flags.id : undefined,
       tabGroup: typeof flags['tab-group'] === 'string' ? flags['tab-group'] : undefined,
       tabGroupColor: typeof flags['tab-group-color'] === 'string' ? (flags['tab-group-color'] as TabGroupColor) : undefined,
@@ -152,7 +154,7 @@ export async function runSessionCommand(
     return
   }
   if (sub === 'list') {
-    const sessions = await client.listSessions()
+    const sessions = await client.listSessions(clientId)
     if (!sessions.length) {
       console.log('(no active sessions)')
       return
@@ -164,12 +166,13 @@ export async function runSessionCommand(
     return
   }
   if (sub === 'reset') {
-    const sess = await client.resetSession(positional[2] || '1')
+    const sess = await client.resetSession(positional[2] || '1', clientId)
     console.log(`Reset session ${sess.id}`)
     return
   }
   if (sub === 'update') {
     const sess = await client.updateSession(positional[2] || '1', {
+      clientId,
       tabGroup: typeof flags['tab-group'] === 'string' ? flags['tab-group'] : undefined,
       tabGroupColor: typeof flags['tab-group-color'] === 'string' ? (flags['tab-group-color'] as TabGroupColor) : undefined,
     })
@@ -177,7 +180,7 @@ export async function runSessionCommand(
     return
   }
   if (sub === 'close') {
-    await client.closeSession(positional[2] || '1')
+    await client.closeSession(positional[2] || '1', clientId)
     console.log(`Closed session ${positional[2] || '1'}`)
     return
   }

@@ -27,7 +27,9 @@
 | 逐站点权限记忆（`允许本次` / `信任本站` / `拒绝`）+ 脱敏与 Prompt Injection 护栏 | 否 | 否 | 部分 | 是 | **全部内置（侧边栏可视化撤销）** |
 | 完整 DevTools（断点调试/热修/Mock/React Fiber/性能）+ 三端 CI 验证 | 部分 | 是 | 部分 | 否 | **是（macOS/Linux/Windows CI）** |
 
-### 实测效率、延迟与体积数据（可通过 `node scripts/agent-eval.mjs` 一键复现）
+### 上下文开销、延迟与安装包体积
+
+下表包含历史测试数据。运行 `node scripts/agent-eval.mjs` 可重新测量 BrowserPilot 的 7 个工作流，记录耗时、工具调用次数和错误。与官方浏览器工具做多轮配对对比的方法见[基准测试指南](benchmarks/README.md)。
 
 | 指标 | 优化前 / 全量基线 | BrowserPilot 默认优化版 | 改善 |
 | :--- | :---: | :---: | :---: |
@@ -35,7 +37,7 @@
 | 核心交互延迟（真实 Chromium 实测） | `click`：`73.6ms`、`fill`：`40.5ms` | 单 RPC 融合 2-rAF 可点击性检查：`click`：`54.1ms`、`fill`：`28.5ms` | **提速 26.5% / 29.6%** |
 | 11,000+ DOM 节点企业级大表快照 | 全量 AXTree：`20,517` tokens | `snapshot -i --viewport`：`257` tokens（`scope` 仅 `53` tokens） | **-98.7% Token** |
 | 真实公网站点实测（`GitHub` / `Wikipedia` / `MDN`） | 全量：`10.8k` / `22.4k` / `6.0k` tokens | `snapshot -i --viewport`：`1.4k` / `1.7k` / `1.3k` tokens | **实测省 78%–92% Token** |
-| 点击/填表后的状态确认轮次 | `click` + 单独 `snapshot`（2 轮对话） | `click --diff` / `returnDiff: true`（单轮返回状态+控件变化） | **-50% 往返轮次** |
+| 点击后查看页面变化所需的工具调用 | `click` + 单独 `snapshot`（2 次调用） | `click --diff` / `returnDiff: true`（1 次调用） | **少 1 次调用** |
 | npm 安装包解压体积（`browserpilot-cdp`） | `3.2 MB` | `~950 KB`（ESM 拆包 + 完整 `.d.ts` TypeScript SDK） | **-70% 体积** |
 
 ---
@@ -181,6 +183,7 @@ browserpilot tabs --browser chrome                   # 指定浏览器列出已�
 browserpilot open example.com                        # 打开标签页并零点击自动附加
 browserpilot snapshot -i --viewport                  # 精简交互 + 视口内快照（实测省 78%–98.7% Token）
 browserpilot snapshot --scope "#modal" --max-chars 8000 # 穿透 Shadow DOM 区域抓取 + 字符预算截断
+browserpilot snapshot --frame 'iframe#outer >> iframe#inner' --full  # 读取嵌套 iframe 的控件和引用
 browserpilot click e3 --diff                         # 可信点击并单轮附带页面变化 Diff（含状态文案与控件）
 browserpilot fill e4 "hello world" --diff            # 富文本 & SPA 安全输入并附带 Diff
 browserpilot scroll down --until 'text="加载更多"'   # 虚拟滚动列表自动边滚边找目标

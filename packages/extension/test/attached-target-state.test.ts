@@ -1,0 +1,105 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { connectWebSocket, disconnectTransport, forwardDebuggerEvent } from '../src/bg/bridge.js'
+import { executeBridgeMethod } from '../src/bg/rpc.js'
+import { bgState, DEFAULT_CONFIG, registerStateHooks } from '../src/bg/state.js'
+
+class FakeWebSocket {
+  static OPEN = 1
+  static instances: FakeWebSocket[] = []
+  readyState = 0
+  sent: Array<Record<string, unknown>> = []
+  listeners = new Map<string, Array<(event: { data?: string }) => void>>()
+  constructor(_url: string) { FakeWebSocket.instances.push(this) }
+  addEventListener(name: string, listener: (event: { data?: string }) => void) {
+    this.listeners.set(name, [...(this.listeners.get(name) ?? []), listener])
+  }
+  send(value: string) { this.sent.push(JSON.parse(value)) }
+  open() {
+    this.readyState = 1
+    for (const listener of this.listeners.get('open') ?? []) listener({})
+  }
+  close() { this.readyState = 3 }
+}
+
+const attachParams = (sessionId: string) => ({
+  sessionId,
+  targetInfo: { targetId: `${sessionId}-frame`, type: 'iframe', url: `https://frames.test/${sessionId}` },
+  waitingForDebugger: false,
+})
+
+describe('extension child-target state and CDP WebSocket forwarding', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    FakeWebSocket.instances = []
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    vi.stubGlobal('navigator', { userAgent: 'Chrome' })
+    vi.stubGlobal('chrome', {
+      runtime: { id: 'test-extension', getContexts: async () => [] },
+      storage: { local: { set: async () => {} }, session: { set: async () => {} } },
+      action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
+      tabs: { get: vi.fn(async () => ({ id: 7, url: 'https://main.test/', title: 'Main', groupId: -1 })) },
+    })
+    bgState.config = { ...DEFAULT_CONFIG, groupTabs: false, daemonUrl: 'ws://127.0.0.1:1234/extension', authToken: 'test-only', domainRules: { blockedDomains: [], allowedDomains: [] } }
+    bgState.transportMode = 'disconnected'
+    bgState.attachedTabs.clear()
+    bgState.attachedTabs.set(7, { tabId: 7, attachedAt: 0, lastCommandAt: 0, childSessions: new Map() })
+    registerStateHooks({ emitEvent: () => {}, onTransportConfigChanged: () => {} })
+  })
+
+  afterEach(() => {
+    disconnectTransport()
+    bgState.attachedTabs.clear()
+    vi.clearAllTimers()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('forwards actual Target event envelopes over WebSocket while retaining the parent session route', async () => {
+    await connectWebSocket()
+    const socket = FakeWebSocket.instances[0]
+    socket.open()
+    forwardDebuggerEvent({ tabId: 7 }, 'Target.attachedToTarget', attachParams('outer'))
+    forwardDebuggerEvent({ tabId: 7, sessionId: 'outer' }, 'Target.attachedToTarget', attachParams('nested'))
+    const events = socket.sent.filter((message) => message.event === 'cdp.event')
+    expect(events).toEqual([
+      { type: 'event', event: 'cdp.event', params: { tabId: 7, method: 'Target.attachedToTarget', params: attachParams('outer') } },
+      { type: 'event', event: 'cdp.event', params: { tabId: 7, method: 'Target.attachedToTarget', params: attachParams('nested'), sessionId: 'outer' } },
+    ])
+    const snapshot = await executeBridgeMethod('tabs.attach', { tabId: 7 })
+    expect(snapshot).toMatchObject({ tabId: 7, childTargets: [attachParams('outer'), { ...attachParams('nested'), parentSessionId: 'outer' }] })
+    expect(socket.sent.filter((message) => message.event === 'cdp.event')).toHaveLength(2)
+  })
+
+  it('tracks targets while disconnected and returns only live sessions when the daemon reattaches', async () => {
+    forwardDebuggerEvent({ tabId: 7 }, 'Target.attachedToTarget', attachParams('outer'))
+    forwardDebuggerEvent({ tabId: 7, sessionId: 'outer' }, 'Target.attachedToTarget', attachParams('nested'))
+    forwardDebuggerEvent({ tabId: 7 }, 'Target.detachedFromTarget', { sessionId: 'outer' })
+    forwardDebuggerEvent({ tabId: 7 }, 'Target.attachedToTarget', attachParams('fresh'))
+    const snapshot = await executeBridgeMethod('tabs.attach', { tabId: 7 })
+    expect(snapshot).toMatchObject({ childTargets: [attachParams('fresh')] })
+    expect(FakeWebSocket.instances).toHaveLength(0)
+  })
+
+  it('keeps the replacement session when a late detach names the same iframe target', async () => {
+    const targetInfo = attachParams('frame').targetInfo
+    for (const sessionId of ['old', 'current']) {
+      forwardDebuggerEvent({ tabId: 7 }, 'Target.attachedToTarget', { sessionId, targetInfo })
+      forwardDebuggerEvent({ tabId: 7, sessionId }, 'Target.attachedToTarget', attachParams(`${sessionId}-child`))
+    }
+    forwardDebuggerEvent({ tabId: 7 }, 'Target.detachedFromTarget', { sessionId: 'old', targetId: targetInfo.targetId })
+    expect(await executeBridgeMethod('tabs.attach', { tabId: 7 })).toMatchObject({
+      childTargets: [{ sessionId: 'current' }, { sessionId: 'current-child', parentSessionId: 'current' }],
+    })
+    forwardDebuggerEvent({ tabId: 7 }, 'Target.targetDestroyed', { targetId: targetInfo.targetId })
+    expect(await executeBridgeMethod('tabs.attach', { tabId: 7 })).toMatchObject({ childTargets: [] })
+  })
+
+  it('refuses a stale snapshot if debugger attachment disappears during tabs.attach', async () => {
+    forwardDebuggerEvent({ tabId: 7 }, 'Target.attachedToTarget', attachParams('outer'))
+    vi.mocked(chrome.tabs.get).mockImplementation(async () => {
+      bgState.attachedTabs.delete(7)
+      return { id: 7, url: 'https://main.test/' } as chrome.tabs.Tab
+    })
+    await expect(executeBridgeMethod('tabs.attach', { tabId: 7 })).rejects.toThrow('detached while attaching')
+  })
+})

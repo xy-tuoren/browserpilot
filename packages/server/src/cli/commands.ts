@@ -12,15 +12,20 @@ export async function runDirectToolShortcutCommand(
   opts: { tabId?: number; sessionId?: string; clientId?: string },
 ): Promise<void> {
   const { tabId, sessionId, clientId } = opts
+  // Every shortcut shares the routing envelope; command operands (e.g. close <tabId>) win.
+  const callTool = (name: string, args?: Record<string, unknown>) =>
+    name === 'browser_status'
+      ? client.callTool(name)
+      : client.callTool(name, { ...opts, ...args })
 
   switch (cmd) {
     case 'status':
-      printToolOutput(await client.callTool('browser_status'))
+      printToolOutput(await callTool('browser_status'))
       return
     case 'tabs': {
       const sub = (positional[1] || 'list').toLowerCase()
       if (sub === 'list') {
-        printToolOutput(await client.callTool('browser_tabs', { clientId }))
+        printToolOutput(await callTool('browser_tabs', { clientId }))
         return
       }
       const parseIds = (raw: unknown): number[] | undefined =>
@@ -32,7 +37,7 @@ export async function runDirectToolShortcutCommand(
           : undefined
       if (sub === 'read-all' || sub === 'read_all' || sub === 'context') {
         printToolOutput(
-          await client.callTool('browser_tabs_context', {
+          await callTool('browser_tabs_context', {
             action: 'read_all',
             tabIds: parseIds(flags.ids),
             tabGroup: typeof flags['tab-group'] === 'string' ? flags['tab-group'] : undefined,
@@ -47,7 +52,7 @@ export async function runDirectToolShortcutCommand(
       }
       if (sub === 'group' || sub === 'ungroup' || sub === 'organize') {
         printToolOutput(
-          await client.callTool('browser_tabs_context', {
+          await callTool('browser_tabs_context', {
             action: sub,
             tabIds: parseIds(flags.ids ?? positional[2]),
             title: typeof flags.title === 'string' ? flags.title : undefined,
@@ -67,7 +72,7 @@ export async function runDirectToolShortcutCommand(
       const query = positional.slice(1).join(' ').trim()
       if (!query) throw new Error('Usage: browserpilot find "<query>" [--limit N] [--viewport]')
       printToolOutput(
-        await client.callTool('browser_find', {
+        await callTool('browser_find', {
           query,
           limit: typeof flags.limit === 'string' ? Number(flags.limit) : undefined,
           viewportOnly: Boolean(flags.viewport || flags['viewport-only']),
@@ -81,7 +86,7 @@ export async function runDirectToolShortcutCommand(
     case 'gif': {
       const action = (positional[1] || 'status').toLowerCase()
       printToolOutput(
-        await client.callTool('browser_gif', {
+        await callTool('browser_gif', {
           action,
           label: typeof flags.label === 'string' ? flags.label : action === 'frame' ? positional[2] : undefined,
           outputPath: action === 'export' ? positional[2] : undefined,
@@ -111,7 +116,7 @@ export async function runDirectToolShortcutCommand(
           steps = parseWorkflowPayload(raw).steps
         }
         printToolOutput(
-          await client.callTool('browser_shortcuts', {
+          await callTool('browser_shortcuts', {
             action: 'save',
             name,
             description: typeof flags.desc === 'string' ? flags.desc : undefined,
@@ -122,7 +127,7 @@ export async function runDirectToolShortcutCommand(
         return
       }
       printToolOutput(
-        await client.callTool('browser_shortcuts', {
+        await callTool('browser_shortcuts', {
           action,
           name: positional[2],
           tabId,
@@ -137,7 +142,7 @@ export async function runDirectToolShortcutCommand(
       const rawAct = (positional[1] || 'list').toLowerCase()
       const action = rawAct === 'run-now' ? 'run_now' : rawAct
       printToolOutput(
-        await client.callTool('browser_schedule', {
+        await callTool('browser_schedule', {
           action,
           name: positional[2],
           every: typeof flags.every === 'string' ? flags.every : undefined,
@@ -152,7 +157,7 @@ export async function runDirectToolShortcutCommand(
     case 'memory': {
       const action = (positional[1] || 'list').toLowerCase()
       printToolOutput(
-        await client.callTool('browser_memory', {
+        await callTool('browser_memory', {
           action,
           domain: positional[2],
           key: positional[3],
@@ -166,11 +171,11 @@ export async function runDirectToolShortcutCommand(
       return
     }
     case 'frames':
-      printToolOutput(await client.callTool('browser_frames', { tabId, sessionId, clientId }))
+      printToolOutput(await callTool('browser_frames', { tabId, sessionId, clientId }))
       return
     case 'open':
       printToolOutput(
-        await client.callTool('browser_open_tab', {
+        await callTool('browser_open_tab', {
           url: positional[1] || 'about:blank',
           tabGroup: typeof flags['tab-group'] === 'string' ? flags['tab-group'] : undefined,
           sessionId,
@@ -179,21 +184,21 @@ export async function runDirectToolShortcutCommand(
       )
       return
     case 'close':
-      printToolOutput(await client.callTool('browser_close_tab', { tabId: Number(positional[1]) }))
+      printToolOutput(await callTool('browser_close_tab', { tabId: Number(positional[1]) }))
       return
     case 'navigate':
     case 'goto':
-      printToolOutput(await client.callTool('browser_navigate', { url: positional[1], tabId, sessionId }))
+      printToolOutput(await callTool('browser_navigate', { url: positional[1], tabId, sessionId }))
       return
     case 'back':
-      printToolOutput(await client.callTool('browser_history', { action: 'back', tabId, sessionId }))
+      printToolOutput(await callTool('browser_history', { action: 'back', tabId, sessionId }))
       return
     case 'forward':
-      printToolOutput(await client.callTool('browser_history', { action: 'forward', tabId, sessionId }))
+      printToolOutput(await callTool('browser_history', { action: 'forward', tabId, sessionId }))
       return
     case 'reload':
       printToolOutput(
-        await client.callTool('browser_history', {
+        await callTool('browser_history', {
           action: 'reload',
           ignoreCache: Boolean(flags['ignore-cache']),
           tabId,
@@ -203,7 +208,7 @@ export async function runDirectToolShortcutCommand(
       return
     case 'snapshot':
       printToolOutput(
-        await client.callTool('browser_snapshot', {
+        await callTool('browser_snapshot', {
           tabId,
           sessionId,
           clientId,
@@ -220,7 +225,7 @@ export async function runDirectToolShortcutCommand(
       return
     case 'markdown':
       printToolOutput(
-        await client.callTool('browser_markdown', {
+        await callTool('browser_markdown', {
           tabId,
           sessionId,
           clientId,
@@ -232,7 +237,7 @@ export async function runDirectToolShortcutCommand(
       return
     case 'html':
       printToolOutput(
-        await client.callTool('browser_clean_html', {
+        await callTool('browser_clean_html', {
           tabId,
           sessionId,
           clientId,
@@ -257,7 +262,7 @@ export async function runDirectToolShortcutCommand(
             })
           : undefined
       printToolOutput(
-        await client.callTool('browser_click', {
+        await callTool('browser_click', {
           target: positional[1],
           button: typeof flags.button === 'string' ? flags.button : undefined,
           clickCount: flags.double
@@ -280,7 +285,7 @@ export async function runDirectToolShortcutCommand(
     case 'check':
     case 'uncheck':
       printToolOutput(
-        await client.callTool('browser_check', {
+        await callTool('browser_check', {
           target: positional[1],
           checked: cmd === 'check',
           force: Boolean(flags.force),
@@ -295,7 +300,7 @@ export async function runDirectToolShortcutCommand(
       const values = positional.slice(2)
       if (!positional[1] || !values.length) throw new Error('Usage: browserpilot select <target> <value> [value2...]')
       printToolOutput(
-        await client.callTool('browser_select_option', {
+        await callTool('browser_select_option', {
           target: positional[1],
           value: values.length === 1 ? values[0] : undefined,
           values: values.length > 1 ? values : undefined,
@@ -311,7 +316,7 @@ export async function runDirectToolShortcutCommand(
       const files = positional.slice(2)
       if (!positional[1] || !files.length) throw new Error('Usage: browserpilot upload <target> <file1> [file2...]')
       printToolOutput(
-        await client.callTool('browser_upload_file', {
+        await callTool('browser_upload_file', {
           target: positional[1],
           files,
           tabId,
@@ -329,7 +334,7 @@ export async function runDirectToolShortcutCommand(
           return { x, y }
         })
         printToolOutput(
-          await client.callTool('browser_drag', {
+          await callTool('browser_drag', {
             points,
             steps: typeof flags.steps === 'string' ? Number(flags.steps) : undefined,
             tabId,
@@ -340,7 +345,7 @@ export async function runDirectToolShortcutCommand(
         return
       }
       printToolOutput(
-        await client.callTool('browser_drag', {
+        await callTool('browser_drag', {
           fromTarget: positional[1],
           toTarget: positional[2],
           mode: typeof flags.mode === 'string' ? flags.mode : undefined,
@@ -355,7 +360,7 @@ export async function runDirectToolShortcutCommand(
     }
     case 'tap': {
       printToolOutput(
-        await client.callTool('browser_touch', {
+        await callTool('browser_touch', {
           action: 'tap',
           target: positional[1],
           x: typeof flags.x === 'string' ? Number(flags.x) : undefined,
@@ -370,7 +375,7 @@ export async function runDirectToolShortcutCommand(
     }
     case 'swipe': {
       printToolOutput(
-        await client.callTool('browser_touch', {
+        await callTool('browser_touch', {
           action: 'swipe',
           fromTarget: positional[1],
           toTarget: positional[2],
@@ -391,7 +396,7 @@ export async function runDirectToolShortcutCommand(
     case 'dialog': {
       const action = (positional[1] || 'accept').toLowerCase()
       printToolOutput(
-        await client.callTool('browser_handle_dialog', {
+        await callTool('browser_handle_dialog', {
           accept: action !== 'dismiss' && action !== 'cancel',
           promptText: typeof flags.prompt === 'string' ? flags.prompt : undefined,
           auto: Boolean(flags.auto),
@@ -405,7 +410,7 @@ export async function runDirectToolShortcutCommand(
     case 'clipboard': {
       const action = (positional[1] || 'read').toLowerCase()
       printToolOutput(
-        await client.callTool('browser_clipboard', {
+        await callTool('browser_clipboard', {
           action,
           text: positional.slice(2).join(' ') || undefined,
           html: typeof flags.html === 'string' ? flags.html : undefined,
@@ -418,7 +423,7 @@ export async function runDirectToolShortcutCommand(
     }
     case 'pdf':
       printToolOutput(
-        await client.callTool('browser_pdf', {
+        await callTool('browser_pdf', {
           path: positional[1] || `browserpilot-page-${Date.now()}.pdf`,
           landscape: Boolean(flags.landscape),
           printBackground: flags['no-background'] ? false : true,
@@ -433,7 +438,7 @@ export async function runDirectToolShortcutCommand(
     case 'init-script': {
       const action = (positional[1] || 'list').toLowerCase()
       printToolOutput(
-        await client.callTool('browser_init_script', {
+        await callTool('browser_init_script', {
           action,
           script: action === 'add' ? positional[2] : undefined,
           id: action === 'remove' ? positional[2] : undefined,
@@ -449,7 +454,7 @@ export async function runDirectToolShortcutCommand(
       const action = (positional[1] || 'grant').toLowerCase()
       const perms = positional[2] ? positional[2].split(',').map((s) => s.trim()).filter(Boolean) : []
       printToolOutput(
-        await client.callTool('browser_permissions', {
+        await callTool('browser_permissions', {
           action,
           permissions: perms,
           origin: typeof flags.origin === 'string' ? flags.origin : undefined,
@@ -461,7 +466,7 @@ export async function runDirectToolShortcutCommand(
       return
     }
     case 'locator': {
-      const res = await client.callTool('browser_inspect_element', {
+      const res = await callTool('browser_inspect_element', {
         target: positional[1],
         tabId,
         sessionId,
@@ -478,12 +483,12 @@ export async function runDirectToolShortcutCommand(
         throw new Error('Provide JSON array of fields: browserpilot fill-form \'[{"target":"#name","value":"Alice"}]\'')
       }
       const fields = JSON.parse(rawFields) as unknown[]
-      printToolOutput(await client.callTool('browser_fill_form', { fields, tabId, sessionId, clientId }))
+      printToolOutput(await callTool('browser_fill_form', { fields, tabId, sessionId, clientId }))
       return
     }
     case 'handoff':
       printToolOutput(
-        await client.callTool('browser_handoff', {
+        await callTool('browser_handoff', {
           message: positional[1] || 'Please complete this step in Chrome, then click "Done, Continue AI".',
           timeoutMs: typeof flags.timeout === 'string' ? Number(flags.timeout) : undefined,
           tabId,
@@ -493,13 +498,13 @@ export async function runDirectToolShortcutCommand(
       )
       return
     case 'hover':
-      printToolOutput(await client.callTool('browser_hover', { target: positional[1], tabId, sessionId }))
+      printToolOutput(await callTool('browser_hover', { target: positional[1], tabId, sessionId }))
       return
     case 'scroll': {
       const dir = positional[1]
       const direction = dir === 'up' || dir === 'down' || dir === 'left' || dir === 'right' ? dir : 'down'
       printToolOutput(
-        await client.callTool('browser_scroll', {
+        await callTool('browser_scroll', {
           direction,
           amount: typeof flags.amount === 'string' ? Number(flags.amount) : undefined,
           target: typeof flags.target === 'string' ? flags.target : undefined,
@@ -515,7 +520,7 @@ export async function runDirectToolShortcutCommand(
     }
     case 'wait':
       printToolOutput(
-        await client.callTool('browser_wait', {
+        await callTool('browser_wait', {
           selector: typeof flags.selector === 'string' ? flags.selector : undefined,
           state: typeof flags.state === 'string' ? flags.state : undefined,
           text: typeof flags.text === 'string' ? flags.text : undefined,
@@ -537,7 +542,7 @@ export async function runDirectToolShortcutCommand(
       return
     case 'fill':
       printToolOutput(
-        await client.callTool('browser_fill', {
+        await callTool('browser_fill', {
           target: positional[1],
           value: positional[2] ?? '',
           returnDiff: Boolean(flags.diff),
@@ -549,7 +554,7 @@ export async function runDirectToolShortcutCommand(
       return
     case 'type':
       printToolOutput(
-        await client.callTool('browser_type', {
+        await callTool('browser_type', {
           target: positional[2] ? positional[1] : undefined,
           text: positional[2] ?? positional[1],
           tabId,
@@ -560,7 +565,7 @@ export async function runDirectToolShortcutCommand(
       return
     case 'key':
       printToolOutput(
-        await client.callTool('browser_press_key', {
+        await callTool('browser_press_key', {
           key: positional[1],
           action: flags.down ? 'down' : flags.up ? 'up' : 'press',
           repeat: typeof flags.repeat === 'string' ? Number(flags.repeat) : undefined,
@@ -575,7 +580,7 @@ export async function runDirectToolShortcutCommand(
       const zoomRect = parseRect(flags.zoom)
       const clipRect = parseRect(flags.clip)
       printToolOutput(
-        await client.callTool('browser_screenshot', {
+        await callTool('browser_screenshot', {
           path: positional[1] || `browserpilot-shot-${Date.now()}.png`,
           fullPage: Boolean(flags['full-page']),
           grid: Boolean(flags.grid),
@@ -593,7 +598,7 @@ export async function runDirectToolShortcutCommand(
     }
     case 'labeled-screenshot':
       printToolOutput(
-        await client.callTool('browser_labeled_screenshot', {
+        await callTool('browser_labeled_screenshot', {
           path: positional[1] || `browserpilot-som-${Date.now()}.png`,
           tabId,
           sessionId,
@@ -602,7 +607,7 @@ export async function runDirectToolShortcutCommand(
       return
     case 'console':
       printToolOutput(
-        await client.callTool('browser_console', {
+        await callTool('browser_console', {
           level: typeof flags.level === 'string' ? flags.level : undefined,
           search: typeof flags.search === 'string' ? flags.search : undefined,
           sinceLastCall: Boolean(flags['since-last']),
@@ -613,7 +618,7 @@ export async function runDirectToolShortcutCommand(
       return
     case 'network':
       printToolOutput(
-        await client.callTool('browser_network', {
+        await callTool('browser_network', {
           failedOnly: Boolean(flags.failed),
           search: typeof flags.search === 'string' ? flags.search : undefined,
           requestId: typeof flags['request-id'] === 'string' ? flags['request-id'] : undefined,
@@ -624,14 +629,14 @@ export async function runDirectToolShortcutCommand(
       )
       return
     case 'styles':
-      printToolOutput(await client.callTool('browser_styles', { target: positional[1], tabId, sessionId }))
+      printToolOutput(await callTool('browser_styles', { target: positional[1], tabId, sessionId }))
       return
     case 'react':
-      printToolOutput(await client.callTool('browser_react_info', { target: positional[1], tabId, sessionId }))
+      printToolOutput(await callTool('browser_react_info', { target: positional[1], tabId, sessionId }))
       return
     case 'eval':
       printToolOutput(
-        await client.callTool('browser_evaluate', {
+        await callTool('browser_evaluate', {
           expression: positional[1],
           frame: typeof flags.frame === 'string' ? flags.frame : undefined,
           tabId,
@@ -642,12 +647,12 @@ export async function runDirectToolShortcutCommand(
       return
     case 'perf':
       printToolOutput(
-        await client.callTool('browser_performance', { action: positional[1] || 'metrics', tabId, sessionId }),
+        await callTool('browser_performance', { action: positional[1] || 'metrics', tabId, sessionId }),
       )
       return
     case 'downloads':
       printToolOutput(
-        await client.callTool('browser_downloads', {
+        await callTool('browser_downloads', {
           action: positional[1] || 'list',
           downloadDir: typeof flags.dir === 'string' ? flags.dir : undefined,
           filenamePattern: typeof flags.pattern === 'string' ? flags.pattern : undefined,
@@ -659,7 +664,7 @@ export async function runDirectToolShortcutCommand(
       return
     case 'record-actions':
       printToolOutput(
-        await client.callTool('browser_action_recorder', {
+        await callTool('browser_action_recorder', {
           action: positional[1] || 'status',
           format: typeof flags.format === 'string' ? flags.format : undefined,
           outputPath: typeof flags.o === 'string' ? flags.o : typeof flags.output === 'string' ? flags.output : undefined,

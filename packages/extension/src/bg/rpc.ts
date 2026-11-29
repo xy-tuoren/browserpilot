@@ -17,7 +17,7 @@ import {
   pushControlBanner,
   saveConfig,
 } from './state.js'
-import { assertTabAllowed, assertUrlAllowed, detachTab, ensureAttached, ungroupTabIfManaged } from './tabs.js'
+import { assertUrlAllowed, detachTab, ensureAttached, ungroupTabIfManaged } from './tabs.js'
 
 export async function executeBridgeMethod(method: string, params: Record<string, unknown>): Promise<unknown> {
   switch (method) {
@@ -74,11 +74,13 @@ export async function executeBridgeMethod(method: string, params: Record<string,
 
     case 'tabs.attach': {
       const tabId = Number(params.tabId)
-      await ensureAttached(tabId, {
+      const record = await ensureAttached(tabId, {
         tabGroup: params.tabGroup as string | undefined,
         tabGroupColor: params.tabGroupColor as TabGroupColor | undefined,
       })
-      return await getSingleTabInfo(tabId)
+      const tab = await getSingleTabInfo(tabId)
+      if (bgState.attachedTabs.get(tabId) !== record) throw new Error(`Tab ${tabId} detached while attaching`)
+      return { ...tab, tabId, childTargets: [...record.childSessions.values()] }
     }
 
     case 'tabs.detach': {
@@ -220,18 +222,10 @@ export async function executeBridgeMethod(method: string, params: Record<string,
         assertUrlAllowed(cdpParams.url)
       }
 
-      if (!bgState.attachedTabs.has(tabId)) {
-        if (!bgState.config.autoAttach) {
-          throw new Error(`Tab ${tabId} is not attached and autoAttach is disabled`)
-        }
-        await ensureAttached(tabId)
-      } else {
-        await assertTabAllowed(tabId)
+      if (!bgState.attachedTabs.has(tabId) && !bgState.config.autoAttach) {
+        throw new Error(`Tab ${tabId} is not attached and autoAttach is disabled`)
       }
-      const activeRec = bgState.attachedTabs.get(tabId)
-      if (activeRec) {
-        activeRec.lastCommandAt = Date.now()
-      }
+      await ensureAttached(tabId)
 
       const target: chrome.debugger.DebuggerSession = sessionId ? { tabId, sessionId } : { tabId }
       const result = await chrome.debugger.sendCommand(target, cdpMethod, cdpParams)

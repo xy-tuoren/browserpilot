@@ -209,19 +209,20 @@ export async function restoreAttachedTabsOnBoot(): Promise<void> {
     const targets = await chrome.debugger.getTargets()
     for (const t of targets) {
       if (!t.attached || t.tabId === undefined || bgState.attachedTabs.has(t.tabId)) continue
-      // Verify THIS extension owns the debugger lock on t.tabId (rejects DevTools / other extensions)
-      const ownedByUs = await chrome.debugger
-        .sendCommand({ tabId: t.tabId }, 'Target.getTargetInfo')
-        .then(() => true)
-        .catch(() => false)
-      if (!ownedByUs) continue
-
       const saved = savedByTabId.get(t.tabId)
       const tab = await chrome.tabs.get(t.tabId).catch(() => null)
+      if (!tab) continue
       const grp =
-        tab && tab.groupId !== undefined && tab.groupId >= 0 && chrome.tabGroups?.get
+        tab.groupId !== undefined && tab.groupId >= 0 && chrome.tabGroups?.get
           ? await chrome.tabGroups.get(tab.groupId).catch(() => null)
           : null
+
+      // A tab can close or lose its debugger while the metadata is being read.
+      // Verify ownership immediately before publishing the restored record.
+      const ownedByUs = await chrome.debugger
+        .sendCommand({ tabId: t.tabId }, 'Target.getTargetInfo')
+        .then(() => true, () => false)
+      if (!ownedByUs) continue
 
       const tabGroup = saved?.tabGroup ?? grp?.title ?? undefined
       const assignedGroupId = saved?.assignedGroupId ?? grp?.id
@@ -234,11 +235,12 @@ export async function restoreAttachedTabsOnBoot(): Promise<void> {
         groupedByExtension: saved?.groupedByExtension ?? Boolean(grp?.title),
         assignedGroupId,
         lastPinnedVar: saved?.lastPinnedVar,
-        childSessions: new Set(),
+        childSessions: new Map(),
+        needsChildTargetRecovery: true,
       })
 
       if (tabGroup && assignedGroupId !== undefined) {
-        const cacheKey = tab?.windowId !== undefined ? `${tab.windowId}:${tabGroup}` : tabGroup
+        const cacheKey = tab.windowId !== undefined ? `${tab.windowId}:${tabGroup}` : tabGroup
         bgState.tabGroupIds.set(cacheKey, assignedGroupId)
       }
     }
@@ -250,24 +252,57 @@ export async function restoreAttachedTabsOnBoot(): Promise<void> {
   }
 }
 
+function setChildAutoAttach(tabId: number, autoAttach: boolean): Promise<unknown> {
+  return chrome.debugger.sendCommand({ tabId }, 'Target.setAutoAttach', {
+    autoAttach,
+    waitForDebuggerOnStart: false,
+    flatten: true,
+  })
+}
+
+function assertCurrentAttachment(record: AttachedTabRecord): void {
+  if (bgState.attachedTabs.get(record.tabId) !== record) {
+    throw new Error(`Tab ${record.tabId} detached while attaching`)
+  }
+  if (bgState.config.paused) throw new Error('BrowserPilot is paused by user in the extension popup.')
+}
+
+async function resumeAttachedTab(record: AttachedTabRecord): Promise<AttachedTabRecord> {
+  const { tabId } = record
+  await assertTabAllowed(tabId)
+  assertCurrentAttachment(record)
+  if (record.needsChildTargetRecovery) {
+    // Chrome keeps the root debugger across a worker restart. Re-enabling an already
+    // enabled auto-attach does not replay its children. Renew only the child sessions.
+    await setChildAutoAttach(tabId, false)
+    record.childSessions.clear()
+    await assertTabAllowed(tabId)
+    assertCurrentAttachment(record)
+    await setChildAutoAttach(tabId, true)
+    await assertTabAllowed(tabId)
+    assertCurrentAttachment(record)
+    record.needsChildTargetRecovery = false
+  }
+  record.lastCommandAt = Date.now()
+  return record
+}
+
 export async function ensureAttached(
   tabId: number,
   options?: { tabGroup?: string; tabGroupColor?: TabGroupColor },
 ): Promise<AttachedTabRecord> {
+  await bgState.workerReady
   if (bgState.config.paused) {
     throw new Error('BrowserPilot is paused by user in the extension popup.')
   }
-  const existing = bgState.attachedTabs.get(tabId)
-  if (existing) {
-    await assertTabAllowed(tabId)
-    existing.lastCommandAt = Date.now()
-    return existing
-  }
-
   const inflight = bgState.inFlightAttaches.get(tabId)
   if (inflight) return inflight
 
+  const existing = bgState.attachedTabs.get(tabId)
+  if (existing && !existing.needsChildTargetRecovery) return resumeAttachedTab(existing)
+
   const task = (async (): Promise<AttachedTabRecord> => {
+    if (existing) return resumeAttachedTab(existing)
     const tab = await chrome.tabs.get(tabId)
     const url = tab.url || tab.pendingUrl || ''
     assertUrlAllowed(url)
@@ -302,7 +337,7 @@ export async function ensureAttached(
       lastCommandAt: now,
       tabGroup: effectiveTabGroup,
       tabGroupColor: options?.tabGroupColor,
-      childSessions: new Set(),
+      childSessions: new Map(),
     }
     bgState.attachedTabs.set(tabId, rec)
 
@@ -314,13 +349,7 @@ export async function ensureAttached(
       throw err
     }
 
-    await chrome.debugger
-      .sendCommand({ tabId }, 'Target.setAutoAttach', {
-        autoAttach: true,
-        waitForDebuggerOnStart: false,
-        flatten: true,
-      })
-      .catch(() => {})
+    await setChildAutoAttach(tabId, true).catch(() => {})
 
     if (effectiveTabGroup && !tab.pinned) {
       const gid = await assignTabGroup(tabId, effectiveTabGroup, options?.tabGroupColor)

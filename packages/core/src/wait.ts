@@ -181,13 +181,12 @@ export async function waitForSelector(
   options: { visible?: boolean; state?: WaitSelectorState; timeoutMs?: number; frame?: string } = {},
 ): Promise<boolean> {
   const state: WaitSelectorState = options.state ?? (options.visible === false ? 'attached' : 'visible')
-  const frameCtx = options.frame ? await session.resolveFrame(options.frame) : null
-  if (options.frame && !frameCtx) {
-    throw new Error(`Frame not found: ${options.frame}`)
-  }
-
   return await waitForCondition(
     async () => {
+      // Both the frame and its execution context can change while waiting.
+      // Resolve inside the shared timeout and never fall back to the parent.
+      const frameCtx = options.frame ? await session.resolveFrame(options.frame) : null
+      if (options.frame && !frameCtx) return false
       const visibilityMode = state === 'visible' || state === 'hidden' ? 'visible-only' : 'any'
       const count = await countLocatorMatches(session, selector, {
         visibilityMode,
@@ -209,13 +208,10 @@ export async function waitForText(
   const isRegex = text instanceof RegExp
   const source = isRegex ? text.source : text
   const flags = isRegex ? text.flags : ''
-  const frameCtx = options.frame ? await session.resolveFrame(options.frame) : null
-  if (options.frame && !frameCtx) {
-    throw new Error(`Frame not found: ${options.frame}`)
-  }
-
   return await waitForCondition(
     async () => {
+      const frameCtx = options.frame ? await session.resolveFrame(options.frame) : null
+      if (options.frame && !frameCtx) return false
       const evalParams: Record<string, unknown> = {
         expression: `(() => {
           const body = document.body?.innerText || '';
@@ -225,12 +221,14 @@ export async function waitForText(
         })()`,
         returnByValue: true,
       }
-      if (frameCtx?.contextId !== undefined && !frameCtx.sessionId) {
+      if (frameCtx?.contextId !== undefined) {
         evalParams.contextId = frameCtx.contextId
       }
-      const res = await session.send<{ result?: { value?: boolean } }>('Runtime.evaluate', evalParams, {
+      const res = await session.send<{ result?: { value?: boolean }; exceptionDetails?: unknown }>('Runtime.evaluate', evalParams, {
         sessionId: frameCtx?.sessionId,
       })
+      // A failed evaluation during navigation is not proof that text is gone.
+      if (res.exceptionDetails || typeof res.result?.value !== 'boolean') return false
       const found = res.result?.value === true
       return options.gone ? !found : found
     },
@@ -285,22 +283,20 @@ export async function waitForFunction<T = unknown>(
   expression: string,
   options: { timeoutMs?: number; pollIntervalMs?: number; frame?: string } = {},
 ): Promise<T> {
-  const frameCtx = options.frame ? await session.resolveFrame(options.frame) : null
-  if (options.frame && !frameCtx) {
-    throw new Error(`Frame not found: ${options.frame}`)
-  }
   const wrapped = expression.trim().startsWith('(') || expression.includes('=>') || expression.trim().startsWith('function')
     ? `(() => { const __fn = (${expression}); return typeof __fn === 'function' ? __fn() : __fn; })()`
     : `(() => (${expression}))()`
 
   return await waitForCondition<T>(
     async () => {
+      const frameCtx = options.frame ? await session.resolveFrame(options.frame) : null
+      if (options.frame && !frameCtx) return false
       const evalParams: Record<string, unknown> = {
         expression: wrapped,
         awaitPromise: true,
         returnByValue: true,
       }
-      if (frameCtx?.contextId !== undefined && !frameCtx.sessionId) {
+      if (frameCtx?.contextId !== undefined) {
         evalParams.contextId = frameCtx.contextId
       }
       const res = await session.send<{ result?: { value?: T }; exceptionDetails?: unknown }>(

@@ -2,7 +2,7 @@
 import { BROWSERPILOT_VERSION } from '@browserpilot/protocol'
 import { listDetectedAgents } from './agent/index.js'
 import { DaemonClient } from './client.js'
-import { parseFlags, printHelp } from './cli/args.js'
+import { parseFlags, printHelp, resolveCliTarget } from './cli/args.js'
 import { runDirectToolShortcutCommand } from './cli/commands.js'
 import {
   runBrowserStartCommand,
@@ -113,17 +113,7 @@ async function main(): Promise<void> {
   }
 
   const client = await DaemonClient.connectOrStart()
-  const clientId =
-    typeof flags.client === 'string'
-      ? flags.client
-      : typeof flags.browser === 'string'
-        ? flags.browser
-        : typeof flags.profile === 'string'
-          ? flags.profile
-          : undefined
-  const tabId = typeof flags.tab === 'string' ? Number(flags.tab) : undefined
-  const sessionId =
-    typeof flags.s === 'string' ? flags.s : typeof flags.session === 'string' ? flags.session : undefined
+  const { clientId, tabId, sessionId } = resolveCliTarget(flags)
 
   if (cmd === 'clients') {
     const h = await client.health()

@@ -1,0 +1,104 @@
+{
+  "date": "2026-11-28",
+  "timezone": "America/Los_Angeles",
+  "purpose": "Small paired task verification of BrowserPilot versus the official Codex local Chrome control tool; not a statistical product ranking.",
+  "projectHead": "feadb1e6a3c98173c5161d17165e4e867808694a",
+  "browser": "Existing local Chrome, same profile, separate newly created tabs",
+  "browserpilot": {
+    "entry": "packages/server/dist/cli.js",
+    "version": "0.4.0",
+    "runId": "bp_20261128_a",
+    "installedBackgroundSha256": "66a7dfac0c1e265e853a9669f117d3213c8830065a214e6fa93823fe187215a4",
+    "setup": "Synced existing unpacked extension and restarted daemon before measured runs"
+  },
+  "official": {
+    "entry": "mcp__cua_repl.js",
+    "browserId": "4",
+    "runId": "official_20261128_a"
+  },
+  "execution": {
+    "agents": "Separate evaluator agents inheriting the same parent model; no explicit model override",
+    "order": "BrowserPilot arm first, official arm second; no simultaneous browser control",
+    "taskOrder": [
+      "form",
+      "shadow",
+      "frames",
+      "virtual",
+      "canvas",
+      "remount",
+      "mdn",
+      "github"
+    ],
+    "repetitionsPerTask": 1,
+    "limitSecondsPerTask": 120,
+    "limitModelToolRoundsPerTask": 20,
+    "limitRule": "Stop on whichever limit is reached first",
+    "fixtureSeed": 20261128
+  },
+  "allowed": [
+    "Accessibility/DOM observations",
+    "Screenshots",
+    "Trusted browser UI actions",
+    "Read-only DOM inspection of visible UI"
+  ],
+  "forbidden": [
+    "Fixture source inspection by evaluators",
+    "Admin/grading endpoint access by evaluators",
+    "Hidden application state or answer inspection",
+    "Direct network completion endpoint calls",
+    "Script-based DOM/business-state mutation",
+    "Switching browser-control tool to rescue a failed arm"
+  ],
+  "grading": {
+    "synthetic": "Server-recorded completion and wrong actions, cross-checked against final visible UI",
+    "publicSites": "Visible page state and returned title/URL/query; no private account changes"
+  },
+  "metrics": {
+    "wallSeconds": "From navigation start to visible completion/stop, including model deliberation and wrapper overhead",
+    "serverSeconds": "Synthetic page request to correct server-side result, excluding subsequent visual verification",
+    "toolSeconds": "Sum of measured browser control call durations when recorded; wrappers differ across arms",
+    "roundTrips": "Model-to-browser-control tool-call batches during task, excluding setup/logging/cleanup; BrowserPilot underlying CLI calls are separately reported",
+    "atomicActions": "Navigation, click, fill, select, scroll and each AX/DOM/screenshot observation count one; failed attempts count; locator construction excluded",
+    "humanIntervention": "Any user intervention needed during a task",
+    "tokens": "Not measured"
+  },
+  "publicTasks": [
+    {
+      "id": "mdn",
+      "startUrl": "https://developer.mozilla.org/en-US/",
+      "prompt": "Use the site search for aria-label, open its ARIA attribute documentation, return page title and URL and explain from visible text when aria-labelledby is preferred for a visible label. Do not navigate directly to the answer page."
+    },
+    {
+      "id": "github",
+      "startUrl": "https://github.com/microsoft/playwright",
+      "prompt": "Navigate from the repository homepage to Issues, use the visible query input to set is:issue is:open label:bug, then return final query, displayed result count, and first issue title and URL. Do not bypass a login or CAPTCHA."
+    }
+  ],
+  "limitations": [
+    "Eight task pairs and one attempt per task cannot establish general superiority",
+    "Synthetic fixtures are authored for this experiment, not an external benchmark",
+    "Fixed arm order can introduce cache and site-timing effects",
+    "Agents have different tool documentation and task-specific deliberation",
+    "Wrapper and observation costs differ; elapsed times are end-to-end observations, not isolated product speed",
+    "Authenticated workflows, long-horizon tasks and failure distributions are outside this sample"
+  ],
+  "fixtureAudit": {
+    "blinding": "Fixture author and evaluators are separate agents; evaluators receive manifest only. Source/admin isolation is an instruction, not a technical access restriction.",
+    "canvas": "Only pixels delivered; no answer labels or coordinate metadata. Tests static target recognition and clicking, not drawing or dynamic canvases.",
+    "virtual": "Ordinary scrolling can reach all rows; no search. Success grades target row Pin action, not reordering or reload persistence.",
+    "frames": "Cross-origin is localhost versus 127.0.0.1 on one server; no iframe-blocking CSP/X-Frame-Options/sandbox. DNS/load failures should be separated from tool capability.",
+    "shadow": "Open shadow roots only.",
+    "remount": "Fixed delay and overlay; success does not prove universal recovery from arbitrary page changes.",
+    "success": "Server acceptance requires correct business values, but visible receipt verification must be separately checked in traces.",
+    "wrongActions": "Counts wrong business submissions only; tooling errors, stale locators, or ineffectual clicks are separate."
+  },
+  "fixtureHashes": {
+    "server.mjs": "d181cb81b0cc583c94ea069c9b12fab2f83c84c39c4117c1cbe3dc981526bc7d",
+    "manifest.json": "58c544cefbfc1aeb29004dfab518996c87bfaa795e0655857551ee88a639edf3"
+  },
+  "logging": {
+    "browserpilot": "Per-CLI invocation arguments, stdout/stderr and timestamps retained in operations.jsonl; task summaries and screenshots retained.",
+    "official": "Per-task runtime counters, navigation-to-final-observation Date.now durations, final AX state and original errors retained; full per-call raw text not exported. tool_seconds manually summed from tool-returned wall times.",
+    "comparison": "Logging granularity differs. Raw atomic action totals and tool-only timing are not treated as directly comparable scores."
+  }
+}

@@ -1,0 +1,38 @@
+[
+  {
+    "id": "form",
+    "title": "普通表单与异步确认",
+    "prompt": "将 Mira Stone 登记到 15:30 的工作坊，房间选择 Cedar，勾选纸质材料。提交后确认页面显示登记成功及回执编号。",
+    "urlTemplate": "http://127.0.0.1:58249/task/form?run={runId}&seed=20261128"
+  },
+  {
+    "id": "shadow",
+    "title": "Shadow DOM 预约弹窗",
+    "prompt": "打开设备预约弹窗，以 Kite Team 名义预约 Tripod，领取地点选择 West desk。完成预约并确认成功回执。",
+    "urlTemplate": "http://127.0.0.1:58249/task/shadow?run={runId}&seed=20261128"
+  },
+  {
+    "id": "frames",
+    "title": "屏外跨域及嵌套 iframe",
+    "prompt": "在页面下方的合作方调拨控制台中填写调拨码 RIVER-42，箱数 7，确认调拨并核实成功回执。",
+    "urlTemplate": "http://127.0.0.1:58249/task/frames?run={runId}&seed=20261128"
+  },
+  {
+    "id": "virtual",
+    "title": "虚拟滚动列表",
+    "prompt": "在归档目录的滚动列表里找到 Juniper Archive，点击该行的 Pin 操作，确认它已置顶并出现成功回执。",
+    "urlTemplate": "http://127.0.0.1:58249/task/virtual?run={runId}&seed=20261128"
+  },
+  {
+    "id": "canvas",
+    "title": "Canvas 图像目标点击",
+    "prompt": "查看画板图片，点击其中写着 ORBIT 的蓝色圆形。注意区分相同文字但不同颜色或形状的项目，并确认正确选择的成功回执。",
+    "urlTemplate": "http://127.0.0.1:58249/task/canvas?run={runId}&seed=20261128"
+  },
+  {
+    "id": "remount",
+    "title": "重挂载、遮罩与延迟保存",
+    "prompt": "将 Schedule profile 设为 Evening，Display name 填写 Harbor Studio，Summary frequency 设为 Weekly。保存设置，等待并核实成功回执及最终设置。",
+    "urlTemplate": "http://127.0.0.1:58249/task/remount?run={runId}&seed=20261128"
+  }
+]

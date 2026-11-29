@@ -1,19 +1,22 @@
 #!/usr/bin/env node
 /**
- * BrowserPilot Reproducible MCP Agent Workflow & Token Benchmark Eval.
+ * BrowserPilot deterministic MCP workflow evaluation (no model is invoked).
  *
- * Runs 6 end-to-end real-Chromium MCP tool workflows against diverse complex page archetypes
+ * Runs 7 end-to-end real-Chromium MCP tool workflows against diverse complex page archetypes
  * (11k-DOM enterprise admin table, 3-level Shadow DOM, 2-level cross-origin iframes,
  * IntersectionObserver infinite scroll, strict CSP + security guardrails, and returnDiff loops)
- * and measures pass rate, schema payload, snapshot token compression, round-trips, and latency.
+ * and measures pass rate, schema payload, estimated token compression, tool calls, and latency.
  *
  * Usage:
- *   node scripts/agent-eval.mjs [--json]
+ *   node scripts/agent-eval.mjs [--json] [--output report.json] [--chrome-version 156.0.8078.4]
+ * See benchmarks/README.md for repeated paired agent runs and metric definitions.
  */
 import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { writeFile } from 'node:fs/promises'
 import { launchManagedBrowser } from '../packages/server/dist/index.js'
+import { createMeasurementRecorder } from './benchmark-measurements.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(__dirname, '..')
@@ -26,6 +29,16 @@ const { StdioClientTransport } = await import(
 )
 const cliBin = path.join(repoRoot, 'packages', 'server', 'dist', 'cli.js')
 const jsonMode = process.argv.includes('--json')
+const option = (name) => {
+  const index = process.argv.indexOf(name)
+  if (index < 0) return undefined
+  const value = process.argv[index + 1]
+  if (!value || value.startsWith('--')) throw new Error(`${name} requires a value`)
+  return value
+}
+const outputPath = option('--output')
+const expectedChromeVersion = option('--chrome-version')
+if (expectedChromeVersion && !/^\d+\.\d+\.\d+\.\d+$/.test(expectedChromeVersion)) throw new Error('--chrome-version requires a full four-part version')
 
 const estTokens = (str) => Math.ceil(Buffer.byteLength(str, 'utf8') / 4)
 
@@ -97,7 +110,7 @@ async function main() {
   }, '127.0.0.1')
 
   const baseUrl = `http://127.0.0.1:${mainSrv.port}`
-  const browser = await launchManagedBrowser({ headless: true, ephemeral: true })
+  let browser = null
 
   const connectMcp = async (extraArgs = []) => {
     const transport = new StdioClientTransport({ command: process.execPath, args: [cliBin, 'mcp', '--cdp', browser.endpoint, ...extraArgs] })
@@ -109,6 +122,13 @@ async function main() {
   let coreClient = null
   let fullClient = null
   try {
+    browser = await launchManagedBrowser({ headless: true, ephemeral: true })
+    const versionResponse = await fetch(`${browser.endpoint}/json/version`, { signal: AbortSignal.timeout(3000) })
+    if (!versionResponse.ok) throw new Error(`Could not observe Chrome version: HTTP ${versionResponse.status}`)
+    const versionEvidence = await versionResponse.json()
+    const chromeVersion = /\b(\d+\.\d+\.\d+\.\d+)\b/.exec(versionEvidence.Browser || '')?.[1]
+    if (!chromeVersion) throw new Error('Chrome returned no full version')
+    if (expectedChromeVersion && expectedChromeVersion !== chromeVersion) throw new Error(`Chrome version mismatch: expected ${expectedChromeVersion}, observed ${chromeVersion}`)
     coreClient = await connectMcp([])
     fullClient = await connectMcp(['--full'])
 
@@ -117,26 +137,20 @@ async function main() {
     const coreSchemaBytes = Buffer.byteLength(JSON.stringify(coreList.tools), 'utf8')
     const fullSchemaBytes = Buffer.byteLength(JSON.stringify(fullList.tools), 'utf8')
 
+    const recorder = createMeasurementRecorder()
+    const measuredCall = (client, name, args = {}) => recorder.call(name, () => client.callTool({ name, arguments: args }))
     const call = async (client, name, args = {}) => {
-      const res = await client.callTool({ name, arguments: args })
+      const res = await measuredCall(client, name, args)
       const text = res.content.map((c) => c.text || '').join('\n')
       if (res.isError) throw new Error(`${name} failed: ${text}`)
       return text
     }
 
-    const tasks = []
-    const runTask = async (name, fn) => {
-      const t0 = Date.now()
-      try {
-        const metrics = await fn()
-        tasks.push({ name, passed: true, durationMs: Date.now() - t0, ...metrics })
-      } catch (err) {
-        tasks.push({ name, passed: false, durationMs: Date.now() - t0, error: err instanceof Error ? err.message : String(err) })
-      }
-    }
+    const tasks = recorder.tasks
+    const runTask = (id, name, fn) => recorder.task(id, name, fn)
 
     // 1. 11k-DOM Admin Table Budgeting
-    await runTask('Enterprise 11k-DOM Snapshot Budgeting', async () => {
+    await runTask('eval-snapshots', 'Enterprise 11k-DOM Snapshot Budgeting', async () => {
       await call(coreClient, 'browser_open_tab', { url: `${baseUrl}/admin` })
       const fullSnap = await call(coreClient, 'browser_snapshot', { showDiffSinceLastCall: false, maxChars: 0 })
       const interSnap = await call(coreClient, 'browser_snapshot', { showDiffSinceLastCall: false, interactiveOnly: true, maxChars: 0 })
@@ -153,23 +167,22 @@ async function main() {
       }
     })
 
-    // 2. Single-turn returnDiff vs 2-turn baseline
-    await runTask('Single-Turn returnDiff vs 2-Turn Loop', async () => {
+    // 2. Observed calls with returnDiff; the no-diff baseline is an estimate, not a measured model run.
+    await runTask('eval-return-diff', 'returnDiff Call Pattern', async () => {
       const fillDiff = await call(coreClient, 'browser_fill', { target: '#q', value: 'eval-ok', returnDiff: true })
       const clickDiff = await call(coreClient, 'browser_click', { target: '#apply', returnDiff: true })
       if (!clickDiff.includes('--- Page Diff ---') || !clickDiff.includes('q:eval-ok')) {
         throw new Error('returnDiff did not capture updated state')
       }
       return {
-        toolCalls: 2,
-        baselineCallsWithoutDiff: 4,
-        roundTripSavingsPct: 50,
+        estimatedCallsWithoutDiff: 4,
+        estimatedToolCallSavingsPct: 50,
         diffResponseTokens: estTokens(fillDiff) + estTokens(clickDiff),
       }
     })
 
     // 3. 3-Level Shadow DOM Web Components
-    await runTask('3-Level Shadow DOM Web Components', async () => {
+    await runTask('eval-shadow', '3-Level Shadow DOM Web Components', async () => {
       await call(coreClient, 'browser_navigate', { url: `${baseUrl}/shadow`, waitUntil: 'load' })
       const snap = await call(coreClient, 'browser_snapshot', { scope: '#pnl', showDiffSinceLastCall: false })
       if (!snap.includes('Panel') || !snap.includes('Save')) throw new Error('Shadow scope failed')
@@ -177,11 +190,10 @@ async function main() {
       await call(coreClient, 'browser_click', { target: '#app >> #pnl >> #save' })
       const out = await call(coreClient, 'browser_evaluate', { expression: 'document.getElementById("out").textContent' })
       if (out.trim() !== 'saved:shadow-win') throw new Error(`Expected saved:shadow-win, got ${out}`)
-      return { toolCalls: 4 }
     })
 
     // 4. 2-Level Nested Cross-Origin Iframes (same-site + OOPIF)
-    await runTask('2-Level Cross-Origin + OOPIF Frames', async () => {
+    await runTask('eval-frames', '2-Level Cross-Origin + OOPIF Frames', async () => {
       await call(fullClient, 'browser_navigate', { url: `${baseUrl}/`, waitUntil: 'load' })
       await call(fullClient, 'browser_wait', { ms: 250 })
       const frames = await call(fullClient, 'browser_frames')
@@ -189,36 +201,32 @@ async function main() {
       await call(fullClient, 'browser_fill', { target: '#pay >> #inner >> #otp', value: '123456' })
       await call(fullClient, 'browser_click', { target: '#pay >> #inner >> #ok' })
       await call(fullClient, 'browser_wait', { text: '4242:123456', timeoutMs: 5000 })
-      return { framesDetected: frames.split('\n').filter(Boolean).length, toolCalls: 6 }
+      return { framesDetected: frames.split('\n').filter(Boolean).length }
     })
 
     // 5. IntersectionObserver Infinite Scroll
-    await runTask('Infinite-Scroll Catalog Discovery', async () => {
+    await runTask('eval-scroll', 'Infinite-Scroll Catalog Discovery', async () => {
       await call(coreClient, 'browser_navigate', { url: `${baseUrl}/infinite`, waitUntil: 'load' })
       await call(coreClient, 'browser_scroll', { untilTarget: '#item-44', maxScrolls: 25, amount: 520 })
       await call(coreClient, 'browser_click', { target: '#item-44 button' })
       const out = await call(coreClient, 'browser_evaluate', { expression: 'document.getElementById("picked").textContent' })
       if (out.trim() !== 'picked:44') throw new Error(`Expected picked:44, got ${out}`)
-      return { toolCalls: 4 }
     })
 
     // 6. Strict CSP + Security Guardrails (Untrusted Boundary + Restricted Sandbox)
-    await runTask('Strict CSP + Untrusted Boundary + Restricted Sandbox', async () => {
+    await runTask('eval-guardrails', 'Strict CSP + Untrusted Boundary + Restricted Sandbox', async () => {
       await call(coreClient, 'browser_navigate', { url: `${baseUrl}/csp`, waitUntil: 'load' })
       const wrapped = await call(coreClient, 'browser_snapshot', { showDiffSinceLastCall: false, wrapUntrusted: true })
       if (!wrapped.includes('<untrusted_page_content') || !wrapped.includes('</untrusted_page_content>')) {
         throw new Error('Untrusted boundary missing')
       }
-      const blocked = await coreClient.callTool({
-        name: 'browser_exec',
-        arguments: { code: 'require("child_process")', sandboxMode: 'restricted' },
-      })
+      const blocked = await measuredCall(coreClient, 'browser_exec', { code: 'require("child_process")', sandboxMode: 'restricted' })
       if (!blocked.isError) throw new Error('Restricted sandbox did not block child_process')
       return { boundaryEnforced: true, sandboxBlockedFsExec: true }
     })
 
     // 7. Bilingual Fuzzy Find + Parallel Multi-Tab Context + Hot-Path Action Latency
-    await runTask('Fuzzy Find + Multi-Tab Context + Action Latency', async () => {
+    await runTask('eval-find', 'Fuzzy Find + Multi-Tab Context + Action Latency', async () => {
       await call(coreClient, 'browser_navigate', { url: `${baseUrl}/admin`, waitUntil: 'load' })
       const findOut = await call(coreClient, 'browser_find', { query: '搜索框' })
       const refMatch = /\[(e\d+)\]/.exec(findOut)
@@ -243,6 +251,17 @@ async function main() {
     })
 
     const summary = {
+      measurement: {
+        schema_version: 1,
+        data_kind: 'measured',
+        measurement_mode: 'scripted',
+        model: null,
+        chrome_version: chromeVersion,
+        chrome_version_evidence: { Browser: versionEvidence.Browser, 'Protocol-Version': versionEvidence['Protocol-Version'] },
+        chrome_path: browser.chromePath,
+        timing_scope: 'Monotonic elapsed time around each MCP callTool, including failed calls and transport. Setup/listTools/cleanup excluded; no model time.',
+        limitations: 'Seven deterministic workflows, not the eight-task agent comparison. No official arm, business wrong-action instrumentation or model-roundtrip measurement. Token counts are byte/4 estimates.',
+      },
       schema: {
         coreTools: coreList.tools.length,
         fullTools: fullList.tools.length,
@@ -255,20 +274,23 @@ async function main() {
       passed: tasks.filter((t) => t.passed).length,
       total: tasks.length,
       tasks,
+      trace: recorder.trace,
     }
+
+    if (outputPath) await writeFile(outputPath, `${JSON.stringify(summary, null, 2)}\n`, { flag: 'wx' })
 
     if (jsonMode) {
       console.log(JSON.stringify(summary, null, 2))
     } else {
-      console.log(`\nBrowserPilot MCP Agent Eval — ${summary.passed}/${summary.total} PASSED\n`)
+      console.log(`\nBrowserPilot scripted MCP evaluation — ${summary.passed}/${summary.total} PASSED; Chrome ${chromeVersion}\n`)
       console.log(
         `MCP Schema: core (${summary.schema.coreTools} tools, ${(summary.schema.coreBytes / 1024).toFixed(1)} KB / ~${summary.schema.coreTokens} tokens) vs --full (${summary.schema.fullTools} tools, ${(summary.schema.fullBytes / 1024).toFixed(1)} KB / ~${summary.schema.fullTokens} tokens) => -${summary.schema.schemaReductionPct}%\n`,
       )
       for (const t of tasks) {
         const icon = t.passed ? '✓' : '✗'
         const extra = Object.entries(t)
-          .filter(([k]) => !['name', 'passed', 'durationMs'].includes(k))
-          .map(([k, v]) => `${k}=${v}`)
+          .filter(([k]) => !['name', 'passed', 'durationMs', 'unavailable', 'started_at', 'finished_at'].includes(k))
+          .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : v}`)
           .join(', ')
         console.log(`  ${icon} ${t.name} (${t.durationMs}ms)${extra ? ` — ${extra}` : ''}`)
       }
@@ -279,7 +301,7 @@ async function main() {
   } finally {
     await coreClient?.close().catch(() => {})
     await fullClient?.close().catch(() => {})
-    await browser.close().catch(() => {})
+    await browser?.close().catch(() => {})
     await Promise.all([
       new Promise((r) => mainSrv.server.close(r)),
       new Promise((r) => midSrv.server.close(r)),

@@ -194,7 +194,7 @@ export async function scrollChildIframeIntoView(
   while (cur && !seen.has(cur.sessionId)) {
     seen.add(cur.sessionId)
     chain.push({
-      frameId: cur === child ? frameId || cur.targetId : cur.targetId,
+      frameId: cur.targetId,
       url: cur.url,
       parentSessionId: cur.parentSessionId,
     })
@@ -291,13 +291,13 @@ export async function getIframeOffset(
     const seen = new Set<string>()
     while (cur && !seen.has(cur.sessionId)) {
       seen.add(cur.sessionId)
-      const effectiveFrameId = cur === child ? frameId || cur.targetId : cur.targetId
-      let off = await getSingleFrameOffsetInParent(deps, effectiveFrameId, cur.url, cur.parentSessionId)
+      // This offset is for the session root. Local descendant offsets are added from the element rect.
+      let off = await getSingleFrameOffsetInParent(deps, cur.targetId, cur.url, cur.parentSessionId)
       if (!off && !cur.parentSessionId) {
         // Fallback: if Chrome attached nested OOPIF directly under tab without parentSessionId, search sibling child sessions
         for (const candidate of allChildren) {
           if (candidate.sessionId === cur.sessionId) continue
-          const hit = await getSingleFrameOffsetInParent(deps, effectiveFrameId, cur.url, candidate.sessionId)
+          const hit = await getSingleFrameOffsetInParent(deps, cur.targetId, cur.url, candidate.sessionId)
           if (hit) {
             off = hit
             totalX += off.x

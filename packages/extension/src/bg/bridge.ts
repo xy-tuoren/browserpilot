@@ -2,6 +2,7 @@ import {
   BridgeChunkReassembler,
   BROWSERPILOT_VERSION,
   NATIVE_HOST_NAME,
+  updateAttachedTargets,
   type BridgeEvent,
   type BridgeMessage,
   type BridgeRequest,
@@ -51,6 +52,23 @@ export function sendEvent(event: string, params?: Record<string, unknown>): void
   if (bgState.transportMode === 'disconnected') return
   const msg: BridgeEvent = { type: 'event', event, params }
   sendToBridge(msg)
+}
+
+/** Preserve flattened target state even when no daemon is connected, then forward the original event. */
+export function forwardDebuggerEvent(
+  source: chrome.debugger.DebuggerSession,
+  method: string,
+  params: Record<string, unknown> = {},
+): void {
+  if (source.tabId === undefined) return
+  const record = bgState.attachedTabs.get(source.tabId)
+  if (record) updateAttachedTargets(record.childSessions, method, params, source.sessionId)
+  sendEvent('cdp.event', {
+    tabId: source.tabId,
+    method,
+    params,
+    ...(source.sessionId ? { sessionId: source.sessionId } : {}),
+  })
 }
 
 function detectBrowserBrand(): string {
@@ -232,7 +250,9 @@ async function handleBridgeMessage(msg: BridgeMessage): Promise<void> {
 }
 
 export async function connectBridge(): Promise<void> {
-  if (bgState.transportMode !== 'disconnected') return
+  // A keepalive alarm or popup reconnect can wake the worker before its initial scan finishes.
+  await bgState.workerReady
+  if (bgState.transportMode !== 'disconnected' || (ws && ws.readyState === WebSocket.CONNECTING)) return
 
   if (Date.now() >= nativeRetryAfter && typeof chrome.runtime.connectNative === 'function') {
     try {

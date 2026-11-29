@@ -140,7 +140,7 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
         sessionId: { type: 'string' },
         search: { type: 'string', description: 'Filter lines by substring/regex' },
         scope: { type: 'string', description: 'Selector or ref to scope subtree' },
-        frame: { type: 'string', description: 'Iframe selector, frameId, name, or URL' },
+        frame: { type: 'string', description: 'Iframe locator (e.g. iframe#outer >> iframe#inner), frameId, name, or URL' },
         interactiveOnly: {
           type: 'boolean',
           description: 'Interactive elements & landmarks only (~70% fewer tokens)',
@@ -151,7 +151,7 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
         },
         maxChars: {
           type: 'number',
-          description: 'Soft char budget (default 32000; 0 disables)',
+          description: 'Maximum snapshot text length including the header and truncation notice, before optional wrapping (default 32000, unlimited for search, 0 disables)',
         },
         showDiffSinceLastCall: { type: 'boolean', description: 'Diff since last snapshot (default true)' },
         includeText: { type: 'boolean' },
@@ -377,7 +377,7 @@ export async function executeNavigationTool(
       const formatted = frames
         .map(
           (f, idx) =>
-            `${idx + 1}. [${f.frameId}]${f.parentId ? ' (child)' : ' (main)'}${f.crossOrigin ? ' [OOPIF]' : ''}${f.name ? ` name="${f.name}"` : ''} — ${f.url}`,
+            `${idx + 1}. [${f.frameId}]${f.parentId ? ` (child) parent=${f.parentId}` : ' (main)'}${f.crossOrigin ? ' [cross-origin]' : ''}${f.name ? ` name="${f.name}"` : ''} — ${f.url}`,
         )
         .join('\n')
       return textResult(formatted || '(no frames)', { frames })

@@ -27,7 +27,9 @@
 | Granular Per-Site Trust Approval (`Allow Once` / `Trust This Site` / `Deny`) + Guardrails | No | No | Partial | Yes | **Yes (Closed-Shadow UI + Side Panel)** |
 | Full DevTools (JS Debugger, Live Edit, Network Mock, React Fiber, Perf) + 3-OS CI | Partial | Yes | Partial | No | **Yes (macOS/Linux/Windows CI)** |
 
-### Measured Context, Latency & Package Efficiency (Reproducible via `node scripts/agent-eval.mjs`)
+### Context, latency and package size
+
+The table includes results from earlier runs. For a fresh run, `node scripts/agent-eval.mjs` records timing, tool calls and errors for seven BrowserPilot workflows. The [benchmark guide](benchmarks/README.md) describes the separate repeated comparison with the official browser tool.
 
 | Metric | Baseline | BrowserPilot Optimized | Delta |
 | :--- | :---: | :---: | :---: |
@@ -35,7 +37,7 @@
 | Hot-path interaction latency (real Chromium) | `click`: `73.6ms`, `fill`: `40.5ms` | Fused single-RPC 2-rAF actionability: `click`: `54.1ms`, `fill`: `28.5ms` | **-26.5% / -29.6%** |
 | 11,000-node enterprise admin table snapshot | Full AXTree: `20,517` tokens | `snapshot -i --viewport`: `257` tokens (`scope`: `53` tokens) | **-98.7% tokens** |
 | Real public pages (`GitHub` / `Wikipedia` / `MDN`) | Full AXTree: `10.8k` / `22.4k` / `6.0k` tokens | `snapshot -i --viewport`: `1.4k` / `1.7k` / `1.3k` tokens | **-78% to -92% tokens** |
-| Post-action page observation round-trips | `click` + separate `snapshot` (2 LLM turns) | `click --diff` / `returnDiff: true` (1 LLM turn, captures status + UI diff) | **-50% turns** |
+| Tool calls to observe the page after clicking | `click` + separate `snapshot` (2 calls) | `click --diff` / `returnDiff: true` (1 call) | **1 fewer call** |
 | Published npm tarball (`browserpilot-cdp`) | `3.2 MB` unpacked | `~950 KB` unpacked (ESM code-split + full `.d.ts` SDK) | **-70% size** |
 
 ---
@@ -177,6 +179,7 @@ browserpilot tabs --browser chrome                   # List open tabs in a speci
 browserpilot open https://example.com                # Open & zero-click attach a tab
 browserpilot snapshot -i --viewport                  # Interactive + viewport-only AXTree (-87% to -98.7% tokens)
 browserpilot snapshot --scope "#modal" --max-chars 8000 # Shadow-piercing scoped + char-budgeted snapshot
+browserpilot snapshot --frame 'iframe#outer >> iframe#inner' --full  # Read controls and refs in a nested frame
 browserpilot click e3 --diff                         # Trusted click + inline post-action page diff
 browserpilot fill e4 "hello world" --diff            # Rich-text & SPA-safe input + inline diff
 browserpilot scroll down --until 'text="Load More"'  # Virtual-scroll finder

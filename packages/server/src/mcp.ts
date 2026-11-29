@@ -6,7 +6,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { DirectCDPTransport, SessionManager } from '@browserpilot/core'
 import { BROWSERPILOT_VERSION, DEFAULT_DAEMON_HOST, type BrowserClientInfo } from '@browserpilot/protocol'
-import { DaemonClient } from './client.js'
+import { DaemonClient, DaemonRequestError } from './client.js'
 import { loadOrCreateDaemonConfig } from './config.js'
 import { DEFAULT_MAX_HTTP_BODY_BYTES, HttpRequestError, readJsonBodyWithLimit } from './http-utils.js'
 import { browserOnlyToolDefinitions } from './tools/access-policy.js'
@@ -167,6 +167,28 @@ export function resolveMcpToolDefinitions(options: Pick<StartMcpOptions, 'full' 
   return TOOL_DEFINITIONS.filter((t) => allowed.has(t.name))
 }
 
+const RETRYABLE_DAEMON_READS = new Set([
+  'browser_status', 'browser_tabs', 'browser_frames', 'browser_find', 'browser_snapshot',
+  'browser_clean_html', 'browser_markdown', 'browser_inspect_element', 'browser_pinned',
+  'browser_styles', 'browser_react_info',
+])
+const DIFF_BASED_DAEMON_READS = new Set(['browser_snapshot', 'browser_clean_html', 'browser_markdown'])
+
+function canRepeatDaemonRead(name: string, args: Record<string, unknown>): boolean {
+  if (RETRYABLE_DAEMON_READS.has(name)) return true
+  // Buffer reads with a cursor and clear operations consume state; repeating them can lose data.
+  if (name === 'browser_console' || name === 'browser_network') {
+    return !args.clear && !args.sinceLastCall
+  }
+  if (name === 'browser_tabs_context') return args.action === undefined || args.action === 'read_all'
+  // In particular, never infer that evaluate/exec/raw CDP is safe from its name or code string.
+  return false
+}
+
+function daemonToolError(text: string): ToolExecutionResult {
+  return { isError: true, content: [{ type: 'text', text }] }
+}
+
 async function createMcpToolExecutor(options: StartMcpOptions): Promise<{
   advertisedTools: ToolDefinition[]
   callTool: (name: string, args: Record<string, unknown>) => Promise<ToolExecutionResult>
@@ -220,16 +242,40 @@ async function createMcpToolExecutor(options: StartMcpOptions): Promise<{
       }
       return daemonClient
     }
-    try {
-      return await (await ensureDaemon()).callTool(name, args)
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      if (/fetch failed|ECONNREFUSED|ECONNRESET|socket|Unauthorized/i.test(msg)) {
+    const repeatableRead = canRepeatDaemonRead(name, args)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let client: DaemonClient
+      try {
+        client = await ensureDaemon()
+      } catch (error) {
+        // No tools/call has been sent: reconnecting cannot replay a browser action.
         daemonClient = null
-        return await (await ensureDaemon()).callTool(name, args)
+        if (attempt === 0) continue
+        return daemonToolError(`Could not connect to the BrowserPilot daemon; ${name} was not sent. ${error instanceof Error ? error.message : String(error)}`)
       }
-      throw err
+      try {
+        // A lost observation may already have advanced the daemon's diff baseline.
+        const requestArgs = attempt > 0 && DIFF_BASED_DAEMON_READS.has(name)
+          ? { ...args, showDiffSinceLastCall: false }
+          : args
+        return await client.callTool(name, requestArgs)
+      } catch (error) {
+        if (daemonClient === client) daemonClient = null
+        const delivery = error instanceof DaemonRequestError ? error.delivery : 'unknown'
+        const rejectedAuth = error instanceof DaemonRequestError && error.status === 401
+        const retrySafe = delivery === 'not-sent' || rejectedAuth || (delivery === 'unknown' && repeatableRead)
+        if (attempt === 0 && retrySafe) continue
+        const detail = error instanceof Error ? error.message : String(error)
+        if (delivery === 'unknown' && !repeatableRead) {
+          return daemonToolError(
+            `Outcome unknown for ${name}: the daemon request may have executed, but its response was lost or unreadable. `
+            + `BrowserPilot did not retry this action. Check the page state before deciding whether to run it again. ${detail}`,
+          )
+        }
+        return daemonToolError(`${name} failed${delivery === 'not-sent' ? ' before the request was sent' : ''}: ${detail}`)
+      }
     }
+    throw new Error('Unreachable daemon retry state')
   }
 
   return {

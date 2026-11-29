@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  applyCharBudget,
   computeDiffIfShorter,
   filterSnapshotLines,
   formatAXTree,
@@ -74,6 +75,25 @@ describe('Snapshot & Wait helpers', () => {
       '- [e1] link "Jio Pro Gemini 4 讨论"',
       '- text: "Standalone summary text"',
     ])
+  })
+
+  it('includes the header and notice in the budget even with a very long first line', () => {
+    const header = 'URL: https://example.com'
+    const lines = ['x'.repeat(1000), 'last']
+    const result = applyCharBudget(header, lines, 80)
+    expect(result).toMatchObject({ truncated: true, omittedLines: 2 })
+    expect(result.text).toContain('[Truncated:')
+    expect(result.text.length).toBeLessThanOrEqual(80)
+    const longHeader = header + '🙂'.repeat(700)
+    for (const limit of [1, 10, 11, 27, 50, 300]) {
+      const clipped = applyCharBudget(longHeader, lines, limit)
+      expect(clipped).toMatchObject({ truncated: true, omittedLines: 2 })
+      expect(clipped.text.length).toBeLessThanOrEqual(limit)
+      expect(clipped.text).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+    }
+    const unlimited = applyCharBudget(header, lines, 0)
+    expect(unlimited).toEqual({ text: [header, '', ...lines].join('\n'), truncated: false, omittedLines: 0 })
+    expect(applyCharBudget(header, lines, unlimited.text.length)).toEqual(unlimited)
   })
 
   it('filters snapshot lines by regex with context', () => {
