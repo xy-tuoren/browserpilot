@@ -23,6 +23,17 @@ function safeSendMessage<T = unknown>(message: unknown): Promise<T | null> {
   }
 }
 
+function setButtonLabel(el: HTMLElement, text: string): void {
+  const span = el.querySelector('.btn-label')
+  if (span) span.textContent = text
+  else el.textContent = text
+}
+
+const SUN_ICON_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>'
+const MOON_ICON_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>'
+
 function applyLabels(lang: ExtensionLanguage, isDark: boolean): void {
   const t = MESSAGES[lang]
   document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN'
@@ -32,11 +43,18 @@ function applyLabels(lang: ExtensionLanguage, isDark: boolean): void {
   langBtn.title = t.langToggleTitle
 
   const themeBtn = $('btn-theme')
-  themeBtn.textContent = isDark ? t.themeDark : t.themeLight
-  themeBtn.title = t.themeTitle
+  themeBtn.innerHTML = isDark ? MOON_ICON_SVG : SUN_ICON_SVG
+  themeBtn.title = `${t.themeTitle} (${isDark ? t.themeDark : t.themeLight})`
+  themeBtn.setAttribute('aria-label', themeBtn.title)
 
-  $('btn-sidepanel').textContent = t.sidePanel
-  $('btn-reconnect').textContent = t.reconnect
+  setButtonLabel($('btn-sidepanel'), t.sidePanel)
+  const reconnectBtn = $('btn-reconnect')
+  if (reconnectBtn.querySelector('.btn-label')) {
+    setButtonLabel(reconnectBtn, t.reconnect)
+  } else {
+    reconnectBtn.title = t.reconnect
+    reconnectBtn.setAttribute('aria-label', t.reconnect)
+  }
   $('lbl-settings').textContent = t.settingsTitle
 
   $('lbl-auto-attach').textContent = t.autoAttach
@@ -78,22 +96,22 @@ function render(state: ExtensionState): void {
 
   if (state.config.paused) {
     dot.className = 'dot paused'
-    badge.className = 'badge paused'
+    badge.className = 'status-text paused'
     badge.textContent = t.statusPaused
-    btnPause.textContent = t.resume
+    setButtonLabel(btnPause, t.resume)
     btnPause.className = 'warn'
   } else if (state.connected) {
     dot.className = 'dot on'
-    badge.className = 'badge on'
+    badge.className = 'status-text on'
     badge.textContent = state.transport === 'native' ? t.statusNative : t.statusWs
-    btnPause.textContent = t.pause
-    btnPause.className = ''
+    setButtonLabel(btnPause, t.pause)
+    btnPause.className = 'secondary'
   } else {
     dot.className = 'dot'
-    badge.className = 'badge'
+    badge.className = 'status-text'
     badge.textContent = t.statusOffline
-    btnPause.textContent = t.pause
-    btnPause.className = ''
+    setButtonLabel(btnPause, t.pause)
+    btnPause.className = 'secondary'
   }
 
   $<HTMLInputElement>('opt-auto-attach').checked = state.config.autoAttach
@@ -114,32 +132,41 @@ function render(state: ExtensionState): void {
   $('tab-count').textContent = String(state.attachedTabs.length)
   $('btn-detach-all').style.display = state.attachedTabs.length > 0 ? '' : 'none'
 
+  const emptyHint = document.getElementById('tabs-empty-hint')
+  if (emptyHint) {
+    emptyHint.textContent = lang === 'en' ? 'Auto on demand' : '按需自动接管'
+    emptyHint.style.display = state.attachedTabs.length === 0 ? '' : 'none'
+  }
+
   const list = $('tab-list')
   list.innerHTML = ''
-  if (state.attachedTabs.length === 0) {
-    const empty = document.createElement('div')
-    empty.className = 'muted'
-    empty.textContent = t.noAttachedTabs
-    list.appendChild(empty)
-  } else {
-    for (const tab of state.attachedTabs) {
-      const item = document.createElement('div')
-      item.className = 'tab-item'
-      const meta = document.createElement('div')
-      meta.className = 'tab-meta'
-      const groupPrefix = tab.groupTitle ? `[${tab.groupTitle}] ` : ''
-      meta.textContent = `${groupPrefix}${tab.title || tab.url || `${t.tabPrefix}${tab.tabId}`}`
-      meta.title = `${tab.groupTitle ? `[${tab.groupTitle}] ` : ''}${tab.url}`
-      const btn = document.createElement('button')
-      btn.className = 'sm'
-      btn.textContent = t.detach
-      btn.addEventListener('click', () => {
-        void safeSendMessage({ type: 'browserpilot:detach-tab', tabId: tab.tabId })
-      })
-      item.appendChild(meta)
-      item.appendChild(btn)
-      list.appendChild(item)
+  for (const tab of state.attachedTabs) {
+    const item = document.createElement('div')
+    item.className = 'tab-item'
+    const info = document.createElement('div')
+    info.className = 'tab-info'
+    if (tab.groupTitle) {
+      const gp = document.createElement('span')
+      gp.className = 'tab-group-pill'
+      gp.textContent = tab.groupTitle
+      gp.title = tab.groupTitle
+      info.appendChild(gp)
     }
+    const meta = document.createElement('div')
+    meta.className = 'tab-meta'
+    meta.textContent = tab.title || tab.url || `${t.tabPrefix}${tab.tabId}`
+    meta.title = `${tab.groupTitle ? `[${tab.groupTitle}] ` : ''}${tab.url}`
+    info.appendChild(meta)
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'sm'
+    btn.textContent = t.detach
+    btn.addEventListener('click', () => {
+      void safeSendMessage({ type: 'browserpilot:detach-tab', tabId: tab.tabId })
+    })
+    item.appendChild(info)
+    item.appendChild(btn)
+    list.appendChild(item)
   }
 }
 

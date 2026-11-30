@@ -6,6 +6,26 @@ export type AgentProtocol = 'acp' | 'jsonl' | 'stdio'
 
 export type AgentJsonlFormat = 'claude' | 'codex' | 'gemini' | 'agy' | 'generic'
 
+export type AgentPermissionMode = 'browser-only' | 'ask' | 'auto'
+
+/**
+ * Resolves the effective `AgentPermissionMode` from an incoming chat request,
+ * preserving full backward compatibility with legacy `{ allowLocalTools?: boolean }` callers.
+ */
+export function resolveAgentPermissionMode(input?: {
+  permissionMode?: unknown
+  allowLocalTools?: boolean
+}): AgentPermissionMode {
+  if (
+    input?.permissionMode === 'browser-only' ||
+    input?.permissionMode === 'ask' ||
+    input?.permissionMode === 'auto'
+  ) {
+    return input.permissionMode
+  }
+  return input?.allowLocalTools ? 'auto' : 'browser-only'
+}
+
 export type AgentMcpInjectionMode =
   | 'acp-native'
   | 'claude-mcp-config'
@@ -101,12 +121,21 @@ export interface AgentChatRequest {
   /** Include current active tab URL/title/Site Memory context (default true) */
   includePageContext?: boolean
   /**
-   * When false (default — safe browser-only mode), restrict agent permissions to BrowserPilot
-   * browser tools only. When true, allow local workspace/file/shell tools as configured by the CLI.
+   * Execution permission mode for the invoked local CLI agent:
+   * - `'browser-only'` (default): Safe browser-only sandbox; blocks local file/shell tools.
+   * - `'ask'`: Unlocks local tools while requiring interactive approval (ACP permission cards / workspace-scoped edits).
+   * - `'auto'`: Unlocks local tools and auto-approves permission requests without interactive prompts.
+   */
+  permissionMode?: AgentPermissionMode
+  /**
+   * Legacy boolean alias: when `permissionMode` is omitted, `false` maps to `'browser-only'`
+   * and `true` maps to `'auto'`.
    */
   allowLocalTools?: boolean
   /** Optional model override if supported by the adapter */
   model?: string
+  /** Optional concise Chrome Tab Group title for tabs controlled during this task */
+  tabGroup?: string
 }
 
 export interface AgentPermissionOption {

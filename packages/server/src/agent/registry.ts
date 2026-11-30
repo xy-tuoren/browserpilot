@@ -471,7 +471,7 @@ export async function buildContextualPrompt(
 
   if (lines.length === 1) return prompt
   lines.push(
-    '- Use BrowserPilot tools (browser_snapshot, browser_find, browser_click, browser_fill, etc.) directly on this tab when browser actions are requested.',
+    '- Use BrowserPilot tools (browser_snapshot, browser_find, browser_click, browser_fill, etc.) directly on this tab when browser actions are requested, and pass a concise task name in `tabGroup` (2-5 words / 4-10 Chinese chars summarizing the goal) on your first browser tool call so Chrome\'s Tab Group reflects the task.',
   )
   lines.push('')
   lines.push(prompt)

@@ -41,7 +41,7 @@ interface PendingRpc {
 
 interface ActiveTurnHandler {
   runId: string
-  allowLocalTools: boolean
+  autoApprovePermissions: boolean
   emit: (event: AgentStreamEvent) => void
   requestPermission: (
     event: Extract<AgentStreamEvent, { type: 'permission' }>,
@@ -445,7 +445,7 @@ export class AcpAgentClient {
 
       // ACP titles are descriptive text, not authenticated tool identities. A
       // shell command mentioning "browserpilot" must not bypass permission UI.
-      if (firstAllow && turn?.allowLocalTools) {
+      if (firstAllow && turn?.autoApprovePermissions) {
         this.replyRpcResult(rpcId, {
           outcome: { outcome: 'selected', optionId: firstAllow.id },
         })

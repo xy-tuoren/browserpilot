@@ -1,3 +1,4 @@
+import type { TabGroupColor } from '@browserpilot/protocol'
 import { CONTEXT_TOOL_DEFINITIONS, executeContextTool } from './tools/context.js'
 import { DEVTOOLS_TOOL_DEFINITIONS, executeDevToolsTool } from './tools/devtools.js'
 import { executeInteractionTool, INTERACTION_TOOL_DEFINITIONS } from './tools/interaction.js'
@@ -192,6 +193,13 @@ export async function executeTool(
     if (ctx.accessPolicy === 'browser-only' && manager) tabGuard = new BrowserOnlyTabGuard(manager.getTransport())
     const sessionId = args.sessionId as string | undefined
     const explicitTabId = typeof args.tabId === 'number' ? args.tabId : undefined
+    const explicitTabGroup =
+      name !== 'browser_tabs_context' && typeof args.tabGroup === 'string' && args.tabGroup.trim()
+        ? args.tabGroup.trim()
+        : undefined
+    const effectiveTabGroup = explicitTabGroup ?? (ctx.defaultTabGroup?.trim() || undefined)
+    const effectiveTabGroupColor =
+      typeof args.tabGroupColor === 'string' ? (args.tabGroupColor as TabGroupColor) : undefined
     resolvedTabId = explicitTabId
 
     const dispatchCtx: ToolDispatchContext = {
@@ -200,9 +208,16 @@ export async function executeTool(
       manager: manager as ReturnType<ToolRuntimeContext['getManager']>,
       sessionId,
       explicitTabId,
+      tabGroup: effectiveTabGroup,
+      tabGroupColor: effectiveTabGroupColor,
       resolveTab: async () => {
         const m = manager ?? ctx.getManager(clientId)
-        const tab = await m.resolveActiveTab({ tabId: explicitTabId, sessionId })
+        const tab = await m.resolveActiveTab({
+          tabId: explicitTabId,
+          sessionId,
+          tabGroup: effectiveTabGroup,
+          tabGroupColor: effectiveTabGroupColor,
+        })
         await tabGuard?.check(tab)
         return tab
       },

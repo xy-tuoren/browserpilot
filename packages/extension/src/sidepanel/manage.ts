@@ -224,7 +224,7 @@ export class SidePanelWorkflowsController {
       const list = res.shortcuts ?? []
       box.innerHTML = ''
       if (!list.length) {
-        box.innerHTML = `<div class="muted">${escapeHtml(t.wfNoShortcuts)}</div>`
+        box.innerHTML = `<div class="empty-box">${escapeHtml(t.wfNoShortcuts)}</div>`
         return
       }
       for (const sc of list) {
@@ -306,7 +306,7 @@ export class SidePanelWorkflowsController {
       const list = res.schedules ?? []
       box.innerHTML = ''
       if (!list.length) {
-        box.innerHTML = `<div class="muted">${escapeHtml(t.wfNoSchedules)}</div>`
+        box.innerHTML = `<div class="empty-box">${escapeHtml(t.wfNoSchedules)}</div>`
         return
       }
       for (const task of list) {
@@ -430,7 +430,7 @@ export class SidePanelWorkflowsController {
       })
       box.innerHTML = ''
       if (!domains.length) {
-        box.innerHTML = `<div class="muted">${escapeHtml(t.wfNoMemory)}</div>`
+        box.innerHTML = `<div class="empty-box">${escapeHtml(t.wfNoMemory)}</div>`
         return
       }
       for (const domain of domains) {
@@ -489,7 +489,7 @@ export class SidePanelWorkflowsController {
       const list = res.agents ?? []
       box.innerHTML = ''
       if (!list.length) {
-        box.innerHTML = `<div class="muted">${escapeHtml(t.chatNoAgents)}</div>`
+        box.innerHTML = `<div class="empty-box">${escapeHtml(t.chatNoAgents)}</div>`
         return
       }
       for (const agent of list) {

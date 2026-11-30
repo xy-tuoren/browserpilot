@@ -235,6 +235,7 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
 })
 
 chrome.runtime.onInstalled.addListener(() => {
+  void chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {})
   void loadConfig()
     .catch(() => {})
     .finally(() => {
@@ -616,6 +617,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 })
 
 // Boot sequence (restores debugger-attached tabs seamlessly across MV3 SW sleep/wake cycles)
+void chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {})
 bgState.workerReady = loadConfig().then(restoreAttachedTabsOnBoot).catch(() => {})
 void bgState.workerReady.then(() => {
   updateBadge()

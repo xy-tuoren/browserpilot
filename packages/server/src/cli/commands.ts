@@ -9,7 +9,7 @@ export async function runDirectToolShortcutCommand(
   cmd: string,
   positional: string[],
   flags: CliFlags,
-  opts: { tabId?: number; sessionId?: string; clientId?: string },
+  opts: { tabId?: number; sessionId?: string; clientId?: string; tabGroup?: string; tabGroupColor?: string },
 ): Promise<void> {
   const { tabId, sessionId, clientId } = opts
   // Every shortcut shares the routing envelope; command operands (e.g. close <tabId>) win.

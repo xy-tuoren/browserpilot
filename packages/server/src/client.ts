@@ -193,6 +193,41 @@ export class DaemonClient {
     return res.results ?? []
   }
 
+  async notifyTurnEnded(
+    options: {
+      clientId?: string
+      sessionId?: string
+      detachTabs?: boolean
+      closeOpenedTabs?: boolean
+      timeoutMs?: number
+    } = {},
+  ): Promise<{ ok: boolean; detachedTabIds: number[]; closedTabIds: number[] }> {
+    const { timeoutMs = 2000, ...body } = options
+    const res = await fetch(`http://${this.config.host}:${this.config.port}/api/turn-ended`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${this.config.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    const data = (await res.json()) as {
+      ok?: boolean
+      detachedTabIds?: number[]
+      closedTabIds?: number[]
+      error?: string
+    }
+    if (!res.ok) {
+      throw new Error(data.error || `Daemon request POST /api/turn-ended failed with HTTP ${res.status}`)
+    }
+    return {
+      ok: Boolean(data.ok),
+      detachedTabIds: data.detachedTabIds ?? [],
+      closedTabIds: data.closedTabIds ?? [],
+    }
+  }
+
   async listAgents(): Promise<DetectedAgentInfo[]> {
     const res = await this.request<{ agents: DetectedAgentInfo[] }>('GET', '/api/agents')
     return res.agents ?? []

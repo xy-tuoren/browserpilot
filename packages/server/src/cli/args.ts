@@ -1,18 +1,37 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { BROWSERPILOT_VERSION } from '@browserpilot/protocol'
+import { BROWSERPILOT_VERSION, type TabGroupColor } from '@browserpilot/protocol'
 
 export type CliFlags = Record<string, string | boolean>
 
 /** Shared by the CLI entrypoint and shortcut dispatch tests so target aliases cannot diverge. */
-export function resolveCliTarget(flags: CliFlags): { tabId?: number; sessionId?: string; clientId?: string } {
+export function resolveCliTarget(flags: CliFlags): {
+  tabId?: number
+  sessionId?: string
+  clientId?: string
+  tabGroup?: string
+  tabGroupColor?: TabGroupColor
+} {
+  const rawGroup =
+    typeof flags['tab-group'] === 'string'
+      ? flags['tab-group']
+      : typeof flags.group === 'string'
+        ? flags.group
+        : process.env.BROWSERPILOT_TAB_GROUP
+  const tabGroup = rawGroup?.trim() || undefined
+  const tabGroupColor =
+    typeof flags['tab-group-color'] === 'string' && flags['tab-group-color'].trim()
+      ? (flags['tab-group-color'].trim() as TabGroupColor)
+      : undefined
   return {
     clientId: typeof flags.client === 'string' ? flags.client
       : typeof flags.browser === 'string' ? flags.browser
         : typeof flags.profile === 'string' ? flags.profile : undefined,
     tabId: typeof flags.tab === 'string' ? Number(flags.tab) : undefined,
     sessionId: typeof flags.s === 'string' ? flags.s : typeof flags.session === 'string' ? flags.session : undefined,
+    ...(tabGroup ? { tabGroup } : {}),
+    ...(tabGroupColor ? { tabGroupColor } : {}),
   }
 }
 
@@ -79,6 +98,13 @@ const BOOLEAN_FLAGS = new Set([
   'down',
   'up',
   'local',
+  'close-opened',
+  'keep-attached',
+  'hook-json',
+  'quiet',
+  'owner-auth',
+  'require-owner-auth',
+  'enable',
   'help',
   'version',
 ])
@@ -153,6 +179,9 @@ Usage:
   browserpilot agents [test <id>] [--json]               Detect or connectivity-test local CLI agents (ACP / JSONL / custom)
   browserpilot ask "<prompt>" [--agent <id>] [--local] [--tab <id>] [-s <id>]  Ask a local CLI agent to act on Chrome
   browserpilot mcp [--full] [--caps <groups>] [--http [--port 19889]] [--cdp <url>]  Start MCP server (stdio or Streamable HTTP)
+  browserpilot hook turn-ended [--session <id>] [--close-opened] [--keep-attached]   Clean up attached tabs at end of an agent turn
+  browserpilot hook print <claude|codex|antigravity|all> [--close-opened]            Print copy-pasteable host Stop hook snippet
+  browserpilot trust <list|add|remove|init-auth|auth> [domain|on|off|status]         Manage trusted domains & optional macOS Touch ID gate
   browserpilot connect-cdp <url>                         Attach daemon directly to a --remote-debugging-port Chrome
   browserpilot launch [--headless] [--port N] [--profile <dir>|--ephemeral] | status | stop  Launch/manage isolated Chrome for CI & local dev
   browserpilot browser start [--headless] [--cdp-port N] Launch Chrome/Chrome for Testing with BrowserPilot ready
@@ -165,7 +194,8 @@ Stateful Sessions, Replay, Codegen & Visual Trace:
   browserpilot codegen [url] [--format playwright|browserpilot|skill|batch] [-o <file>] [--duration <sec>] [--tab <id>]
   browserpilot trace <start|stop|status|open> [path] [--title <str>] [--open] [--json] [--tab <id>]
 
-Session and direct commands accept --browser <name> | --profile <label> | --client <id> to target a browser.
+Session and direct commands accept --browser <name> | --profile <label> | --client <id> to target a browser,
+and --tab-group "<task>" (or BROWSERPILOT_TAB_GROUP) to name the Chrome Tab Group after the current task.
 
 Direct Quick Commands:
   browserpilot status

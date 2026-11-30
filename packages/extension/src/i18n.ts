@@ -51,10 +51,21 @@ export interface ExtensionMessages {
   chatSend: string
   chatStop: string
   chatPlaceholder: string
+  chatComposerHint: string
   chatContextLabel: string
   chatBrowserOnly: string
   chatAllowLocal: string
   chatAllowLocalTip: string
+  chatPermMenuHeading: string
+  chatPermChipBrowser: string
+  chatPermChipAsk: string
+  chatPermChipAuto: string
+  chatPermOptBrowser: string
+  chatPermDescBrowser: string
+  chatPermOptAsk: string
+  chatPermDescAsk: string
+  chatPermOptAuto: string
+  chatPermDescAuto: string
   chatOfflineHint: string
   chatNoAgents: string
   chatNotInstalled: string
@@ -204,20 +215,31 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     tabErrors: '报错',
     tabNetwork: '请求',
     tabRecord: '录制',
-    tabSecurity: '安全',
+    tabSecurity: '设置',
     chatNew: '新对话',
     chatSend: '发送',
     chatStop: '停止',
-    chatPlaceholder: '输入指令让本地 Agent 操作当前网页…（输入 / 唤起快捷流）',
+    chatPlaceholder: '输入指令操作当前网页，输入 / 唤起快捷流',
+    chatComposerHint: 'Enter 发送 · Shift+Enter 换行',
     chatContextLabel: '附带当前页',
     chatBrowserOnly: '仅浏览器工具',
     chatAllowLocal: '允许本地工具',
     chatAllowLocalTip: '关闭时仅放行 BrowserPilot 浏览器工具，禁止修改本地文件或运行终端命令',
+    chatPermMenuHeading: 'Agent 执行权限',
+    chatPermChipBrowser: '仅浏览器',
+    chatPermChipAsk: '本地 · 需确认',
+    chatPermChipAuto: '完全放行',
+    chatPermOptBrowser: '仅浏览器（沙箱）',
+    chatPermDescBrowser: '只调用浏览器工具，禁止读写本地文件与命令',
+    chatPermOptAsk: '本地工具 · 需确认',
+    chatPermDescAsk: '开放本地读写，敏感操作在对话内弹卡片确认',
+    chatPermOptAuto: '完全放行（Auto）',
+    chatPermDescAuto: '自动同意本地文件与命令权限，免手动确认',
     chatOfflineHint: '本地 Daemon 未连接，请先启动 BrowserPilot（browserpilot daemon start）。',
     chatNoAgents: '未检测到本地 CLI Agent（可安装 claude / agy / codex / gemini / opencode，或在 ~/.browserpilot/agents.json 自定义）。',
     chatNotInstalled: '未安装',
     chatWelcomeTitle: '本机 CLI Agent 浏览器助手',
-    chatWelcomeDesc: '直接复用你本机已登录的 CLI Agent（支持 ACP / JSONL / 自定义脚本），零 API Key、自动感知当前标签页。',
+    chatWelcomeDesc: '复用本机已登录的 CLI Agent（ACP / JSONL），免配 API\u00A0Key，自动感知当前网页。',
     chatPromptSummarize: '总结当前页面核心内容',
     chatPromptDebug: '检查当前页报错与失败请求',
     chatPromptOrganize: '按主题整理当前所有标签页',
@@ -315,10 +337,10 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     allowedDomainsHint: '留空表示允许所有非黑名单网站；填写后仅允许访问列表中的域名。',
   },
   en: {
-    statusNative: 'NATIVE',
-    statusWs: 'WS LIVE',
-    statusPaused: 'PAUSED',
-    statusOffline: 'OFFLINE',
+    statusNative: 'Connected',
+    statusWs: 'WS Live',
+    statusPaused: 'Paused',
+    statusOffline: 'Offline',
     pause: 'Pause',
     resume: 'Resume',
     sidePanel: 'Side Panel',
@@ -358,20 +380,31 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     tabErrors: 'Errors',
     tabNetwork: 'Net',
     tabRecord: 'Record',
-    tabSecurity: 'Security',
+    tabSecurity: 'Settings',
     chatNew: 'New',
     chatSend: 'Send',
     chatStop: 'Stop',
-    chatPlaceholder: 'Ask your local CLI agent about this page… (type / for shortcuts)',
+    chatPlaceholder: 'Ask agent to act on this page, or type / for shortcuts',
+    chatComposerHint: 'Enter to send · Shift+Enter newline',
     chatContextLabel: 'Page Context',
     chatBrowserOnly: 'Browser Only',
     chatAllowLocal: 'Local Tools',
     chatAllowLocalTip: 'When off, only BrowserPilot browser tools are permitted; local file/shell tools stay blocked.',
+    chatPermMenuHeading: 'Agent Permissions',
+    chatPermChipBrowser: 'Browser Only',
+    chatPermChipAsk: 'Local · Ask',
+    chatPermChipAuto: 'Full Auto',
+    chatPermOptBrowser: 'Browser Only (Sandbox)',
+    chatPermDescBrowser: 'Web tools only; blocks local files and shell commands',
+    chatPermOptAsk: 'Local Tools · Ask',
+    chatPermDescAsk: 'Allow local tools; prompt before sensitive actions',
+    chatPermOptAuto: 'Full Auto (Bypass)',
+    chatPermDescAuto: 'Auto-approve all local file and shell permissions',
     chatOfflineHint: 'Local daemon offline. Start it with: browserpilot daemon start',
     chatNoAgents: 'No local CLI agents found in PATH. Install claude, agy, codex, gemini, opencode, or register in ~/.browserpilot/agents.json.',
     chatNotInstalled: 'not installed',
     chatWelcomeTitle: 'Local CLI Agent Assistant',
-    chatWelcomeDesc: 'Reuse your logged-in local CLI agents (ACP / JSONL / Stdio) directly inside Chrome with zero API keys.',
+    chatWelcomeDesc: 'Reuse your logged-in local CLI agents (ACP / JSONL / Custom) right inside Chrome — no API keys needed.',
     chatPromptSummarize: 'Summarize this page',
     chatPromptDebug: 'Inspect console errors & failed requests',
     chatPromptOrganize: 'Organize open tabs by topic',

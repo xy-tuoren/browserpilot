@@ -6,7 +6,23 @@ All notable changes to **BrowserPilot** (`browserpilot-cdp`) are documented in t
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-29
+
 ### Added
+- **Task-Named Chrome Tab Groups (`packages/protocol/src/constants.ts`, `packages/core/src/session-manager.ts`, `packages/extension/src/bg/tabs.ts`, `packages/server/src/{mcp,tools,agent/runner,cli/*}.ts`, `skills/browserpilot/SKILL.md`)**:
+  - Enabled AI agents (MCP, CLI, and Side Panel Chat) to name Chrome Tab Groups dynamically after the active task (`tabGroup` on `browser_snapshot`/`browser_find`/`browser_select_tab`/`browser_navigate`/`browser_open_tab`/`browser_exec`, global CLI `--tab-group <task>` / `BROWSERPILOT_TAB_GROUP`, and Side Panel `X-BrowserPilot-Tab-Group` task header), with deterministic per-task colors and live in-place renaming on already-attached tabs, while preserving `'browserpilot'` (`green`) as the default fallback when omitted.
+- **Refined Chrome Extension Popup & Side Panel UI (`packages/extension/src/{popup,sidepanel}.{html,ts}`, `sidepanel/{chat,manage}.ts`, `i18n.ts`)**:
+  - Unified Light & Dark semantic design tokens, 24px pixel-aligned header utility/status pills, balanced 3-column icon action grids, macOS-style grouped settings card, and SVG disclosure chevrons across Popup and Side Panel.
+  - Streamlined the Side Panel 7-tab bar with compact tabular-nums count pills and 5px corner indicator dots, replaced raw `#tabId` text wraps with a dedicated active-page status strip (`hostname · title`), upgraded the permission badge into a 3-mode **Agent Permission Selector** (`browser-only` / `ask` / `auto` across ACP, Claude Code `--permission-mode`, and Codex `sandbox_mode`), and upgraded the chat input to a unified auto-growing composer card with zero empty-state scrollbar.
+- **Multi-Host MCP Compatibility & Server Instructions (`packages/server/src/mcp.ts`)**:
+  - Added concise `BROWSERPILOT_MCP_INSTRUCTIONS` to MCP `initialize` responses (stdio & Streamable HTTP) steering models toward BrowserPilot's pure-CDP loop (`browser_snapshot` / `browser_find` -> `[eN]` refs with `returnDiff: true` -> `browser_exec` -> `browser_handoff`).
+  - Added `validateStrictMcpToolSchema` and `normalizeMcpInputSchema` (enforced across all 59 tools by regression tests) guaranteeing `type: "object"` roots and zero top-level `oneOf`/`anyOf`/`allOf`/`not` combinators for strict MCP hosts such as Antigravity CLI and Gemini.
+- **Host `Stop` Hook Turn-End Auto-Cleanup (`packages/core/src/session-manager.ts`, `packages/server/src/{daemon,daemon-routes,client,cli/hooks}.ts`)**:
+  - Tracked agent-created tabs in `SessionManager` and added `SessionManager.endTurn()` + Daemon `POST /api/turn-ended` + `DaemonClient.notifyTurnEnded()`: cleanly detaches attached tabs at the end of a turn (dismissing the in-page control capsule, Chrome's debugger bar, and ungrouping BrowserPilot-managed tab groups without closing user tabs), with optional `closeOpenedTabs: true` closing only tabs created by the agent during that turn.
+  - Added `browserpilot hook turn-ended` (fast silent no-op when daemon is offline; emits `{}` in `--hook-json` mode) and `browserpilot hook print <claude|codex|antigravity|all>` (prints copy-pasteable `Stop` hook snippets without modifying user agent configs).
+- **Optional macOS Touch ID / LocalAuthentication Owner Gate & `trust` CLI (`packages/server/src/{owner-auth,daemon-routes,cli/trust}.ts`)**:
+  - Added zero-dependency macOS `LocalAuthentication` + `CGSessionCopyCurrentDictionary` (`kCGSSessionOnConsoleKey`) Swift helper lazily compiled and SHA-256 cached into `~/.browserpilot/bin/browserpilot-owner-auth` (fails fast with exit code `2` in headless/SSH sessions instead of hanging).
+  - Added `browserpilot trust <list|add|remove|init-auth|auth>` CLI and `GET/POST/DELETE /api/security/trust` Daemon endpoints enforcing opt-in Touch ID / login verification (`BROWSERPILOT_REQUIRE_OWNER_AUTH=1` or `browserpilot trust auth on`), including requiring owner verification before disabling the gate.
 - **Unified Local CLI Agent Bridge (ACP / JSONL / Stdio) & Built-in Daemon `/mcp` (`packages/protocol/src/agent.ts`, `packages/server/src/agent/*`, `daemon-routes.ts`, `cli.ts`)**:
   - Built-in adapters for ACP-native CLIs (`agy acp`, `gemini --acp`, `opencode acp`, `claude-agent-acp`, `codex-acp`), structured JSONL CLIs (`claude`, `codex`), and arbitrary custom CLIs configured in `~/.browserpilot/agents.json`.
   - Mounted Streamable HTTP `/mcp` directly on `BrowserPilotDaemon` for zero-cold-start browser tool callbacks, added ACP session pooling + `session/load` resume + interactive `session/request_permission` callbacks, and exposed `browserpilot agents` / `browserpilot ask` CLI commands.

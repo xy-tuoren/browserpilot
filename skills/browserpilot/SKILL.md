@@ -21,9 +21,11 @@ BrowserPilot controls the user's running Chrome browser (with existing logins, c
    browserpilot tabs read-all --mode summary
    browserpilot tabs organize --strategy domain
    browserpilot frames --tab <id>
-   browserpilot open https://example.com --tab-group task
+   browserpilot open https://example.com --tab-group "Checkout QA"
    ```
-   Always pass `--tab <id>` (or `tabId` in MCP) when multiple tabs are open so you never act on the wrong tab. Use `browser_tabs_context` (`tabs read-all`) to synthesize multiple open tabs in parallel in a single call, or `tabs organize` / `group` / `ungroup` to organize Chrome Tab Groups by domain or topic.
+   - Always pass `--tab <id>` (or `tabId` in MCP) when multiple tabs are open so you never act on the wrong tab.
+   - **Name the Chrome Tab Group after your task**: pass a short task label via `--tab-group "<简短任务名>"` (4–10 Chinese chars or 2–4 English words, e.g. `"调试8787看板"`, `"Login Debug"`) on your first command (`snapshot`, `open`, `exec`, `find`, or `session new`), or pass `tabGroup` in MCP (`browser_snapshot`, `browser_open_tab`, `browser_exec`), so Chrome's Tab Group capsule reflects the active task (falls back to `browserpilot` when omitted).
+   - Use `browser_tabs_context` (`tabs read-all`) to synthesize multiple open tabs in parallel in a single call, or `tabs organize` / `group` / `ungroup` to organize Chrome Tab Groups by domain or topic.
 2. **Perceive the page before acting**:
    ```bash
    browserpilot find "search input" --tab <id>

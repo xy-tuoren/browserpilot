@@ -3,9 +3,12 @@ import { describe, expect, it } from 'vitest'
 import {
   BridgeChunkReassembler,
   classifyActionRisk,
+  colorForGroupName,
   compileRecordingArtifacts,
   compressRecordedSteps,
   computeStableDomSelector,
+  DEFAULT_TAB_GROUP_TITLE,
+  deriveTaskTabGroup,
   encodeNativeMessage,
   encodeNativeMessageFrames,
   NATIVE_INCOMING_MAX_BYTES,
@@ -412,6 +415,16 @@ describe('@browserpilot/protocol', () => {
       expect(classifyActionRisk({ mode: 'high-risk', action: 'click', targetText: 'Next Page', url: 'https://docs.example.com' }).risk).toBe('low')
       expect(classifyActionRisk({ mode: 'high-risk', action: 'click', targetText: 'Continue', url: 'https://checkout.stripe.com/pay/cs_123' }).risk).toBe('high')
       expect(classifyActionRisk({ mode: 'strict', action: 'cookies', url: 'https://example.com' }).risk).toBe('high')
+    })
+
+    it('derives concise task Tab Group names from prompts while keeping default fallback color green', () => {
+      expect(deriveTaskTabGroup('http://127.0.0.1:8787/ 使用这个调试一下这个面板')).toBe('调试一下这个面板')
+      expect(deriveTaskTabGroup('请帮我总结当前页面核心内容并列出要点')).toBe('总结当前页面核心内容并列出…')
+      expect(deriveTaskTabGroup('[Attached Page Diagnostics]\nConsole Errors:\n- boom\n\n检查当前页报错')).toBe('检查当前页报错')
+      expect(deriveTaskTabGroup('https://dashboard.example.com/settings')).toBe('dashboard.example.com')
+      expect(deriveTaskTabGroup('   ')).toBeUndefined()
+      expect(colorForGroupName(DEFAULT_TAB_GROUP_TITLE)).toBe('green')
+      expect(colorForGroupName('调试一下这个面板')).toBeTruthy()
     })
   })
 })

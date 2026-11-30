@@ -6,12 +6,14 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import type {
-  AgentAdapterSpec,
-  AgentChatRequest,
-  AgentPermissionDecision,
-  AgentStreamEvent,
-  AgentTestResult,
+import {
+  deriveTaskTabGroup,
+  resolveAgentPermissionMode,
+  type AgentAdapterSpec,
+  type AgentChatRequest,
+  type AgentPermissionDecision,
+  type AgentStreamEvent,
+  type AgentTestResult,
 } from '@browserpilot/protocol'
 import { AcpAgentClient, type AcpMcpServerConfig } from './acp-client.js'
 import { JsonlAgentStreamParser } from './jsonl-parser.js'
@@ -124,9 +126,10 @@ export function buildJsonlSpawnArgs(input: {
     }
   }
 
+  const mode = resolveAgentPermissionMode(req)
   if (spec.mcpInjection === 'claude-mcp-config' && tempMcpPath) {
     args.push('--mcp-config', tempMcpPath)
-    if (!req.allowLocalTools) {
+    if (mode === 'browser-only') {
       // Strict browser-only sandbox: expose only BrowserPilot MCP tools, block shell/file edits
       args.push(
         '--strict-mcp-config',
@@ -135,10 +138,12 @@ export function buildJsonlSpawnArgs(input: {
         '--disallowedTools',
         'Bash,Read,Glob,Grep,Edit,Write,NotebookEdit,MultiEdit',
       )
+    } else if (!args.includes('--permission-mode') && !args.includes('--dangerously-skip-permissions')) {
+      args.push('--permission-mode', mode === 'auto' ? 'bypassPermissions' : 'acceptEdits')
     }
   } else if (spec.mcpInjection === 'codex-config') {
     // Prefix top-level `-c` overrides before `exec` / `exec resume` and positional prompt
-    // so both new turns and resumed threads honor MCP + read-only sandbox policies cleanly.
+    // so both new turns and resumed threads honor MCP + sandbox policies cleanly.
     const codexPrefix: string[] = [
       '-c',
       `mcp_servers.browserpilot.url=${JSON.stringify(daemonInfo.mcpHttpUrl)}`,
@@ -147,11 +152,15 @@ export function buildJsonlSpawnArgs(input: {
       '-c',
       'mcp_servers.browserpilot.enabled=true',
     ]
-    if (!req.allowLocalTools) {
+    if (mode === 'browser-only') {
       codexPrefix.push('-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"')
       for (const feature of CODEX_BROWSER_ONLY_DISABLED_FEATURES) {
         codexPrefix.push('-c', `features.${feature}=false`)
       }
+    } else if (mode === 'ask') {
+      codexPrefix.push('-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"')
+    } else {
+      codexPrefix.push('-c', 'sandbox_mode="danger-full-access"', '-c', 'approval_policy="never"')
     }
     if (req.model?.trim()) {
       codexPrefix.push('-c', `model=${JSON.stringify(req.model.trim())}`)
@@ -380,7 +389,8 @@ export class AgentRunner {
         req.includePageContext !== false,
       )
       ac.signal.throwIfAborted()
-      if (!req.allowLocalTools) {
+      const mode = resolveAgentPermissionMode(req)
+      if (mode === 'browser-only') {
         enrichedPrompt = '[BrowserPilot browser-only access]\nUse individual BrowserPilot browser tools such as browser_snapshot, browser_find, browser_click, and browser_evaluate. Arbitrary host JavaScript (browser_exec), raw CDP, local file access, and stored workflow execution are unavailable. Ask the user to enable Allow Local Tools if local access is needed.\n\n' + enrichedPrompt
       }
 
@@ -433,9 +443,16 @@ export class AgentRunner {
     }
   }
 
+  private resolveTaskTabGroup(req: AgentChatRequest): string | undefined {
+    return req.tabGroup?.trim() || deriveTaskTabGroup(req.prompt)
+  }
+
   private buildAcpMcpServers(client: AcpAgentClient, spec: AgentAdapterSpec, req: AgentChatRequest): AcpMcpServerConfig[] {
     if (spec.mcpInjection === 'none' || spec.mcpInjection === 'env-only') return []
-    const info = this.getDaemonInfo(Boolean(req.allowLocalTools))
+    const mode = resolveAgentPermissionMode(req)
+    const allowLocal = mode !== 'browser-only'
+    const taskTabGroup = this.resolveTaskTabGroup(req)
+    const info = this.getDaemonInfo(allowLocal)
     const caps = client.getCapabilities()
     if (caps?.mcpCapabilities?.http) {
       return [
@@ -443,7 +460,10 @@ export class AgentRunner {
           type: 'http',
           name: 'browserpilot',
           url: info.mcpHttpUrl,
-          headers: [{ name: 'Authorization', value: `Bearer ${info.daemonToken}` }],
+          headers: [
+            { name: 'Authorization', value: `Bearer ${info.daemonToken}` },
+            ...(taskTabGroup ? [{ name: 'X-BrowserPilot-Tab-Group', value: encodeURIComponent(taskTabGroup) }] : []),
+          ],
         },
       ]
     }
@@ -456,7 +476,9 @@ export class AgentRunner {
         env: [
           { name: 'BROWSERPILOT_DAEMON_URL', value: info.daemonHttpUrl },
           { name: 'BROWSERPILOT_DAEMON_TOKEN', value: info.daemonToken },
-          { name: 'BROWSERPILOT_ACCESS_POLICY', value: req.allowLocalTools ? 'full' : 'browser-only' },
+          { name: 'BROWSERPILOT_ACCESS_POLICY', value: allowLocal ? 'full' : 'browser-only' },
+          { name: 'BROWSERPILOT_PERMISSION_MODE', value: mode },
+          ...(taskTabGroup ? [{ name: 'BROWSERPILOT_TAB_GROUP', value: taskTabGroup }] : []),
         ],
       },
     ]
@@ -467,7 +489,10 @@ export class AgentRunner {
     req: AgentChatRequest,
     resolvedPath?: string,
   ): Promise<NodeJS.ProcessEnv> {
-    const info = this.getDaemonInfo(Boolean(req.allowLocalTools))
+    const mode = resolveAgentPermissionMode(req)
+    const allowLocal = mode !== 'browser-only'
+    const taskTabGroup = this.resolveTaskTabGroup(req)
+    const info = this.getDaemonInfo(allowLocal)
     const augmentedPath = await buildAugmentedEnvPath(resolvedPath)
     return {
       ...process.env,
@@ -476,7 +501,9 @@ export class AgentRunner {
       BROWSERPILOT_DAEMON_URL: info.daemonHttpUrl,
       BROWSERPILOT_DAEMON_TOKEN: info.daemonToken,
       BROWSERPILOT_MCP_URL: info.mcpHttpUrl,
-      BROWSERPILOT_ACCESS_POLICY: req.allowLocalTools ? 'full' : 'browser-only',
+      BROWSERPILOT_ACCESS_POLICY: allowLocal ? 'full' : 'browser-only',
+      BROWSERPILOT_PERMISSION_MODE: mode,
+      ...(taskTabGroup ? { BROWSERPILOT_TAB_GROUP: taskTabGroup } : {}),
       ...(req.activeTab?.tabId !== undefined ? { BROWSERPILOT_ACTIVE_TAB: String(req.activeTab.tabId) } : {}),
     }
   }
@@ -528,7 +555,9 @@ export class AgentRunner {
   ): Promise<{ runId: string; sessionId?: string; text: string; ok: boolean; error?: string }> {
     const startedAt = Date.now()
     const cwd = req.cwd || spec.cwd || process.cwd()
-    const policy = req.allowLocalTools ? 'full' : 'browser-only'
+    const mode = resolveAgentPermissionMode(req)
+    const allowLocal = mode !== 'browser-only'
+    const policy = allowLocal ? 'full' : 'browser-only'
     const poolKey = req.sessionId ? `${spec.id}:${req.sessionId}:${policy}` : null
     let pooled = poolKey ? this.acpPool.get(poolKey) : undefined
     let model: string | undefined
@@ -599,7 +628,7 @@ export class AgentRunner {
         prompt,
         {
           runId,
-          allowLocalTools: Boolean(req.allowLocalTools),
+          autoApprovePermissions: mode === 'auto',
           emit,
           requestPermission: (permEvent) => this.awaitPermissionDecision(permEvent, emit, signal),
         },
@@ -641,12 +670,15 @@ export class AgentRunner {
     signal: AbortSignal,
   ): Promise<{ runId: string; sessionId?: string; text: string; ok: boolean; error?: string }> {
     const startedAt = Date.now()
-    const info = this.getDaemonInfo(Boolean(req.allowLocalTools))
+    const mode = resolveAgentPermissionMode(req)
+    const allowLocal = mode !== 'browser-only'
+    const info = this.getDaemonInfo(allowLocal)
     const cwd = req.cwd || spec.cwd || process.cwd()
     let tempMcpPath: string | null = null
 
     try {
       if (spec.mcpInjection === 'claude-mcp-config') {
+        const taskTabGroup = this.resolveTaskTabGroup(req)
         tempMcpPath = path.join(os.tmpdir(), `browserpilot-mcp-${runId}.json`)
         const mcpConfig = {
           mcpServers: {
@@ -655,6 +687,7 @@ export class AgentRunner {
               url: info.mcpHttpUrl,
               headers: {
                 Authorization: `Bearer ${info.daemonToken}`,
+                ...(taskTabGroup ? { 'X-BrowserPilot-Tab-Group': encodeURIComponent(taskTabGroup) } : {}),
               },
             },
           },
@@ -679,7 +712,7 @@ export class AgentRunner {
 
       const env = await this.buildBaseEnv(spec, req, resolvedPath)
       signal.throwIfAborted()
-      if (spec.mcpInjection === 'codex-config' && !req.allowLocalTools) {
+      if (spec.mcpInjection === 'codex-config' && !allowLocal) {
         args = await restrictCodexMcpServers({ command: resolvedPath, args, cwd, env, signal })
       }
       signal.throwIfAborted()
@@ -775,7 +808,9 @@ export class AgentRunner {
     signal: AbortSignal,
   ): Promise<{ runId: string; sessionId?: string; text: string; ok: boolean; error?: string }> {
     const startedAt = Date.now()
-    const info = this.getDaemonInfo(Boolean(req.allowLocalTools))
+    const mode = resolveAgentPermissionMode(req)
+    const allowLocal = mode !== 'browser-only'
+    const info = this.getDaemonInfo(allowLocal)
     const cwd = req.cwd || spec.cwd || process.cwd()
     const sessionId = req.sessionId || `stdio_${crypto.randomBytes(4).toString('hex')}`
 

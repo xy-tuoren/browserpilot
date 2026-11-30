@@ -6,186 +6,280 @@
   <style>
     :root {
       color-scheme: dark;
-      --bg: #0b1120;
-      --surface: #0f172a;
-      --border: #1e293b;
-      --border-strong: #334155;
-      --text: #e2e8f0;
-      --text-strong: #f8fafc;
-      --muted: #64748b;
-      --muted-strong: #94a3b8;
-      --btn-bg: #1e293b;
-      --btn-hover: #273449;
-      --btn-border-hover: #475569;
-      --input-bg: #0f172a;
-      --input-text: #f1f5f9;
-      --badge-bg: #1e293b;
-      --badge-text: #94a3b8;
-      --badge-on-bg: rgba(20, 184, 166, 0.16);
-      --badge-on-text: #2dd4bf;
-      --badge-paused-bg: rgba(245, 158, 11, 0.18);
-      --badge-paused-text: #fbbf24;
-      --switch-track: #334155;
-      --switch-knob: #f8fafc;
+      --bg: #141820;
+      --panel: rgba(255, 255, 255, 0.045);
+      --panel-hover: rgba(255, 255, 255, 0.075);
+      --border: rgba(255, 255, 255, 0.085);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --divider: rgba(255, 255, 255, 0.07);
+      --text: #d8e0eb;
+      --text-strong: #f4f7fb;
+      --muted: #7d899b;
+      --muted-strong: #a4b0c2;
+      --btn-bg: rgba(255, 255, 255, 0.06);
+      --btn-hover: rgba(255, 255, 255, 0.11);
+      --input-bg: rgba(0, 0, 0, 0.28);
+      --input-text: #f4f7fb;
+      --status-on: #2dd4bf;
+      --status-paused: #fbbf24;
+      --status-off: #7d899b;
+      --tag-bg: rgba(45, 212, 191, 0.14);
+      --tag-text: #2dd4bf;
+      --switch-track: rgba(255, 255, 255, 0.18);
+      --switch-on: #14b8a6;
+      --switch-knob: #ffffff;
       --accent: #0d9488;
+      --accent-top: #12a699;
       --accent-hover: #14b8a6;
+      --accent-ring: rgba(20, 184, 166, 0.24);
     }
     :root[data-theme="light"] {
       color-scheme: light;
-      --bg: #f8fafc;
-      --surface: #ffffff;
-      --border: #e2e8f0;
-      --border-strong: #cbd5e1;
-      --text: #1e293b;
+      --bg: #ffffff;
+      --panel: #f5f6f8;
+      --panel-hover: #eceff3;
+      --border: rgba(15, 23, 42, 0.08);
+      --border-strong: rgba(15, 23, 42, 0.13);
+      --divider: rgba(15, 23, 42, 0.065);
+      --text: #333d4f;
       --text-strong: #0f172a;
-      --muted: #64748b;
-      --muted-strong: #475569;
-      --btn-bg: #ffffff;
-      --btn-hover: #f1f5f9;
-      --btn-border-hover: #94a3b8;
-      --input-bg: #ffffff;
+      --muted: #717b8e;
+      --muted-strong: #4a5568;
+      --btn-bg: #f5f6f8;
+      --btn-hover: #eaedf2;
+      --input-bg: #f7f8fa;
       --input-text: #0f172a;
-      --badge-bg: #e2e8f0;
-      --badge-text: #475569;
-      --badge-on-bg: #ccfbf1;
-      --badge-on-text: #0f766e;
-      --badge-paused-bg: #fef3c7;
-      --badge-paused-text: #b45309;
-      --switch-track: #cbd5e1;
+      --status-on: #0f766e;
+      --status-paused: #b45309;
+      --status-off: #717b8e;
+      --tag-bg: rgba(13, 148, 136, 0.11);
+      --tag-text: #0f766e;
+      --switch-track: rgba(15, 23, 42, 0.16);
+      --switch-on: #0d9488;
       --switch-knob: #ffffff;
       --accent: #0d9488;
+      --accent-top: #11a194;
       --accent-hover: #0f766e;
+      --accent-ring: rgba(13, 148, 136, 0.16);
     }
+
     * { box-sizing: border-box; }
-    body {
+    html, body {
       margin: 0;
-      width: 320px;
+      padding: 0;
       background: var(--bg);
+    }
+    body {
+      width: 268px;
       color: var(--text);
-      font: 13px/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
+      font: 12px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
       transition: background 140ms ease, color 140ms ease;
+    }
+    :root[lang="en"] body { width: 282px; }
+
+    /* Top Block: Brand Header + Hierarchical Action Strip */
+    .top {
+      padding: 12px 13px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
     }
     .header {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 11px 14px;
-      border-bottom: 1px solid var(--border);
-      background: var(--surface);
     }
-    .brand {
-      display: flex;
+    .brand-group {
+      display: inline-flex;
       align-items: center;
       gap: 7px;
-      font-weight: 650;
-      font-size: 14px;
-      color: var(--text-strong);
-      letter-spacing: -0.01em;
+      min-width: 0;
     }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--status-off);
+      flex: none;
+      transition: background 150ms ease, box-shadow 150ms ease;
+    }
+    .dot.on {
+      background: #14b8a6;
+      box-shadow: 0 0 0 3px var(--tag-bg);
+    }
+    .dot.paused {
+      background: #f59e0b;
+      box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.18);
+    }
+    .brand {
+      font-weight: 650;
+      font-size: 13.5px;
+      line-height: 1;
+      color: var(--text-strong);
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+    }
+    .status-text {
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 1;
+      color: var(--status-off);
+      white-space: nowrap;
+      padding-left: 2px;
+    }
+    .status-text.on { color: var(--status-on); }
+    .status-text.paused { color: var(--status-paused); }
+
     .header-tools {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      flex: none;
+    }
+    .icon-ghost {
+      height: 22px;
+      min-width: 22px;
+      padding: 0 6px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--muted-strong);
+      font: 600 10.5px/1 inherit;
+      box-shadow: none;
+    }
+    .icon-ghost:hover {
+      background: var(--panel);
+      color: var(--text-strong);
+    }
+    .icon-ghost.square {
+      width: 22px;
+      padding: 0;
+    }
+    .icon-ghost svg {
+      width: 12.5px;
+      height: 12.5px;
+      opacity: 0.85;
+    }
+
+    /* Hierarchical Action Row: Wide Primary CTA + Quiet Secondary + Icon Reconnect */
+    .action-row {
       display: flex;
       align-items: center;
       gap: 6px;
     }
-    .dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 999px;
-      background: var(--muted);
-      flex: none;
-    }
-    .dot.on { background: #14b8a6; box-shadow: 0 0 8px rgba(20, 184, 166, 0.7); }
-    .dot.paused { background: #f59e0b; }
-    .badge {
-      font: 600 11px/1 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
-      padding: 4px 8px;
-      border-radius: 999px;
-      background: var(--badge-bg);
-      color: var(--badge-text);
-      white-space: nowrap;
-    }
-    .badge.on { background: var(--badge-on-bg); color: var(--badge-on-text); }
-    .badge.paused { background: var(--badge-paused-bg); color: var(--badge-paused-text); }
-    .chip-btn {
-      flex: 0;
-      padding: 3px 7px;
-      font-size: 11px;
-      font-weight: 600;
-      border-radius: 999px;
-      border: 1px solid var(--border-strong);
-      background: var(--btn-bg);
-      color: var(--muted-strong);
-      white-space: nowrap;
-    }
-    .chip-btn:hover {
-      color: var(--text-strong);
-      border-color: var(--btn-border-hover);
-      background: var(--btn-hover);
-    }
-    .section {
-      padding: 11px 14px;
-      border-bottom: 1px solid var(--border);
-    }
-    .section:last-of-type { border-bottom: 0; }
-    .section-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      margin-bottom: 6px;
-    }
-    .section-title {
-      font-size: 11px;
-      font-weight: 600;
-      letter-spacing: 0.03em;
-      color: var(--muted);
-      margin: 0;
-    }
-    .row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 6px 0;
-      cursor: pointer;
-      user-select: none;
-    }
-    .row-label {
-      color: var(--text);
-      font-size: 13px;
-    }
-    .btn-row {
-      display: flex;
-      gap: 8px;
-    }
     button {
       cursor: pointer;
-      border: 1px solid var(--border-strong);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 31px;
+      border: 1px solid transparent;
       background: var(--btn-bg);
       color: var(--text-strong);
-      font: 500 12px/1.2 inherit;
-      padding: 8px 10px;
-      border-radius: 7px;
+      font: 500 12px/1 inherit;
+      padding: 0 11px;
+      border-radius: 8px;
+      white-space: nowrap;
+      transition: background 120ms ease, border-color 120ms ease, color 120ms ease, transform 90ms ease;
+    }
+    button:active:not(:disabled) { transform: scale(0.985); }
+    button:hover { background: var(--btn-hover); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    button svg { width: 13px; height: 13px; flex: none; opacity: 0.8; }
+
+    button.primary {
       flex: 1;
-      white-space: nowrap;
-      transition: background 120ms ease, border-color 120ms ease;
+      background: linear-gradient(180deg, var(--accent-top) 0%, var(--accent) 100%);
+      color: #ffffff;
+      font-weight: 600;
+      box-shadow: 0 1px 3px rgba(13, 148, 136, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.18);
     }
-    button:hover { background: var(--btn-hover); border-color: var(--btn-border-hover); }
-    button.primary { background: var(--accent); border-color: var(--accent-hover); color: #fff; }
-    button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
-    button.warn { background: #b45309; border-color: #f59e0b; color: #fff; }
-    button.warn:hover { background: #d97706; border-color: #f59e0b; }
+    button.primary svg { opacity: 0.96; }
+    button.primary:hover {
+      background: linear-gradient(180deg, var(--accent-hover) 0%, var(--accent-hover) 100%);
+    }
+    button.secondary {
+      flex: none;
+      padding: 0 10px;
+    }
+    button.warn {
+      flex: none;
+      padding: 0 10px;
+      background: #d97706;
+      color: #ffffff;
+      font-weight: 600;
+    }
+    button.warn:hover { background: #b45309; }
+    button.icon-action {
+      width: 31px;
+      padding: 0;
+      flex: none;
+      color: var(--muted-strong);
+    }
+    button.icon-action:hover { color: var(--text-strong); }
     button.sm {
-      flex: 0;
-      padding: 4px 9px;
-      font-size: 11px;
+      height: 21px;
+      padding: 0 7px;
+      font-size: 10.5px;
+      font-weight: 500;
+      border-radius: 6px;
+      flex: none;
+    }
+    button.full { width: 100%; height: 29px; font-size: 11.5px; border-radius: 7px; }
+
+    /* Unified Single Rounded Settings Surface (replaces 4 separate floating boxes) */
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
       white-space: nowrap;
     }
+    .panel-wrap {
+      padding: 0 13px 11px;
+    }
+    .settings-surface {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      background: var(--panel);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .tile {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      height: 35px;
+      padding: 0 10px;
+      cursor: pointer;
+      user-select: none;
+      transition: background 110ms ease;
+    }
+    .tile:hover { background: var(--panel-hover); }
+    .tile:nth-child(odd) { border-right: 1px solid var(--divider); }
+    .tile:nth-child(1),
+    .tile:nth-child(2) { border-bottom: 1px solid var(--divider); }
+    .row-label {
+      color: var(--text-strong);
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    :root[lang="en"] .row-label { font-size: 11px; }
+
+    /* Refined 26x15 Switch */
     .switch {
       position: relative;
       display: inline-block;
-      width: 36px;
-      height: 20px;
+      width: 26px;
+      height: 15px;
       flex: none;
     }
     .switch-input {
@@ -204,39 +298,113 @@
     .switch-slider::before {
       content: "";
       position: absolute;
-      width: 16px;
-      height: 16px;
+      width: 11px;
+      height: 11px;
       left: 2px;
       top: 2px;
       border-radius: 999px;
       background: var(--switch-knob);
-      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
-      transition: transform 150ms ease;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+      transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
     }
-    .switch-input:checked + .switch-slider {
-      background: #14b8a6;
+    .switch-input:checked + .switch-slider { background: var(--switch-on); }
+    .switch-input:checked + .switch-slider::before { transform: translateX(11px); }
+    .switch-input:focus-visible + .switch-slider { box-shadow: 0 0 0 2.5px var(--accent-ring); }
+
+    /* Clean Hairline Sections (Controlled Tabs + Advanced) */
+    .divider-section {
+      border-top: 1px solid var(--divider);
+      padding: 9px 13px;
     }
-    .switch-input:checked + .switch-slider::before {
-      transform: translateX(16px);
-    }
-    .tab-item {
+    .tabs-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 6px 8px;
-      background: var(--surface);
-      border: 1px solid var(--border);
+      min-height: 20px;
+    }
+    .section-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--muted-strong);
+      margin: 0;
+      white-space: nowrap;
+    }
+    .count-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 16px;
+      height: 15px;
+      padding: 0 4.5px;
+      border-radius: 999px;
+      background: var(--panel);
+      color: var(--muted-strong);
+      font-size: 10px;
+      font-weight: 650;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+    }
+    .tabs-empty-inline {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .tab-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-top: 7px;
+      max-height: 148px;
+      overflow-y: auto;
+    }
+    .tab-list:empty { display: none; margin-top: 0; }
+    .tab-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      min-height: 28px;
+      padding: 3px 4px 3px 7px;
+      background: var(--panel);
       border-radius: 7px;
-      margin-top: 6px;
+    }
+    .tab-info {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+      flex: 1;
+    }
+    .tab-group-pill {
+      flex: none;
+      max-width: 80px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      padding: 1.5px 5.5px;
+      border-radius: 999px;
+      background: var(--tag-bg);
+      color: var(--tag-text);
+      font-size: 9.5px;
+      font-weight: 600;
+      line-height: 1.2;
     }
     .tab-meta {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-      font-size: 12px;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-strong);
     }
-    .muted { color: var(--muted); font-size: 11.5px; }
+
+    /* Footer Advanced Disclosure */
     details.advanced summary {
       list-style: none;
       display: flex;
@@ -244,114 +412,144 @@
       justify-content: space-between;
       cursor: pointer;
       user-select: none;
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 600;
       color: var(--muted-strong);
-      padding: 2px 0;
+      min-height: 20px;
+      transition: color 120ms ease;
     }
+    details.advanced summary:hover { color: var(--text-strong); }
     details.advanced summary::-webkit-details-marker { display: none; }
-    details.advanced summary::after {
-      content: "▸";
-      font-size: 11px;
+    .adv-chevron {
+      width: 13px;
+      height: 13px;
       color: var(--muted);
-      transition: transform 140ms ease;
+      flex: none;
+      transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), color 120ms ease;
     }
-    details.advanced[open] summary::after {
+    details.advanced[open] .adv-chevron {
       transform: rotate(90deg);
+      color: var(--text-strong);
     }
     .adv-body {
-      margin-top: 10px;
+      margin-top: 9px;
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 7px;
     }
     .field-label {
       display: block;
-      font-size: 11px;
+      font-size: 10.5px;
+      font-weight: 500;
       color: var(--muted-strong);
-      margin-bottom: 4px;
+      margin-bottom: 3px;
     }
     input[type="text"], input[type="password"] {
       width: 100%;
+      height: 28px;
       background: var(--input-bg);
       border: 1px solid var(--border-strong);
       color: var(--input-text);
-      border-radius: 6px;
-      padding: 6px 8px;
-      font: 12px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+      border-radius: 7px;
+      padding: 0 8px;
+      font: 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+      outline: none;
+      transition: border-color 120ms ease, box-shadow 120ms ease;
+    }
+    input[type="text"]:focus, input[type="password"]:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2.5px var(--accent-ring);
     }
     .ext-id {
-      font: 11px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+      font: 10.5px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
       color: var(--muted);
       cursor: pointer;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      padding-top: 4px;
+      padding: 5px 8px;
+      border-radius: 7px;
+      background: var(--panel);
+      transition: background 120ms ease, color 120ms ease;
     }
-    .ext-id:hover { color: var(--text); }
+    .ext-id:hover { color: var(--text-strong); background: var(--panel-hover); }
     .ext-id-val {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      font-variant-numeric: tabular-nums;
     }
   </style>
 </head>
 <body>
-  <div class="header">
-    <div class="brand">
-      <span id="status-dot" class="dot"></span>
-      <span>BrowserPilot</span>
+  <div class="top">
+    <div class="header">
+      <div class="brand-group">
+        <span id="status-dot" class="dot"></span>
+        <span class="brand">BrowserPilot</span>
+        <span id="status-badge" class="status-text">未连接</span>
+      </div>
+      <div class="header-tools">
+        <button id="btn-lang" class="icon-ghost" type="button" title="Switch to English">EN</button>
+        <button id="btn-theme" class="icon-ghost square" type="button" title="切换深色 / 浅色外观" aria-label="切换深色 / 浅色外观">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+        </button>
+      </div>
     </div>
-    <div class="header-tools">
-      <button id="btn-lang" class="chip-btn" title="Switch to English">EN</button>
-      <button id="btn-theme" class="chip-btn" title="切换深色 / 浅色外观">深色</button>
-      <span id="status-badge" class="badge">未连接</span>
+
+    <div class="action-row">
+      <button id="btn-sidepanel" class="primary" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+        <span class="btn-label">侧边栏</span>
+      </button>
+      <button id="btn-pause" class="secondary" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="9" y1="5" x2="9" y2="19"/><line x1="15" y1="5" x2="15" y2="19"/></svg>
+        <span class="btn-label">暂停</span>
+      </button>
+      <button id="btn-reconnect" class="icon-action" type="button" title="重连" aria-label="重连">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+      </button>
     </div>
   </div>
 
-  <div class="section">
-    <div class="btn-row">
-      <button id="btn-pause">暂停</button>
-      <button id="btn-sidepanel" class="primary">侧边栏</button>
-      <button id="btn-reconnect">重连</button>
+  <span id="lbl-settings" class="sr-only">基础设置</span>
+  <div class="panel-wrap">
+    <div class="settings-surface">
+      <label id="row-auto-attach" class="tile">
+        <span id="lbl-auto-attach" class="row-label">自动接管</span>
+        <span class="switch"><input id="opt-auto-attach" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
+      </label>
+      <label id="row-highlights" class="tile">
+        <span id="lbl-highlights" class="row-label">操作提示</span>
+        <span class="switch"><input id="opt-highlights" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
+      </label>
+      <label id="row-cursor" class="tile">
+        <span id="lbl-cursor" class="row-label">虚拟光标</span>
+        <span class="switch"><input id="opt-cursor" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
+      </label>
+      <label id="row-groups" class="tile">
+        <span id="lbl-groups" class="row-label">标签分组</span>
+        <span class="switch"><input id="opt-groups" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
+      </label>
     </div>
   </div>
 
-  <div class="section">
-    <div class="section-head">
-      <span id="lbl-settings" class="section-title">基础设置</span>
+  <div class="divider-section">
+    <div class="tabs-head">
+      <span class="section-title"><span id="lbl-attached-tabs">受控标签页</span><span id="tab-count" class="count-pill">0</span></span>
+      <span id="tabs-empty-hint" class="tabs-empty-inline">按需自动接管</span>
+      <button id="btn-detach-all" class="sm" type="button" style="display:none">全部断开</button>
     </div>
-    <label id="row-auto-attach" class="row">
-      <span id="lbl-auto-attach" class="row-label">自动接管</span>
-      <span class="switch"><input id="opt-auto-attach" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
-    </label>
-    <label id="row-highlights" class="row">
-      <span id="lbl-highlights" class="row-label">操作提示</span>
-      <span class="switch"><input id="opt-highlights" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
-    </label>
-    <label id="row-cursor" class="row">
-      <span id="lbl-cursor" class="row-label">虚拟光标</span>
-      <span class="switch"><input id="opt-cursor" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
-    </label>
-    <label id="row-groups" class="row">
-      <span id="lbl-groups" class="row-label">标签分组</span>
-      <span class="switch"><input id="opt-groups" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
-    </label>
+    <div id="tab-list" class="tab-list"></div>
   </div>
 
-  <div class="section">
-    <div class="section-head">
-      <span class="section-title"><span id="lbl-attached-tabs">受控标签页</span> (<span id="tab-count">0</span>)</span>
-      <button id="btn-detach-all" class="sm">全部断开</button>
-    </div>
-    <div id="tab-list"><div class="muted">暂无受控标签页，AI 会在需要时自动接管。</div></div>
-  </div>
-
-  <div class="section">
+  <div class="divider-section">
     <details class="advanced">
-      <summary id="lbl-advanced">高级设置</summary>
+      <summary>
+        <span id="lbl-advanced">高级设置</span>
+        <svg class="adv-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+      </summary>
       <div class="adv-body">
         <div>
           <label id="lbl-blocked-domains" class="field-label" for="inp-blocked-domains">禁止接管的域名</label>
@@ -365,8 +563,8 @@
           <label id="lbl-auth-token" class="field-label" for="inp-auth-token">访问令牌（选填）</label>
           <input id="inp-auth-token" type="password" placeholder="原生模式自动认证，通常留空" />
         </div>
-        <div class="btn-row">
-          <button id="btn-save-settings">保存设置</button>
+        <div>
+          <button id="btn-save-settings" class="full" type="button">保存设置</button>
         </div>
         <div id="ext-id-row" class="ext-id" title="点击复制">
           <span id="lbl-ext-id">扩展 ID</span>

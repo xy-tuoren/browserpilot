@@ -6,162 +6,426 @@
   <style>
     :root {
       color-scheme: dark;
-      --bg: #0b1120;
-      --surface: #0f172a;
-      --border: #1e293b;
-      --border-strong: #334155;
-      --text: #e2e8f0;
-      --text-strong: #f8fafc;
-      --detail: #cbd5e1;
-      --muted: #64748b;
-      --muted-strong: #94a3b8;
-      --btn-bg: #1e293b;
-      --pill-bg: #1e293b;
-      --pill-text: #94a3b8;
-      --pill-on-bg: rgba(20, 184, 166, 0.18);
+      --bg: #0f131a;
+      --surface: #171d26;
+      --surface-elevated: #1c2430;
+      --surface-subtle: rgba(255, 255, 255, 0.038);
+      --surface-hover: rgba(255, 255, 255, 0.068);
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.13);
+      --divider: rgba(255, 255, 255, 0.06);
+      --text: #dce3ec;
+      --text-strong: #f5f7fa;
+      --detail: #c2ccd9;
+      --muted: #7f8b9c;
+      --muted-strong: #a7b3c4;
+      --btn-bg: rgba(255, 255, 255, 0.045);
+      --btn-hover: rgba(255, 255, 255, 0.085);
+      --btn-border-hover: rgba(255, 255, 255, 0.2);
+      --pill-bg: rgba(255, 255, 255, 0.07);
+      --pill-text: #9aa7b8;
+      --pill-on-bg: rgba(20, 184, 166, 0.14);
+      --pill-on-border: rgba(45, 212, 191, 0.26);
       --pill-on-text: #2dd4bf;
-      --accent: #2dd4bf;
+      --pill-warn-bg: rgba(245, 158, 11, 0.14);
+      --pill-warn-border: rgba(251, 191, 36, 0.28);
+      --pill-warn-text: #fbbf24;
+      --accent: #14b8a6;
+      --accent-solid: #0d9488;
+      --accent-top: #14a89b;
+      --accent-hover: #14b8a6;
+      --accent-soft: rgba(20, 184, 166, 0.2);
       --ok: #34d399;
       --err: #f87171;
+      --err-soft: rgba(248, 113, 113, 0.13);
+      --err-border: rgba(248, 113, 113, 0.28);
       --info: #38bdf8;
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.24), 0 4px 12px rgba(0, 0, 0, 0.14);
+      --shadow-btn: 0 1px 2px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+      --shadow-accent: 0 2px 6px rgba(13, 148, 136, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+      --shadow-composer: 0 2px 10px rgba(0, 0, 0, 0.28);
+      --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
+      --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239aa7b8' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
     }
     :root[data-theme="light"] {
       color-scheme: light;
-      --bg: #f8fafc;
+      --bg: #f5f6f8;
       --surface: #ffffff;
-      --border: #e2e8f0;
-      --border-strong: #cbd5e1;
-      --text: #1e293b;
+      --surface-elevated: #ffffff;
+      --surface-subtle: rgba(15, 23, 42, 0.034);
+      --surface-hover: rgba(15, 23, 42, 0.058);
+      --border: rgba(15, 23, 42, 0.075);
+      --border-strong: rgba(15, 23, 42, 0.115);
+      --divider: rgba(15, 23, 42, 0.058);
+      --text: #2c3545;
       --text-strong: #0f172a;
-      --detail: #334155;
-      --muted: #64748b;
-      --muted-strong: #475569;
+      --detail: #3c4759;
+      --muted: #6e788a;
+      --muted-strong: #4b5567;
       --btn-bg: #ffffff;
-      --pill-bg: #e2e8f0;
-      --pill-text: #475569;
-      --pill-on-bg: #ccfbf1;
+      --btn-hover: #f7f8fa;
+      --btn-border-hover: rgba(15, 23, 42, 0.18);
+      --pill-bg: rgba(15, 23, 42, 0.058);
+      --pill-text: #4b5567;
+      --pill-on-bg: rgba(13, 148, 136, 0.1);
+      --pill-on-border: rgba(13, 148, 136, 0.2);
       --pill-on-text: #0f766e;
+      --pill-warn-bg: rgba(217, 119, 6, 0.11);
+      --pill-warn-border: rgba(217, 119, 6, 0.22);
+      --pill-warn-text: #b45309;
       --accent: #0d9488;
+      --accent-solid: #0d9488;
+      --accent-top: #12a396;
+      --accent-hover: #0f766e;
+      --accent-soft: rgba(13, 148, 136, 0.13);
       --ok: #059669;
       --err: #dc2626;
+      --err-soft: rgba(220, 38, 38, 0.09);
+      --err-border: rgba(220, 38, 38, 0.2);
       --info: #0284c7;
+      --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.038), 0 4px 12px rgba(15, 23, 42, 0.028);
+      --shadow-btn: 0 1px 2px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+      --shadow-accent: 0 2px 6px rgba(13, 148, 136, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+      --shadow-composer: 0 2px 10px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+      --shadow-popover: 0 10px 28px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+      --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%234b5567' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
     }
+
     * { box-sizing: border-box; }
+    *::-webkit-scrollbar { width: 5px; height: 5px; }
+    *::-webkit-scrollbar-track { background: transparent; }
+    *::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
+    *::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+
     body {
       margin: 0;
       background: var(--bg);
       color: var(--text);
-      font: 13px/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
+      font: 13px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
       display: flex;
       flex-direction: column;
       height: 100vh;
       overflow: hidden;
-      transition: background 140ms ease, color 140ms ease;
+      transition: background 160ms ease, color 160ms ease;
     }
-    header {
-      padding: 10px 12px;
+
+    /* Unified Top Chrome (Header + Toolbar + Tabs share ONE clean surface) */
+    .chrome-top {
       background: var(--surface);
       border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    header {
+      height: 44px;
+      padding: 0 13px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      flex-shrink: 0;
     }
-    .header-right { display: flex; align-items: center; gap: 6px; }
-    .title { font-weight: 650; font-size: 13.5px; color: var(--text-strong); white-space: nowrap; }
-    .pill {
-      font: 600 11px/1 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
-      padding: 4px 8px;
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
       border-radius: 999px;
-      background: var(--pill-bg);
-      color: var(--pill-text);
+      background: var(--muted);
+      flex: none;
+      transition: background 160ms ease, box-shadow 160ms ease;
+    }
+    .dot.on {
+      background: #14b8a6;
+      box-shadow: 0 0 0 3px var(--pill-on-bg);
+    }
+    .dot.paused {
+      background: #f59e0b;
+      box-shadow: 0 0 0 3px var(--pill-warn-bg);
+    }
+    .title {
+      font-weight: 650;
+      font-size: 13.5px;
+      line-height: 1;
+      letter-spacing: -0.02em;
+      color: var(--text-strong);
       white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
-    .pill.on { background: var(--pill-on-bg); color: var(--pill-on-text); }
+    .header-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex: none;
+    }
+
+    /* Whisper-Soft 24px Header Pills */
+    .pill,
+    button.theme-btn {
+      height: 24px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 999px;
+      font: 600 11px/1 inherit;
+      white-space: nowrap;
+      flex: none;
+    }
+    .pill {
+      padding: 0 9px;
+      background: var(--pill-bg);
+      border: 1px solid transparent;
+      color: var(--pill-text);
+      font-variant-numeric: tabular-nums;
+      margin-left: 2px;
+      cursor: pointer;
+      transition: filter 120ms ease;
+    }
+    .pill:hover { filter: brightness(0.96); }
+    .pill.on {
+      background: var(--pill-on-bg);
+      border-color: var(--pill-on-border);
+      color: var(--pill-on-text);
+    }
+    .pill.paused {
+      background: var(--pill-warn-bg);
+      border-color: var(--pill-warn-border);
+      color: var(--pill-warn-text);
+    }
+    button.theme-btn {
+      padding: 0 8px;
+      border: 1px solid transparent;
+      background: var(--surface-subtle);
+      color: var(--muted-strong);
+      box-shadow: none;
+    }
+    button.theme-btn:hover:not(:disabled) {
+      color: var(--text-strong);
+      border-color: var(--border);
+      background: var(--surface-hover);
+    }
+
+    /* Equal 3-Column Action Toolbar (seamless inside chrome-top) */
     .toolbar {
-      padding: 8px 12px;
-      display: flex;
-      gap: 6px;
-      border-bottom: 1px solid var(--border);
-      flex-shrink: 0;
+      padding: 2px 12px 9px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 7px;
     }
+    .toolbar button {
+      height: 31px;
+      font-size: 12px;
+      padding: 0 8px;
+      border-radius: 9px;
+    }
+
+    /* Delicate Tab Bar */
     .tabs {
       display: flex;
-      border-bottom: 1px solid var(--border);
-      background: var(--surface);
+      align-items: center;
       padding: 0 8px;
-      gap: 2px;
+      gap: 1px;
+      border-top: 1px solid var(--divider);
       overflow-x: auto;
       scrollbar-width: none;
-      flex-shrink: 0;
     }
     .tabs::-webkit-scrollbar { display: none; }
     .tab-btn {
+      position: relative;
+      height: 36px;
       background: transparent;
       border: 0;
-      border-bottom: 2px solid transparent;
       border-radius: 0;
-      color: var(--muted-strong);
-      padding: 8px 8px;
+      box-shadow: none;
+      color: var(--muted);
+      padding: 0 7px;
       font-size: 12px;
-      font-weight: 600;
+      font-weight: 500;
+      gap: 4px;
       flex-shrink: 0;
+      transition: color 130ms ease;
     }
-    .tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); }
+    .tab-btn:hover:not(:disabled) {
+      background: transparent;
+      color: var(--text-strong);
+    }
+    .tab-btn:active:not(:disabled) { transform: none; }
+    .tab-btn.active {
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .tab-btn.active::after {
+      content: "";
+      position: absolute;
+      left: 7px;
+      right: 7px;
+      bottom: 0;
+      height: 2px;
+      border-radius: 999px;
+      background: var(--accent);
+    }
+    .tab-btn.has-dot {
+      padding-right: 11px;
+    }
+    .tab-btn.has-dot::before {
+      content: "";
+      position: absolute;
+      top: 9px;
+      right: 4px;
+      width: 5px;
+      height: 5px;
+      border-radius: 999px;
+      background: var(--accent);
+    }
+    .tab-btn.has-dot.dot-rec::before {
+      background: var(--err);
+    }
+    .tab-count {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 16px;
+      height: 15px;
+      padding: 0 4.5px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 650;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+      background: var(--err-soft);
+      color: var(--err);
+    }
+    .tab-count.is-zero { display: none; }
+    .tab-btn.net-tab .tab-count {
+      background: var(--pill-bg);
+      color: var(--muted-strong);
+    }
+    .tab-btn.net-tab .tab-count.has-items {
+      background: var(--pill-warn-bg);
+      color: var(--pill-warn-text);
+    }
+
+    /* Base Buttons */
     button {
       cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 32px;
       border: 1px solid var(--border-strong);
       background: var(--btn-bg);
       color: var(--text-strong);
-      font: 500 12px/1.2 inherit;
-      padding: 6px 10px;
-      border-radius: 7px;
+      font: 500 12px/1 inherit;
+      padding: 0 10px;
+      border-radius: 9px;
+      box-shadow: var(--shadow-btn);
       white-space: nowrap;
+      transition: background 130ms ease, border-color 130ms ease, color 130ms ease, box-shadow 130ms ease, transform 90ms ease;
     }
-    button:disabled { opacity: 0.55; cursor: not-allowed; }
-    button.theme-btn {
-      padding: 3px 7px;
-      font-size: 11px;
-      border-radius: 999px;
-      color: var(--muted-strong);
+    button:active:not(:disabled) { transform: scale(0.985); }
+    button svg { width: 13px; height: 13px; flex: none; opacity: 0.78; }
+    button:hover:not(:disabled) { background: var(--btn-hover); border-color: var(--btn-border-hover); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    button:disabled { opacity: 0.48; cursor: not-allowed; }
+    button.primary {
+      background: linear-gradient(180deg, var(--accent-top) 0%, var(--accent-solid) 100%);
+      border-color: rgba(13, 148, 136, 0.8);
+      color: #ffffff;
+      font-weight: 600;
+      box-shadow: var(--shadow-accent);
     }
-    button.primary { background: #0d9488; border-color: #14b8a6; color: #fff; }
-    button.danger { background: rgba(248, 113, 113, 0.16); border-color: rgba(248, 113, 113, 0.55); color: var(--err); }
-    button.active-pill { background: var(--pill-on-bg); border-color: var(--accent); color: var(--pill-on-text); }
-    button:hover:not(:disabled) { opacity: 0.92; }
-    .rec-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
-    .fmt-row { display: flex; align-items: center; gap: 4px; margin-bottom: 8px; flex-wrap: wrap; }
-    .fmt-btn { padding: 4px 8px; font-size: 11px; border-radius: 6px; }
+    button.primary svg { opacity: 0.96; }
+    button.primary:hover:not(:disabled) {
+      background: linear-gradient(180deg, var(--accent-hover) 0%, var(--accent-hover) 100%);
+      border-color: var(--accent-hover);
+    }
+    button.warn {
+      background: linear-gradient(180deg, #e5850b 0%, #d97706 100%);
+      border-color: #d97706;
+      color: #ffffff;
+      font-weight: 600;
+    }
+    button.warn:hover:not(:disabled) { background: #b45309; border-color: #b45309; }
+    button.danger {
+      background: var(--err-soft);
+      border-color: var(--err-border);
+      color: var(--err);
+      box-shadow: none;
+    }
+    button.danger:hover:not(:disabled) { border-color: var(--err); }
+    button.active-pill {
+      background: var(--pill-on-bg);
+      border-color: var(--pill-on-border);
+      color: var(--pill-on-text);
+      font-weight: 600;
+      box-shadow: none;
+    }
+    button.icon-btn {
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      border-radius: 9px;
+      flex: none;
+    }
+    button.icon-btn svg { width: 14px; height: 14px; }
+
+    /* Compact Buttons */
+    .fmt-btn {
+      height: 26px;
+      padding: 0 9px;
+      font-size: 11.5px;
+      border-radius: 8px;
+      border-color: var(--border);
+      box-shadow: none;
+    }
+    .rec-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; align-items: center; }
+    .rec-bar button { height: 29px; padding: 0 10px; font-size: 11.5px; border-radius: 8px; }
+    .fmt-row { display: flex; align-items: center; gap: 5px; margin-bottom: 8px; flex-wrap: wrap; }
     pre.code-out {
       margin: 0 0 12px;
-      padding: 9px 10px;
-      border-radius: 8px;
+      padding: 10px 12px;
+      border-radius: 12px;
       border: 1px solid var(--border);
       background: var(--surface);
       color: var(--text-strong);
-      font: 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+      font: 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
       overflow-x: auto;
       max-height: 240px;
       white-space: pre;
+      box-shadow: var(--shadow-card);
     }
     .step-del {
+      width: 24px;
+      height: 24px;
       border: 0;
       background: transparent;
+      box-shadow: none;
       color: var(--muted);
-      padding: 0 4px;
-      font-size: 14px;
+      padding: 0;
+      font-size: 15px;
       line-height: 1;
+      border-radius: 7px;
+      flex: none;
     }
-    .step-del:hover { color: var(--err); }
+    .step-del:hover:not(:disabled) {
+      background: var(--err-soft);
+      color: var(--err);
+    }
+
+    /* Main Scroll Area */
     main {
       flex: 1;
       min-height: 0;
       overflow-y: auto;
-      padding: 12px 14px;
+      padding: 12px;
       display: flex;
       flex-direction: column;
-      gap: 14px;
+      gap: 12px;
     }
     main.chat-mode {
       padding: 0;
@@ -170,82 +434,287 @@
     }
     h2 {
       margin: 0 0 8px;
-      font-size: 11px;
+      font-size: 11.5px;
       font-weight: 600;
-      letter-spacing: 0.03em;
+      letter-spacing: 0.01em;
       color: var(--muted);
     }
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 8px 10px;
-      margin-bottom: 6px;
+      border-radius: 12px;
+      padding: 10px 12px;
+      margin-bottom: 7px;
+      box-shadow: var(--shadow-card);
+    }
+    .card:last-child { margin-bottom: 0; }
+    .empty-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 15px 14px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.5;
+      box-shadow: var(--shadow-card);
     }
     .entry-head {
       display: flex;
       justify-content: space-between;
       align-items: center;
       gap: 8px;
-      font: 600 12px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+      font: 600 12px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .entry-head > span:first-child {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .ok { color: var(--ok); }
     .error { color: var(--err); }
     .info { color: var(--info); }
-    .time { color: var(--muted); font-weight: 400; font-size: 11px; }
-    .detail { margin-top: 4px; font-size: 12px; color: var(--detail); word-break: break-word; }
-    .muted { color: var(--muted); font-size: 12px; }
+    .time {
+      color: var(--muted);
+      font-weight: 400;
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      flex: none;
+    }
+    .detail { margin-top: 4px; font-size: 12px; color: var(--detail); word-break: break-word; line-height: 1.48; }
+    .muted { color: var(--muted); font-size: 12px; line-height: 1.5; }
     .section-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 6px;
+      gap: 8px;
+      min-height: 26px;
       margin-bottom: 8px;
+      padding: 0 2px;
     }
     .section-head h2 { margin: 0; }
-    .head-actions { display: flex; gap: 5px; align-items: center; }
+    .head-actions { display: flex; gap: 5px; align-items: center; flex: none; }
+
+    /* Concentric Segmented Controls (11px track -> 8px thumb) */
     .seg-group {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 6px;
-      margin-bottom: 8px;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 3px;
+      padding: 3px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      margin-bottom: 10px;
     }
-    .seg-group.four { grid-template-columns: repeat(4, 1fr); }
-    .seg-btn { padding: 6px 8px; font-size: 12px; text-align: center; }
-    .input-row { display: flex; gap: 6px; margin-bottom: 8px; }
+    .seg-group.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .seg-btn {
+      height: 28px;
+      padding: 0 6px;
+      font-size: 12px;
+      font-weight: 500;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--muted-strong);
+      box-shadow: none;
+    }
+    .seg-btn:hover:not(:disabled) {
+      background: transparent;
+      border-color: transparent;
+      color: var(--text-strong);
+    }
+    .seg-btn.active-pill {
+      background: var(--surface);
+      border-color: var(--border);
+      color: var(--text-strong);
+      font-weight: 600;
+      box-shadow: var(--shadow-btn);
+    }
+
+    /* Form Controls */
+    .input-row { display: flex; gap: 6px; margin-bottom: 8px; align-items: center; }
     input[type="text"], select, textarea {
       border: 1px solid var(--border-strong);
-      background: var(--bg);
+      background: var(--surface);
       color: var(--text-strong);
-      border-radius: 7px;
-      padding: 6px 9px;
-      font: 12px/1.35 inherit;
+      border-radius: 9px;
+      font: 12.5px/1.4 inherit;
       outline: none;
+      transition: border-color 130ms ease, box-shadow 130ms ease, background 130ms ease;
+    }
+    input[type="text"], select {
+      height: 32px;
+      padding: 0 10px;
+    }
+    select {
+      appearance: none;
+      -webkit-appearance: none;
+      padding-right: 28px;
+      background-image: var(--select-arrow);
+      background-repeat: no-repeat;
+      background-position: right 9px center;
+      cursor: pointer;
     }
     input[type="text"] { flex: 1; min-width: 0; }
-    input[type="text"]:focus, select:focus, textarea:focus { border-color: var(--accent); }
+    input[type="text"]:focus-visible, select:focus-visible {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2.5px var(--accent-soft);
+    }
+
     .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
     .chip {
       display: inline-flex;
       align-items: center;
       gap: 5px;
-      padding: 3px 8px;
+      height: 24px;
+      padding: 0 9px;
       border-radius: 999px;
-      font: 500 11.5px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+      font: 500 11.5px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
       background: var(--pill-bg);
       color: var(--text-strong);
-      border: 1px solid var(--border-strong);
+      border: 1px solid var(--border);
     }
-    .chip.blocked { border-color: rgba(248, 113, 113, 0.45); color: var(--err); }
-    .chip.allowed { border-color: rgba(52, 211, 153, 0.45); color: var(--ok); }
-    .chip button { border: 0; background: transparent; color: inherit; padding: 0 2px; font-size: 13px; line-height: 1; }
+    .chip.blocked { background: var(--err-soft); border-color: var(--err-border); color: var(--err); }
+    .chip.allowed { background: var(--pill-on-bg); border-color: var(--pill-on-border); color: var(--pill-on-text); }
+    .chip button {
+      height: auto;
+      border: 0;
+      background: transparent;
+      box-shadow: none;
+      color: inherit;
+      padding: 0 1px;
+      font-size: 13px;
+      line-height: 1;
+    }
     .sec-card {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 9px;
-      padding: 10px 11px;
+      border-radius: 13px;
+      padding: 12px 13px;
       margin-bottom: 10px;
+      box-shadow: var(--shadow-card);
     }
+    .sec-card:last-child { margin-bottom: 0; }
+
+    /* Compact 2x2 Preferences Matrix & Advanced Connection inside Settings Tab */
+    .pref-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .pref-tile {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      height: 36px;
+      padding: 0 11px;
+      cursor: pointer;
+      user-select: none;
+      transition: background 110ms ease;
+    }
+    .pref-tile:hover { background: var(--surface-hover); }
+    .pref-tile:nth-child(odd) { border-right: 1px solid var(--divider); }
+    .pref-tile:nth-child(1),
+    .pref-tile:nth-child(2) { border-bottom: 1px solid var(--divider); }
+    .pref-label {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-strong);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 28px;
+      height: 16px;
+      flex: none;
+    }
+    .switch-input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+      position: absolute;
+    }
+    .switch-slider {
+      position: absolute;
+      inset: 0;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.35);
+      transition: background 150ms ease;
+    }
+    .switch-slider::before {
+      content: "";
+      position: absolute;
+      width: 12px;
+      height: 12px;
+      left: 2px;
+      top: 2px;
+      border-radius: 999px;
+      background: #ffffff;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+      transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .switch-input:checked + .switch-slider { background: var(--accent); }
+    .switch-input:checked + .switch-slider::before { transform: translateX(12px); }
+    .switch-input:focus-visible + .switch-slider { box-shadow: 0 0 0 2.5px var(--accent-soft); }
+
+    details.adv-conn summary {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+      user-select: none;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted-strong);
+      min-height: 22px;
+    }
+    details.adv-conn summary:hover { color: var(--text-strong); }
+    details.adv-conn summary::-webkit-details-marker { display: none; }
+    .adv-chevron {
+      width: 14px;
+      height: 14px;
+      color: var(--muted);
+      transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    details.adv-conn[open] .adv-chevron { transform: rotate(90deg); }
+    .adv-conn-body {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--divider);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .field-label {
+      display: block;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--muted-strong);
+      margin-bottom: 4px;
+    }
+    .ext-id-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 9px;
+      border-radius: 8px;
+      background: var(--surface-subtle);
+      cursor: pointer;
+      font: 11px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: var(--muted);
+    }
+    .ext-id-row:hover { color: var(--text-strong); background: var(--surface-hover); }
+    .ext-id-val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
     /* Chat Tab */
     #chat-section {
@@ -255,7 +724,9 @@
       min-height: 0;
     }
     .chat-top {
-      padding: 8px 10px;
+      position: relative;
+      z-index: 20;
+      padding: 9px 12px 9px;
       border-bottom: 1px solid var(--border);
       background: var(--surface);
       display: flex;
@@ -263,23 +734,347 @@
       gap: 6px;
       flex-shrink: 0;
     }
-    .chat-agent-row { display: flex; gap: 5px; align-items: center; }
-    .chat-agent-row select { flex: 1; min-width: 0; padding: 5px 8px; }
-    .chat-ctx-row { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
-    .chat-tab-badge {
+    .select-with-icon {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+    }
+    .select-lead-icon {
+      position: absolute;
+      left: 9px;
+      width: 13px;
+      height: 13px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      pointer-events: none;
+      z-index: 1;
+    }
+    .select-lead-icon svg {
+      width: 13px;
+      height: 13px;
+    }
+    .chat-agent-row .select-lead-icon {
+      color: var(--accent);
+    }
+    .chat-agent-row,
+    .chat-history-row {
+      display: flex;
+      gap: 5px;
+      align-items: center;
+    }
+    .chat-agent-row select,
+    .chat-history-row select {
+      width: 100%;
+      min-width: 0;
+      height: 30px;
+      padding-left: 27px;
+      padding-right: 26px;
+      border-radius: 8px;
+      border-color: var(--border);
+      background-color: var(--surface-subtle);
+      background-position: right 8px center;
+      font-size: 12px;
+      box-shadow: none;
+    }
+    .chat-agent-row select {
+      font-weight: 560;
+      color: var(--text-strong);
+    }
+    .chat-history-row select {
+      font-weight: 500;
+      color: var(--text);
+    }
+    .chat-agent-row select:hover,
+    .chat-history-row select:hover {
+      background-color: var(--surface-hover);
+      border-color: var(--border-strong);
+    }
+    .chat-top .chat-icon-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      border-color: var(--border);
+      background: var(--surface-subtle);
+      color: var(--muted-strong);
+      box-shadow: none;
+    }
+    .chat-top .chat-icon-btn svg {
+      width: 13.5px;
+      height: 13.5px;
+    }
+    .chat-top .chat-icon-btn:hover:not(:disabled) {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+      color: var(--text-strong);
+    }
+    .chat-top .chat-del-btn:hover:not(:disabled) {
+      background: var(--err-soft);
+      border-color: var(--err-border);
+      color: var(--err);
+    }
+    .chat-agent-row #chat-new {
+      height: 30px;
+      padding: 0 10px;
+      font-size: 12px;
+      border-radius: 8px;
+      border-color: var(--border);
+      background: var(--surface-subtle);
+      box-shadow: none;
+      flex: none;
+    }
+    .chat-agent-row #chat-new:hover:not(:disabled) {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+    }
+
+    /* Aligned Compact Context & Permission Bar */
+    .chat-ctx-row {
+      display: flex;
+      gap: 5px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .chat-ctx-row .ctx-chip {
+      height: 26px;
+      padding: 0 8.5px;
+      gap: 4.5px;
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      border-radius: 7px;
+      border-color: var(--border);
+      background: var(--surface-subtle);
+      color: var(--muted-strong);
+      box-shadow: none;
+    }
+    .chat-ctx-row .ctx-chip svg {
+      width: 12px;
+      height: 12px;
+      opacity: 0.72;
+    }
+    .chat-ctx-row .ctx-chip:hover {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+      color: var(--text-strong);
+    }
+    .chat-ctx-row .ctx-chip.active-pill {
+      background: var(--pill-on-bg);
+      border-color: var(--pill-on-border);
+      color: var(--pill-on-text);
+    }
+    .chat-ctx-row .ctx-chip.active-pill svg {
+      opacity: 0.95;
+    }
+    .chat-ctx-row .ctx-chip.err-chip:not(.active-pill) svg {
+      color: var(--err);
+      opacity: 0.85;
+    }
+    .perm-select-wrap {
+      position: relative;
+      margin-left: auto;
+      display: inline-flex;
+    }
+    .chat-ctx-row .ctx-chip.perm-chip {
+      padding: 0 7.5px 0 8.5px;
+      gap: 4.5px;
+      font-weight: 500;
+      box-shadow: none;
+    }
+    .perm-chip-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 12px;
+      height: 12px;
+      flex: none;
+    }
+    .perm-chip-icon svg {
+      width: 12px;
+      height: 12px;
+      opacity: 0.95;
+    }
+    .perm-chevron {
+      width: 11px;
+      height: 11px;
+      opacity: 0.65;
+      flex: none;
+      transition: transform 0.16s ease, opacity 0.16s ease;
+    }
+    .perm-chip[aria-expanded="true"] .perm-chevron {
+      transform: rotate(180deg);
+      opacity: 0.95;
+    }
+    .chat-ctx-row .ctx-chip.mode-browser {
+      background: var(--surface-subtle);
+      border-color: var(--border);
+      color: var(--text);
+    }
+    .chat-ctx-row .ctx-chip.mode-browser .perm-chip-icon {
+      color: var(--accent);
+    }
+    .chat-ctx-row .ctx-chip.mode-browser:hover {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+      color: var(--text-strong);
+    }
+    .chat-ctx-row .ctx-chip.mode-ask {
+      background: var(--pill-warn-bg);
+      border-color: var(--pill-warn-border);
+      color: var(--pill-warn-text);
+    }
+    .chat-ctx-row .ctx-chip.mode-ask:hover {
+      border-color: var(--pill-warn-text);
+      color: var(--pill-warn-text);
+    }
+    .chat-ctx-row .ctx-chip.mode-auto,
+    .chat-ctx-row .ctx-chip.danger {
+      background: var(--err-soft);
+      border-color: var(--err-border);
+      color: var(--err);
+    }
+    .chat-ctx-row .ctx-chip.mode-auto:hover {
+      border-color: var(--err);
+      color: var(--err);
+    }
+    .perm-menu {
+      position: absolute;
+      top: calc(100% + 6px);
+      right: 0;
+      width: 254px;
+      padding: 5px;
+      border-radius: 13px;
+      background: var(--surface-elevated);
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--shadow-popover);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      z-index: 60;
+    }
+    .perm-menu-head {
+      padding: 4px 8px 5px;
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--muted);
+      letter-spacing: 0.01em;
+    }
+    .perm-opt {
+      width: 100%;
+      height: auto;
+      padding: 7px 8px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      background: transparent;
+      box-shadow: none;
+      display: flex;
+      align-items: flex-start;
+      justify-content: flex-start;
+      gap: 8px;
+      text-align: left;
+      font-weight: 400;
+    }
+    .perm-opt:hover {
+      background: var(--surface-hover);
+      border-color: transparent;
+      transform: none;
+    }
+    .perm-opt.active {
+      background: var(--surface-subtle);
+      border-color: var(--border);
+    }
+    .perm-opt-icon {
+      width: 15px;
+      height: 15px;
+      margin-top: 1.5px;
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .perm-opt-icon svg {
+      width: 14px;
+      height: 14px;
+    }
+    .perm-opt-icon.tone-browser { color: var(--accent); }
+    .perm-opt-icon.tone-ask { color: var(--pill-warn-text); }
+    .perm-opt-icon.tone-auto { color: var(--err); }
+    .perm-opt-body {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 1.5px;
+    }
+    .perm-opt-title {
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.25;
+      color: var(--text-strong);
+    }
+    .perm-opt-desc {
       font-size: 11px;
+      line-height: 1.35;
+      color: var(--muted);
+      white-space: normal;
+    }
+    .perm-opt-check {
+      width: 14px;
+      height: 14px;
+      margin-top: 1.5px;
+      flex: none;
+      color: var(--accent);
+      opacity: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .perm-opt-check svg {
+      width: 13px;
+      height: 13px;
+    }
+    .perm-opt.active .perm-opt-check {
+      opacity: 1;
+    }
+
+    /* Quiet Borderless Active Page Strip */
+    .chat-page-bar {
+      display: none;
+      align-items: center;
+      gap: 6.5px;
+      padding: 4px 9px;
+      border-radius: 7px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--divider);
+      min-height: 25px;
+    }
+    .chat-page-bar.visible { display: flex; }
+    .chat-page-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--accent);
+      box-shadow: 0 0 0 2.5px var(--pill-on-bg);
+      flex: none;
+    }
+    .chat-tab-badge {
+      font-size: 11.5px;
+      line-height: 1.25;
       color: var(--muted-strong);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-      max-width: 150px;
-      margin-left: auto;
+      flex: 1;
+      min-width: 0;
     }
+
     .chat-banner {
-      padding: 8px 10px;
+      padding: 8px 12px;
       font-size: 12px;
-      background: rgba(248, 113, 113, 0.12);
-      border-bottom: 1px solid rgba(248, 113, 113, 0.3);
+      background: var(--err-soft);
+      border-bottom: 1px solid var(--err-border);
       color: var(--err);
       flex-shrink: 0;
     }
@@ -287,56 +1082,126 @@
       flex: 1;
       min-height: 0;
       overflow-y: auto;
-      padding: 10px 12px;
+      padding: 14px 12px 10px;
       display: flex;
       flex-direction: column;
       gap: 10px;
     }
+
+    /* Refined Concentric Welcome Card (16px outer -> 11px prompt items) */
     .chat-welcome {
       margin: auto 0;
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 14px 12px;
+      border-radius: 16px;
+      padding: 16px;
+      box-shadow: var(--shadow-card);
     }
-    .chat-welcome-title { font-weight: 650; font-size: 13.5px; color: var(--text-strong); margin-bottom: 6px; }
-    .chat-quick-prompts { display: flex; flex-direction: column; gap: 6px; }
+    .chat-welcome-head {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      margin-bottom: 7px;
+    }
+    .chat-welcome-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 9px;
+      background: var(--pill-on-bg);
+      color: var(--pill-on-text);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+    }
+    .chat-welcome-icon svg { width: 15px; height: 15px; }
+    .chat-welcome-title {
+      font-weight: 650;
+      font-size: 14px;
+      color: var(--text-strong);
+      letter-spacing: -0.015em;
+    }
+    .chat-welcome-desc {
+      font-size: 12px;
+      line-height: 1.58;
+      color: var(--muted);
+      margin-bottom: 13px;
+    }
+    .chat-quick-prompts {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
     .quick-chip {
+      height: auto;
+      min-height: 38px;
+      width: 100%;
+      justify-content: space-between;
       text-align: left;
       white-space: normal;
-      padding: 7px 10px;
-      font-size: 12px;
-      background: var(--bg);
-      border: 1px solid var(--border-strong);
+      padding: 9px 12px;
+      font-size: 12.5px;
+      font-weight: 500;
+      line-height: 1.35;
+      color: var(--text-strong);
+      background: var(--surface-subtle);
+      border: 1px solid transparent;
+      border-radius: 11px;
+      box-shadow: none;
     }
-    .quick-chip:hover { border-color: var(--accent); color: var(--accent); }
+    .quick-chip svg {
+      width: 13px;
+      height: 13px;
+      color: var(--muted);
+      opacity: 0.6;
+      transition: transform 140ms ease, color 140ms ease, opacity 140ms ease;
+    }
+    .quick-chip:hover {
+      background: var(--surface-hover);
+      border-color: var(--border);
+      color: var(--text-strong);
+    }
+    .quick-chip:hover svg {
+      color: var(--accent);
+      opacity: 1;
+      transform: translateX(2px);
+    }
+
+    /* Chat Bubbles */
     .chat-msg { display: flex; flex-direction: column; }
     .chat-msg.user { align-items: flex-end; }
     .chat-msg.assistant { align-items: stretch; }
     .chat-bubble {
-      border-radius: 10px;
-      padding: 8px 10px;
+      border-radius: 14px;
+      padding: 9px 12px;
       font-size: 12.5px;
-      line-height: 1.5;
+      line-height: 1.58;
       word-break: break-word;
     }
     .chat-bubble.user {
       max-width: 88%;
+      border-bottom-right-radius: 5px;
       background: var(--pill-on-bg);
-      border: 1px solid rgba(45, 212, 191, 0.35);
+      border: 1px solid var(--pill-on-border);
       color: var(--text-strong);
     }
     .chat-bubble.assistant {
       background: var(--surface);
       border: 1px solid var(--border);
       color: var(--text);
+      box-shadow: var(--shadow-card);
     }
-    .chat-meta { font-size: 10.5px; color: var(--muted); margin-bottom: 4px; }
+    .chat-meta {
+      font-size: 10.5px;
+      color: var(--muted);
+      margin-bottom: 5px;
+      font-variant-numeric: tabular-nums;
+    }
     .chat-thinking {
-      background: var(--bg);
-      border: 1px dashed var(--border-strong);
-      border-radius: 7px;
-      padding: 4px 8px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 5px 9px;
       margin-bottom: 6px;
       font-size: 11.5px;
       color: var(--muted-strong);
@@ -345,112 +1210,167 @@
     .chat-thinking summary::-webkit-details-marker { display: none; }
     .chat-thinking-body {
       margin: 6px 0 2px;
-      padding: 6px;
-      border-radius: 5px;
+      padding: 7px 9px;
+      border-radius: 7px;
       background: var(--surface);
-      font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+      font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
       white-space: pre-wrap;
       max-height: 140px;
       overflow-y: auto;
       color: var(--muted-strong);
     }
-    .chat-tools { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
+    .chat-tools { display: flex; flex-direction: column; gap: 5px; margin-bottom: 6px; }
     .chat-tool {
-      background: var(--bg);
+      background: var(--surface-subtle);
       border: 1px solid var(--border);
-      border-radius: 7px;
-      padding: 4px 8px;
+      border-radius: 9px;
+      padding: 5px 9px;
       font-size: 11.5px;
     }
     .chat-tool summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 5px; }
     .chat-tool summary::-webkit-details-marker { display: none; }
-    .tool-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-strong); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tool-name {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: var(--text-strong);
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     .tool-detail {
       margin: 6px 0 2px;
-      padding: 6px;
-      border-radius: 5px;
+      padding: 7px 9px;
+      border-radius: 7px;
       background: var(--surface);
-      font: 11px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
+      font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
       white-space: pre-wrap;
       max-height: 140px;
       overflow-y: auto;
       color: var(--detail);
     }
     .chat-perm-card {
-      background: rgba(56, 189, 248, 0.1);
-      border: 1px solid rgba(56, 189, 248, 0.4);
-      border-radius: 8px;
-      padding: 8px 9px;
+      background: rgba(56, 189, 248, 0.08);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      border-radius: 11px;
+      padding: 9px 11px;
       margin: 6px 0;
     }
     .chat-perm-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
-    .chat-h { font-weight: 650; color: var(--text-strong); margin: 4px 0 2px; }
+    .chat-perm-actions button { height: 28px; padding: 0 11px; font-size: 11.5px; border-radius: 8px; }
+    .chat-h { font-weight: 650; color: var(--text-strong); margin: 5px 0 2px; }
     .chat-li { padding-left: 6px; }
     .chat-inline-code {
-      padding: 1px 4px;
-      border-radius: 4px;
-      background: var(--bg);
+      padding: 1.5px 5px;
+      border-radius: 5px;
+      background: var(--surface-subtle);
       font: 11.5px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
     }
     .chat-code {
       margin: 6px 0;
-      padding: 7px 8px;
-      border-radius: 6px;
+      padding: 8px 10px;
+      border-radius: 9px;
       background: var(--bg);
       border: 1px solid var(--border);
       overflow-x: auto;
-      font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+      font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
     }
+
+    /* Floating Tactile Composer Dock (15px outer -> 9px send pill, no hard cut line) */
     .chat-composer-wrap {
       position: relative;
-      border-top: 1px solid var(--border);
-      background: var(--surface);
-      padding: 8px 10px;
+      background: var(--bg);
+      padding: 6px 12px 12px;
       flex-shrink: 0;
     }
     .slash-pop {
       position: absolute;
-      left: 10px;
-      right: 10px;
-      bottom: calc(100% + 4px);
+      left: 12px;
+      right: 12px;
+      bottom: calc(100% + 2px);
       background: var(--surface);
       border: 1px solid var(--border-strong);
-      border-radius: 8px;
+      border-radius: 12px;
       padding: 4px;
       display: none;
       flex-direction: column;
       gap: 2px;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.22);
       z-index: 10;
     }
     .slash-item {
+      height: auto;
       border: 0;
       background: transparent;
+      box-shadow: none;
       display: flex;
       justify-content: space-between;
       align-items: center;
       gap: 8px;
-      padding: 6px 8px;
-      border-radius: 6px;
+      padding: 7px 10px;
+      border-radius: 8px;
       text-align: left;
     }
-    .slash-item:hover { background: var(--bg); }
-    .chat-composer { display: flex; gap: 6px; align-items: flex-end; }
-    .chat-composer textarea {
-      flex: 1;
-      min-width: 0;
-      resize: none;
-      min-height: 36px;
-      max-height: 110px;
-      padding: 7px 9px;
+    .slash-item:hover:not(:disabled) { background: var(--surface-subtle); }
+    .chat-composer {
+      display: flex;
+      flex-direction: column;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 15px;
+      padding: 10px 10px 8px 12px;
+      box-shadow: var(--shadow-composer);
+      transition: border-color 150ms ease, box-shadow 150ms ease;
     }
-    .chat-history-row { display: flex; gap: 5px; align-items: center; }
-    .chat-history-row select { flex: 1; min-width: 0; padding: 4px 7px; font-size: 11.5px; }
+    .chat-composer:focus-within {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-composer);
+    }
+    .chat-composer textarea {
+      width: 100%;
+      border: 0;
+      background: transparent;
+      box-shadow: none;
+      resize: none;
+      min-height: 22px;
+      max-height: 112px;
+      padding: 0 2px 0 0;
+      margin: 0;
+      font-size: 12.5px;
+      line-height: 1.5;
+      overflow-y: hidden;
+    }
+    .chat-composer textarea::placeholder {
+      color: var(--muted);
+    }
+    .chat-composer-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .composer-hint {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .composer-send {
+      height: 28px;
+      padding: 0 11px;
+      border-radius: 9px;
+      font-size: 12px;
+      gap: 4px;
+      flex: none;
+    }
+    .composer-send svg { width: 12.5px; height: 12.5px; }
+
     .chat-attachments {
       display: none;
       flex-wrap: wrap;
       gap: 5px;
-      margin-bottom: 6px;
+      margin-bottom: 7px;
     }
     .inline-save-bar {
       display: none;
@@ -460,9 +1380,10 @@
       padding: 6px 8px;
       background: var(--surface);
       border: 1px solid var(--border-strong);
-      border-radius: 8px;
+      border-radius: 11px;
+      box-shadow: var(--shadow-card);
     }
-    .inline-save-bar input { flex: 1; min-width: 0; padding: 5px 8px; }
+    .inline-save-bar input { flex: 1; min-width: 0; height: 28px; padding: 0 9px; border-radius: 7px; }
     .form-error {
       margin-top: 6px;
       font-size: 11.5px;
@@ -471,10 +1392,10 @@
     }
     .wf-output {
       margin-top: 6px;
-      background: var(--bg);
+      background: var(--surface-subtle);
       border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 4px 7px;
+      border-radius: 8px;
+      padding: 5px 9px;
       font-size: 11px;
     }
     .wf-output summary { cursor: pointer; color: var(--muted-strong); }
@@ -484,13 +1405,13 @@
       word-break: break-word;
       max-height: 150px;
       overflow-y: auto;
-      font: 11px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
+      font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
       color: var(--detail);
     }
     .chat-actions-row {
       margin-top: 8px;
-      padding-top: 6px;
-      border-top: 1px dashed var(--border);
+      padding-top: 7px;
+      border-top: 1px solid var(--divider);
       display: flex;
       flex-direction: column;
       gap: 6px;
@@ -500,51 +1421,100 @@
       gap: 5px;
       align-items: center;
     }
-    .chat-save-inline input { flex: 1; min-width: 0; padding: 4px 7px; font-size: 11.5px; }
+    .chat-save-inline input { flex: 1; min-width: 0; height: 28px; padding: 0 8px; font-size: 11.5px; border-radius: 7px; }
   </style>
 </head>
 <body>
-  <header>
-    <div id="sp-title" class="title">BrowserPilot 助手</div>
-    <div class="header-right">
-      <button id="sp-lang" class="theme-btn" title="Switch to English">EN</button>
-      <button id="sp-theme" class="theme-btn" title="切换深色 / 浅色外观">深色</button>
-      <span id="sp-status" class="pill">未连接</span>
+  <div class="chrome-top">
+    <header>
+      <div class="brand">
+        <span id="sp-dot" class="dot"></span>
+        <div id="sp-title" class="title">BrowserPilot 助手</div>
+      </div>
+      <div class="header-right">
+        <button id="sp-lang" class="theme-btn" type="button" title="Switch to English">EN</button>
+        <button id="sp-theme" class="theme-btn" type="button" title="切换深色 / 浅色外观">深色</button>
+        <span id="sp-status" class="pill">未连接</span>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <button id="sp-pick" class="primary" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>
+        <span class="btn-label">选取元素</span>
+      </button>
+      <button id="sp-pause" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="9" y1="5" x2="9" y2="19"/><line x1="15" y1="5" x2="15" y2="19"/></svg>
+        <span class="btn-label">暂停</span>
+      </button>
+      <button id="sp-detach-all" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        <span class="btn-label">全部断开</span>
+      </button>
     </div>
-  </header>
 
-  <div class="toolbar">
-    <button id="sp-pick" class="primary">选取元素</button>
-    <button id="sp-pause">暂停</button>
-    <button id="sp-detach-all">全部断开</button>
-  </div>
-
-  <div class="tabs">
-    <button id="tab-chat" class="tab-btn active">对话</button>
-    <button id="tab-activity" class="tab-btn">动态</button>
-    <button id="tab-workflows" class="tab-btn">工作流</button>
-    <button id="tab-record" class="tab-btn">录制</button>
-    <button id="tab-security" class="tab-btn">安全</button>
-    <button id="tab-errors" class="tab-btn"><span id="lbl-tab-errors">报错</span> (<span id="err-count">0</span>)</button>
-    <button id="tab-network" class="tab-btn"><span id="lbl-tab-network">请求</span> (<span id="net-count">0</span>)</button>
+    <div class="tabs">
+      <button id="tab-chat" class="tab-btn active" type="button">对话</button>
+      <button id="tab-activity" class="tab-btn" type="button">动态</button>
+      <button id="tab-workflows" class="tab-btn" type="button">工作流</button>
+      <button id="tab-record" class="tab-btn" type="button">录制</button>
+      <button id="tab-security" class="tab-btn" type="button">安全</button>
+      <button id="tab-errors" class="tab-btn" type="button"><span id="lbl-tab-errors">报错</span><span id="err-count" class="tab-count is-zero">0</span></button>
+      <button id="tab-network" class="tab-btn net-tab" type="button"><span id="lbl-tab-network">请求</span><span id="net-count" class="tab-count is-zero">0</span></button>
+    </div>
   </div>
 
   <main id="sp-main" class="chat-mode">
     <section id="chat-section">
       <div class="chat-top">
         <div class="chat-agent-row">
-          <select id="chat-agent" aria-label="Local CLI Agent"></select>
-          <button id="chat-refresh-agents" class="fmt-btn" title="刷新本地 Agent 列表">↻</button>
-          <button id="chat-new" class="fmt-btn">新对话</button>
+          <div class="select-with-icon">
+            <span class="select-lead-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            </span>
+            <select id="chat-agent" aria-label="Local CLI Agent"></select>
+          </div>
+          <button id="chat-refresh-agents" class="icon-btn chat-icon-btn" type="button" title="刷新本地 Agent 列表" aria-label="刷新本地 Agent 列表">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+          </button>
+          <button id="chat-new" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <span class="btn-label">新对话</span>
+          </button>
         </div>
         <div id="chat-history-row" class="chat-history-row" style="display:none">
-          <select id="chat-history" aria-label="Chat History"></select>
-          <button id="chat-del-conv" class="step-del" title="删除当前对话">×</button>
+          <div class="select-with-icon">
+            <span class="select-lead-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+            </span>
+            <select id="chat-history" aria-label="Chat History"></select>
+          </div>
+          <button id="chat-del-conv" class="icon-btn chat-icon-btn chat-del-btn" type="button" title="删除当前对话" aria-label="删除当前对话">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+          </button>
         </div>
         <div class="chat-ctx-row">
-          <button id="chat-ctx-toggle" class="fmt-btn active-pill">附带当前页</button>
-          <button id="chat-err-toggle" class="fmt-btn" style="display:none">附带报错</button>
-          <button id="chat-local-toggle" class="fmt-btn active-pill">仅浏览器工具</button>
+          <button id="chat-ctx-toggle" class="ctx-chip active-pill" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/></svg>
+            <span class="btn-label">附带当前页</span>
+          </button>
+          <button id="chat-err-toggle" class="ctx-chip err-chip" type="button" style="display:none">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+            <span class="btn-label">附带报错</span>
+          </button>
+          <div id="chat-perm-wrap" class="perm-select-wrap">
+            <button id="chat-local-toggle" class="ctx-chip perm-chip mode-browser" type="button" aria-haspopup="listbox" aria-expanded="false">
+              <span id="chat-perm-icon" class="perm-chip-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              </span>
+              <span class="btn-label">仅浏览器</span>
+              <svg class="perm-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div id="chat-perm-menu" class="perm-menu" role="listbox" style="display:none"></div>
+          </div>
+        </div>
+        <div id="chat-page-bar" class="chat-page-bar">
+          <span class="chat-page-dot" aria-hidden="true"></span>
           <span id="chat-tab-badge" class="chat-tab-badge"></span>
         </div>
       </div>
@@ -554,8 +1524,14 @@
         <div id="chat-slash-pop" class="slash-pop"></div>
         <div id="chat-attachments" class="chat-attachments"></div>
         <div class="chat-composer">
-          <textarea id="chat-input" rows="2" placeholder="输入指令让本地 Agent 操作当前网页…"></textarea>
-          <button id="chat-send" class="primary">发送</button>
+          <textarea id="chat-input" rows="1" placeholder="输入指令操作当前网页，输入 / 唤起快捷流"></textarea>
+          <div class="chat-composer-footer">
+            <span id="chat-hint" class="composer-hint">Enter 发送 · Shift+Enter 换行</span>
+            <button id="chat-send" class="primary composer-send" type="button">
+              <span class="btn-label">发送</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+            </button>
+          </div>
         </div>
       </div>
     </section>
@@ -563,35 +1539,35 @@
     <section id="tabs-section" style="display:none">
       <div class="section-head">
         <h2 id="tabs-heading">当前受控标签页</h2>
-        <button id="sp-organize-tabs" class="fmt-btn">整理标签</button>
+        <button id="sp-organize-tabs" class="fmt-btn" type="button">整理标签</button>
       </div>
-      <div id="sp-tabs" class="muted">暂无受控标签页</div>
+      <div id="sp-tabs" class="empty-box">暂无受控标签页</div>
     </section>
 
     <section id="feed-section" style="display:none">
       <div class="section-head">
         <h2 id="feed-heading">AI 实时操作动态</h2>
         <div id="activity-actions" class="head-actions">
-          <button id="act-save-sc" class="fmt-btn">存为快捷流</button>
-          <button id="act-export" class="fmt-btn">导出 flow.json</button>
-          <button id="act-clear" class="fmt-btn">清空</button>
+          <button id="act-save-sc" class="fmt-btn" type="button">存为快捷流</button>
+          <button id="act-export" class="fmt-btn" type="button">导出 flow.json</button>
+          <button id="act-clear" class="fmt-btn" type="button">清空</button>
         </div>
       </div>
       <div id="act-sc-bar" class="inline-save-bar">
         <input id="act-sc-name" type="text" placeholder="名称，如 daily-login" />
-        <button id="act-sc-confirm" class="fmt-btn primary">保存</button>
-        <button id="act-sc-cancel" class="step-del" title="Cancel">×</button>
+        <button id="act-sc-confirm" class="fmt-btn primary" type="button">保存</button>
+        <button id="act-sc-cancel" class="step-del" type="button" title="Cancel">×</button>
       </div>
       <div id="act-sc-error" class="form-error"></div>
-      <div id="sp-feed" class="muted">等待 AI 指令…</div>
+      <div id="sp-feed" class="empty-box">等待 AI 指令…</div>
     </section>
 
     <section id="workflows-section" style="display:none">
       <div class="seg-group four">
-        <button id="wf-sub-shortcuts" class="seg-btn active-pill">快捷流</button>
-        <button id="wf-sub-schedules" class="seg-btn">定时任务</button>
-        <button id="wf-sub-memory" class="seg-btn">站点记忆</button>
-        <button id="wf-sub-agents" class="seg-btn">Agent</button>
+        <button id="wf-sub-shortcuts" class="seg-btn active-pill" type="button">快捷流</button>
+        <button id="wf-sub-schedules" class="seg-btn" type="button">定时任务</button>
+        <button id="wf-sub-memory" class="seg-btn" type="button">站点记忆</button>
+        <button id="wf-sub-agents" class="seg-btn" type="button">Agent</button>
       </div>
 
       <div id="wf-shortcuts-pane">
@@ -604,14 +1580,14 @@
           <h2 id="wf-sched-heading">新建定时 Agent 任务</h2>
           <div class="input-row">
             <input id="wf-sched-name" type="text" placeholder="任务名，如 daily-news" />
-            <input id="wf-sched-every" type="text" placeholder="1h" style="max-width:72px" />
+            <input id="wf-sched-every" type="text" placeholder="1h" style="max-width:76px" />
           </div>
           <div class="input-row">
             <select id="wf-sched-agent" style="flex:1"></select>
           </div>
           <div class="input-row" style="margin-bottom:0">
             <input id="wf-sched-prompt" type="text" placeholder="定时指令…" />
-            <button id="wf-sched-add" class="primary">添加</button>
+            <button id="wf-sched-add" class="primary" type="button">添加</button>
           </div>
           <div id="wf-sched-error" class="form-error"></div>
         </div>
@@ -626,7 +1602,7 @@
           </div>
           <div class="input-row" style="margin-bottom:0">
             <input id="wf-mem-val" type="text" placeholder="值" />
-            <button id="wf-mem-add" class="primary">添加</button>
+            <button id="wf-mem-add" class="primary" type="button">添加</button>
           </div>
           <div id="wf-mem-error" class="form-error"></div>
         </div>
@@ -638,7 +1614,7 @@
           <h2 id="wf-agent-heading">添加自定义本地 CLI Agent</h2>
           <div class="input-row">
             <input id="wf-agent-id" type="text" placeholder="ID，如 my-agent" />
-            <select id="wf-agent-proto" style="max-width:88px">
+            <select id="wf-agent-proto" style="max-width:94px">
               <option value="acp">ACP</option>
               <option value="jsonl">JSONL</option>
               <option value="stdio">Stdio</option>
@@ -652,7 +1628,7 @@
           </div>
           <div class="input-row" style="margin-bottom:0">
             <input id="wf-agent-args" type="text" placeholder="参数（选填，支持 {{prompt}}）" />
-            <button id="wf-agent-add" class="primary">添加</button>
+            <button id="wf-agent-add" class="primary" type="button">添加</button>
           </div>
           <div id="wf-agent-error" class="form-error"></div>
         </div>
@@ -661,38 +1637,60 @@
 
     <section id="record-section" style="display:none">
       <div class="rec-bar">
-        <button id="rec-toggle" class="primary">开始录制</button>
-        <button id="rec-assert">+ 断言</button>
-        <button id="rec-clear">清空</button>
-        <button id="rec-save-sc" class="fmt-btn">存为快捷流</button>
-        <button id="rec-export" style="margin-left:auto">导出 flow.json</button>
+        <button id="rec-toggle" class="primary" type="button">开始录制</button>
+        <button id="rec-assert" type="button">+ 断言</button>
+        <button id="rec-clear" type="button">清空</button>
+        <button id="rec-save-sc" class="fmt-btn" type="button">存为快捷流</button>
+        <button id="rec-export" type="button" style="margin-left:auto">导出 flow.json</button>
       </div>
       <div id="rec-sc-bar" class="inline-save-bar">
         <input id="rec-sc-name" type="text" placeholder="名称，如 daily-login" />
-        <button id="rec-sc-confirm" class="fmt-btn primary">保存</button>
-        <button id="rec-sc-cancel" class="step-del" title="Cancel">×</button>
+        <button id="rec-sc-confirm" class="fmt-btn primary" type="button">保存</button>
+        <button id="rec-sc-cancel" class="step-del" type="button" title="Cancel">×</button>
       </div>
       <div id="rec-sc-error" class="form-error"></div>
       <h2 id="rec-code-heading">生成代码</h2>
       <div class="fmt-row">
-        <button id="fmt-pw" class="fmt-btn active-pill">Playwright</button>
-        <button id="fmt-bp" class="fmt-btn">BrowserPilot</button>
-        <button id="fmt-skill" class="fmt-btn">Skill</button>
-        <button id="fmt-batch" class="fmt-btn">Batch</button>
-        <button id="rec-copy" class="fmt-btn" style="margin-left:auto">复制代码</button>
+        <button id="fmt-pw" class="fmt-btn active-pill" type="button">Playwright</button>
+        <button id="fmt-bp" class="fmt-btn" type="button">BrowserPilot</button>
+        <button id="fmt-skill" class="fmt-btn" type="button">Skill</button>
+        <button id="fmt-batch" class="fmt-btn" type="button">Batch</button>
+        <button id="rec-copy" class="fmt-btn" type="button" style="margin-left:auto">复制代码</button>
       </div>
       <pre id="rec-code" class="code-out"></pre>
       <h2 id="rec-steps-heading">已录制步骤</h2>
-      <div id="rec-steps" class="muted"></div>
+      <div id="rec-steps" class="empty-box"></div>
     </section>
 
     <section id="security-section" style="display:none">
       <div class="sec-card">
+        <h2 id="sec-prefs-heading">基础设置</h2>
+        <div class="pref-grid">
+          <label id="sp-row-auto-attach" class="pref-tile">
+            <span id="sp-lbl-auto-attach" class="pref-label">自动接管</span>
+            <span class="switch"><input id="sp-opt-auto-attach" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
+          </label>
+          <label id="sp-row-highlights" class="pref-tile">
+            <span id="sp-lbl-highlights" class="pref-label">操作提示</span>
+            <span class="switch"><input id="sp-opt-highlights" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
+          </label>
+          <label id="sp-row-cursor" class="pref-tile">
+            <span id="sp-lbl-cursor" class="pref-label">虚拟光标</span>
+            <span class="switch"><input id="sp-opt-cursor" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
+          </label>
+          <label id="sp-row-groups" class="pref-tile">
+            <span id="sp-lbl-groups" class="pref-label">标签分组</span>
+            <span class="switch"><input id="sp-opt-groups" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
+          </label>
+        </div>
+      </div>
+
+      <div class="sec-card">
         <h2 id="sec-approval-heading">高危操作二次确认</h2>
         <div class="seg-group">
-          <button id="appr-off" class="seg-btn">关闭</button>
-          <button id="appr-high" class="seg-btn">仅高危</button>
-          <button id="appr-strict" class="seg-btn">严格</button>
+          <button id="appr-off" class="seg-btn" type="button">关闭</button>
+          <button id="appr-high" class="seg-btn" type="button">仅高危</button>
+          <button id="appr-strict" class="seg-btn" type="button">严格</button>
         </div>
         <div id="sec-approval-desc" class="muted"></div>
       </div>
@@ -701,18 +1699,18 @@
         <h2 id="sec-profile-heading">浏览器资料标签（多浏览器路由用）</h2>
         <div class="input-row" style="margin-bottom:0">
           <input id="sec-profile-input" type="text" placeholder="例如：Work / Personal" />
-          <button id="sec-profile-save" class="primary">保存设置</button>
+          <button id="sec-profile-save" class="primary" type="button">保存设置</button>
         </div>
       </div>
 
       <div class="sec-card">
         <div class="section-head">
           <h2 id="sec-blocked-heading">禁止接管域名（黑名单）</h2>
-          <button id="sec-block-current" class="fmt-btn danger">禁止当前站点</button>
+          <button id="sec-block-current" class="fmt-btn danger" type="button">禁止当前站点</button>
         </div>
         <div class="input-row">
           <input id="sec-blocked-input" type="text" placeholder="例如 *.bank.com" />
-          <button id="sec-blocked-add">添加</button>
+          <button id="sec-blocked-add" type="button">添加</button>
         </div>
         <div id="sec-blocked-chips" class="chips"></div>
       </div>
@@ -721,7 +1719,7 @@
         <h2 id="sec-allowed-heading">仅允许域名（白名单）</h2>
         <div class="input-row">
           <input id="sec-allowed-input" type="text" placeholder="例如 app.company.com" />
-          <button id="sec-allowed-add">添加</button>
+          <button id="sec-allowed-add" type="button">添加</button>
         </div>
         <div id="sec-allowed-chips" class="chips"></div>
         <div id="sec-allowed-hint" class="muted"></div>
@@ -732,6 +1730,31 @@
         <div id="sec-trusted-chips" class="chips"></div>
         <div id="sec-trusted-hint" class="muted"></div>
       </div>
+
+      <details class="sec-card adv-conn">
+        <summary>
+          <span id="sp-lbl-advanced">高级设置</span>
+          <svg class="adv-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+        </summary>
+        <div class="adv-conn-body">
+          <div>
+            <label id="sp-lbl-daemon-url" class="field-label" for="sp-inp-daemon-url">本地服务地址</label>
+            <input id="sp-inp-daemon-url" type="text" style="width:100%" placeholder="ws://127.0.0.1:19888/extension" />
+          </div>
+          <div>
+            <label id="sp-lbl-auth-token" class="field-label" for="sp-inp-auth-token">访问令牌（选填）</label>
+            <input id="sp-inp-auth-token" type="password" style="width:100%;height:32px;padding:0 10px;border:1px solid var(--border-strong);border-radius:9px;background:var(--surface);color:var(--text-strong)" placeholder="原生模式自动认证，通常留空" />
+          </div>
+          <div class="input-row" style="margin-bottom:0">
+            <button id="sp-conn-save" class="primary" type="button" style="flex:1">保存设置</button>
+            <button id="sp-reconnect" type="button">重连</button>
+          </div>
+          <div id="sp-ext-id-row" class="ext-id-row" title="点击复制">
+            <span id="sp-lbl-ext-id">扩展 ID</span>
+            <span id="sp-ext-id" class="ext-id-val">—</span>
+          </div>
+        </div>
+      </details>
     </section>
   </main>
 

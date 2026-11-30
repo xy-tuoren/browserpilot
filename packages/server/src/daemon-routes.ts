@@ -1,9 +1,10 @@
 import type http from 'node:http'
-import type {
-  AgentAdapterSpec,
-  AgentChatRequest,
-  AgentPermissionDecision,
-  AgentStreamEvent,
+import {
+  resolveAgentPermissionMode,
+  type AgentAdapterSpec,
+  type AgentChatRequest,
+  type AgentPermissionDecision,
+  type AgentStreamEvent,
 } from '@browserpilot/protocol'
 import {
   listDetectedAgents,
@@ -12,14 +13,19 @@ import {
   type AgentRunner,
 } from './agent/index.js'
 import { HttpRequestError } from './http-utils.js'
+import { isOwnerAuthRequired, OwnerAuthError, requireDeviceOwnerIfEnabled } from './owner-auth.js'
 import { toggleSchedule } from './scheduler.js'
 import {
+  addTrustedDomain,
   clearSiteMemories,
   deleteShortcut,
   deleteSiteMemory,
   getSiteMemory,
   listShortcuts,
   listSiteMemories,
+  listTrustedDomains,
+  normalizeMemoryDomain,
+  removeTrustedDomain,
   saveShortcut,
   setSiteMemory,
 } from './shortcuts-memory.js'
@@ -28,6 +34,12 @@ import { executeTool, type ToolRuntimeContext } from './tools.js'
 export interface ExtendedRouteHelpers {
   agentRunner: AgentRunner
   createToolContext: () => ToolRuntimeContext
+  endTurn?: (options?: {
+    clientId?: string
+    sessionId?: string
+    detachTabs?: boolean
+    closeOpenedTabs?: boolean
+  }) => Promise<{ detachedTabIds: number[]; closedTabIds: number[] }>
   readJsonBody: (req: http.IncomingMessage) => Promise<Record<string, unknown>>
   sendJson: (res: http.ServerResponse, status: number, payload: unknown) => void
   applyCorsHeaders: (req: http.IncomingMessage, res: http.ServerResponse) => void
@@ -45,7 +57,95 @@ export async function handleExtendedDaemonRoutes(
   url: URL,
   helpers: ExtendedRouteHelpers,
 ): Promise<boolean> {
-  const { agentRunner, createToolContext, readJsonBody, sendJson, applyCorsHeaders } = helpers
+  const { agentRunner, createToolContext, endTurn, readJsonBody, sendJson, applyCorsHeaders } = helpers
+
+  // --------------------------------------------------------------------------
+  // Host Stop-Hook Turn-Ended Cleanup & Owner-Verified Trust Rules
+  // --------------------------------------------------------------------------
+
+  if (method === 'POST' && url.pathname === '/api/turn-ended') {
+    const body = await readJsonBody(req)
+    const resPayload = endTurn
+      ? await endTurn({
+          clientId: typeof body.clientId === 'string' ? body.clientId : undefined,
+          sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
+          detachTabs: body.detachTabs !== false,
+          closeOpenedTabs: Boolean(body.closeOpenedTabs),
+        })
+      : { detachedTabIds: [], closedTabIds: [] }
+    sendJson(res, 200, { ok: true, ...resPayload })
+    return true
+  }
+
+  if (method === 'GET' && url.pathname === '/api/security/trust') {
+    const [trustedDomains, requireOwnerAuth] = await Promise.all([
+      listTrustedDomains(),
+      isOwnerAuthRequired(),
+    ])
+    sendJson(res, 200, {
+      ok: true,
+      trustedDomains,
+      requireOwnerAuth,
+      ownerAuthSupported: process.platform === 'darwin',
+    })
+    return true
+  }
+
+  if (method === 'POST' && url.pathname === '/api/security/trust') {
+    const body = await readJsonBody(req)
+    const rawDomain = String(body.domain ?? '').trim()
+    if (!rawDomain) {
+      throw new HttpRequestError(400, 'Missing required parameter "domain"')
+    }
+    const domain = normalizeMemoryDomain(rawDomain)
+    try {
+      const gate = await requireDeviceOwnerIfEnabled({
+        reason: `Allow BrowserPilot to trust domain "${domain}" for high-risk actions`,
+        forceRequire: Boolean(body.requireOwnerAuth),
+      })
+      const trustedDomains = await addTrustedDomain(domain)
+      sendJson(res, 200, {
+        ok: true,
+        domain,
+        trustedDomains,
+        ownerAuthVerified: gate.required,
+      })
+    } catch (err) {
+      if (err instanceof OwnerAuthError) {
+        throw new HttpRequestError(403, err.message)
+      }
+      throw err
+    }
+    return true
+  }
+
+  if (method === 'DELETE' && url.pathname === '/api/security/trust') {
+    const rawDomain = (url.searchParams.get('domain') || '').trim()
+    if (!rawDomain) {
+      throw new HttpRequestError(400, 'Missing required query parameter "domain"')
+    }
+    const domain = normalizeMemoryDomain(rawDomain)
+    const forceRequire = url.searchParams.get('requireOwnerAuth') === '1' || url.searchParams.get('requireOwnerAuth') === 'true'
+    try {
+      const gate = await requireDeviceOwnerIfEnabled({
+        reason: `Allow BrowserPilot to remove trusted domain "${domain}"`,
+        forceRequire,
+      })
+      const trustedDomains = await removeTrustedDomain(domain)
+      sendJson(res, 200, {
+        ok: true,
+        domain,
+        trustedDomains,
+        ownerAuthVerified: gate.required,
+      })
+    } catch (err) {
+      if (err instanceof OwnerAuthError) {
+        throw new HttpRequestError(403, err.message)
+      }
+      throw err
+    }
+    return true
+  }
 
   // --------------------------------------------------------------------------
   // Unified Local CLI Agent Bridge
@@ -108,6 +208,10 @@ export async function handleExtendedDaemonRoutes(
 
   if (method === 'POST' && url.pathname === '/api/agent/chat') {
     const body = await readJsonBody(req)
+    const permissionMode = resolveAgentPermissionMode({
+      permissionMode: body.permissionMode,
+      allowLocalTools: Boolean(body.allowLocalTools),
+    })
     const chatReq: AgentChatRequest = {
       agentId: typeof body.agentId === 'string' ? body.agentId : undefined,
       prompt: String(body.prompt ?? ''),
@@ -119,8 +223,10 @@ export async function handleExtendedDaemonRoutes(
           ? (body.activeTab as AgentChatRequest['activeTab'])
           : undefined,
       includePageContext: body.includePageContext !== false,
-      allowLocalTools: Boolean(body.allowLocalTools),
+      permissionMode,
+      allowLocalTools: permissionMode !== 'browser-only',
       model: typeof body.model === 'string' ? body.model : undefined,
+      tabGroup: typeof body.tabGroup === 'string' && body.tabGroup.trim() ? body.tabGroup.trim() : undefined,
     }
 
     applyCorsHeaders(req, res)

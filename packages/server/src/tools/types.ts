@@ -1,5 +1,5 @@
 import type { BrowserPilotTab, SessionManager } from '@browserpilot/core'
-import type { ActionFeedback, BrowserClientInfo } from '@browserpilot/protocol'
+import type { ActionFeedback, BrowserClientInfo, TabGroupColor } from '@browserpilot/protocol'
 
 export interface ToolDefinition {
   name: string
@@ -27,6 +27,8 @@ export interface ToolExecutionResult {
 export interface ToolRuntimeContext {
   /** Enforced by the daemon, never selected from tool arguments. */
   accessPolicy?: 'full' | 'browser-only'
+  /** Optional task-derived Chrome Tab Group name used when the tool call omits `tabGroup`. */
+  defaultTabGroup?: string
   getManager(clientId?: string): SessionManager
   listClients(): BrowserClientInfo[]
   registerTraceHtml?: (html: string) => string
@@ -38,6 +40,8 @@ export interface ToolDispatchContext {
   manager: SessionManager
   sessionId?: string
   explicitTabId?: number
+  tabGroup?: string
+  tabGroupColor?: TabGroupColor
   resolveTab: () => Promise<BrowserPilotTab>
   /** Per-tool input classification used by extension activity/workflow recording. */
   onInputSensitivity?: (sensitive: boolean) => void

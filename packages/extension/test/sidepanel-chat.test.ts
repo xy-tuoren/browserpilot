@@ -123,6 +123,10 @@ class FakeElement extends FakeNode {
     this.listeners.set(type, arr)
   }
 
+  dispatchEvent(type: string, ev: unknown = {}): void {
+    for (const fn of this.listeners.get(type) ?? []) fn(ev)
+  }
+
   querySelectorAll(selector: string): FakeElement[] {
     const cls = selector.startsWith('.') ? selector.slice(1) : null
     const out: FakeElement[] = []
@@ -156,7 +160,10 @@ describe('SidePanelChatController incremental DOM streaming', () => {
       'chat-del-conv',
       'chat-ctx-toggle',
       'chat-err-toggle',
+      'chat-perm-wrap',
       'chat-local-toggle',
+      'chat-perm-icon',
+      'chat-perm-menu',
       'chat-send',
       'chat-input',
       'chat-banner',
@@ -461,5 +468,62 @@ describe('SidePanelChatController incremental DOM streaming', () => {
     const saveBtns = list.querySelectorAll('.chat-save-shortcut-btn')
     expect(saveBtns.length).toBe(1)
     expect(saveBtns[0].textContent).toContain('(1)')
+  })
+
+  it('opens the Agent permission selector menu and sends the chosen permissionMode to streamDaemonChat', async () => {
+    const ctrl = new SidePanelChatController()
+    ctrl.init()
+    ;(ctrl as unknown as { connected: boolean }).connected = true
+    vi.spyOn(chatApi, 'getActiveTabContext').mockResolvedValue({ tabId: 3, url: 'https://example.com' })
+    const stream = vi.spyOn(chatApi, 'streamDaemonChat').mockResolvedValue()
+
+    const toggle = byId.get('chat-local-toggle')!
+    const menu = byId.get('chat-perm-menu')!
+    expect(ctrl.getPermissionMode()).toBe('browser-only')
+    expect(toggle.classList.contains('mode-browser')).toBe(true)
+    expect(menu.style.display).toBe('none')
+
+    // Click pill -> opens 3-mode dropdown menu
+    toggle.dispatchEvent('click', {})
+    expect(menu.style.display).toBe('flex')
+    const opts = menu.querySelectorAll('.perm-opt')
+    expect(opts).toHaveLength(3)
+    expect(opts.map((o) => o.dataset.mode)).toEqual(['browser-only', 'ask', 'auto'])
+
+    // Select 'ask' mode -> closes menu, updates chip state, and sends permissionMode: 'ask'
+    opts[1].dispatchEvent('click', {})
+    expect(menu.style.display).toBe('none')
+    expect(ctrl.getPermissionMode()).toBe('ask')
+    expect(toggle.classList.contains('mode-ask')).toBe(true)
+
+    byId.get('chat-input')!.value = 'Check local config'
+    await (ctrl as unknown as { sendFromInput: () => Promise<void> }).sendFromInput()
+    expect(stream).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        permissionMode: 'ask',
+        allowLocalTools: true,
+        tabGroup: 'Check local config',
+      }),
+      expect.any(Function),
+      expect.any(Object),
+    )
+
+    // Switch to 'auto' mode -> marks danger/auto class and forwards permissionMode: 'auto'
+    toggle.dispatchEvent('click', {})
+    menu.querySelectorAll('.perm-opt')[2].dispatchEvent('click', {})
+    expect(ctrl.getPermissionMode()).toBe('auto')
+    expect(toggle.classList.contains('mode-auto')).toBe(true)
+    expect(toggle.classList.contains('danger')).toBe(true)
+
+    byId.get('chat-input')!.value = 'Run automated fix'
+    await (ctrl as unknown as { sendFromInput: () => Promise<void> }).sendFromInput()
+    expect(stream).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        permissionMode: 'auto',
+        allowLocalTools: true,
+      }),
+      expect.any(Function),
+      expect.any(Object),
+    )
   })
 })

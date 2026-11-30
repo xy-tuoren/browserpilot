@@ -12,9 +12,11 @@ import {
   runSessionCommand,
   runTraceCommand,
 } from './cli/daemon-browser.js'
+import { runHookCommand } from './cli/hooks.js'
 import { runLaunchCommand } from './cli/launch.js'
 import { runReplayCommand } from './cli/replay.js'
 import { runDoctorCommand, runSetupCommand } from './cli/setup-doctor.js'
+import { runTrustCommand } from './cli/trust.js'
 import { startMcpServer } from './mcp.js'
 import { BROWSERPILOT_SKILL_DOC } from './skill-doc.js'
 
@@ -92,6 +94,16 @@ async function main(): Promise<void> {
     return
   }
 
+  if (cmd === 'hook') {
+    await runHookCommand(positional, flags)
+    return
+  }
+
+  if (cmd === 'trust') {
+    await runTrustCommand(positional, flags)
+    return
+  }
+
   if (cmd === 'daemon') {
     await runDaemonCommand(positional[1] || 'status', flags, positional[2])
     return
@@ -113,7 +125,8 @@ async function main(): Promise<void> {
   }
 
   const client = await DaemonClient.connectOrStart()
-  const { clientId, tabId, sessionId } = resolveCliTarget(flags)
+  const target = resolveCliTarget(flags)
+  const { clientId, tabId, sessionId, tabGroup } = target
 
   if (cmd === 'clients') {
     const h = await client.health()
@@ -142,7 +155,7 @@ async function main(): Promise<void> {
   }
 
   if (cmd === 'exec') {
-    await runExecCommand(client, flags, { sessionId, tabId, clientId })
+    await runExecCommand(client, flags, target)
     return
   }
 
@@ -163,14 +176,23 @@ async function main(): Promise<void> {
 
   if (cmd === 'ask') {
     const prompt = positional.slice(1).join(' ').trim()
-    if (!prompt) throw new Error('Usage: browserpilot ask "<prompt>" [--agent <id>] [--local]')
+    if (!prompt) throw new Error('Usage: browserpilot ask "<prompt>" [--agent <id>] [--permission-mode <browser-only|ask|auto>] [--local] [--tab-group <name>]')
+    const rawMode = typeof flags['permission-mode'] === 'string' ? flags['permission-mode'] : undefined
+    const permissionMode =
+      rawMode === 'browser-only' || rawMode === 'ask' || rawMode === 'auto'
+        ? rawMode
+        : flags.local
+          ? 'auto'
+          : 'browser-only'
     await client.streamAgentChat(
       {
         agentId: typeof flags.agent === 'string' ? flags.agent : undefined,
         prompt,
         sessionId,
         activeTab: tabId !== undefined ? { tabId } : undefined,
-        allowLocalTools: Boolean(flags.local),
+        permissionMode,
+        allowLocalTools: permissionMode !== 'browser-only',
+        ...(tabGroup ? { tabGroup } : {}),
       },
       (ev) => {
         if (ev.type === 'delta') process.stdout.write(ev.text)
@@ -182,7 +204,7 @@ async function main(): Promise<void> {
     return
   }
 
-  await runDirectToolShortcutCommand(client, cmd, positional, flags, { tabId, sessionId, clientId })
+  await runDirectToolShortcutCommand(client, cmd, positional, flags, target)
 }
 
 void main().catch((err) => {

@@ -53,5 +53,22 @@ describe('CLI browser target routing', () => {
     expect(resolveCliTarget({ client: 'exact', browser: 'chrome', profile: 'work' }).clientId).toBe('exact')
     expect(resolveCliTarget({ browser: 'chrome', profile: 'work' }).clientId).toBe('chrome')
     expect(resolveCliTarget({})).toEqual({ tabId: undefined, sessionId: undefined, clientId: undefined })
+    expect(resolveCliTarget({ 'tab-group': '调试8787看板' })).toEqual({
+      tabId: undefined,
+      sessionId: undefined,
+      clientId: undefined,
+      tabGroup: '调试8787看板',
+    })
+  })
+
+  it('forwards --tab-group on direct commands without polluting tabs read-all filter when omitted', async () => {
+    const callTool = vi.fn(async (_name: string, _args?: Record<string, unknown>) => ({ content: [] }))
+    const client = { callTool } as unknown as DaemonClient
+    const snapParsed = parseFlags(['snapshot', '--tab', '9', '--tab-group', '调试8787看板'])
+    await runDirectToolShortcutCommand(client, 'snapshot', snapParsed.positional, snapParsed.flags, resolveCliTarget(snapParsed.flags))
+    expect(callTool).toHaveBeenCalledWith('browser_snapshot', expect.objectContaining({
+      tabId: 9,
+      tabGroup: '调试8787看板',
+    }))
   })
 })

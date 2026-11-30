@@ -52,6 +52,10 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
         viewportOnly: { type: 'boolean', description: 'Only return elements visible in the current viewport' },
         includeIframes: { type: 'boolean', description: 'Search cross-origin OOPIF iframes too (default true)' },
         tabId: { type: 'number' },
+        tabGroup: {
+          type: 'string',
+          description: 'Short task name for the Chrome Tab Group (e.g. "调试看板", "Checkout QA", 2-5 words)',
+        },
         sessionId: { type: 'string' },
       },
       required: ['query'],
@@ -96,6 +100,10 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
       properties: {
         tabId: { type: 'number' },
         urlContains: { type: 'string' },
+        tabGroup: {
+          type: 'string',
+          description: 'Short task name for the Chrome Tab Group (e.g. "调试看板", "Checkout QA", 2-5 words)',
+        },
         sessionId: { type: 'string' },
       },
     },
@@ -108,6 +116,10 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
       properties: {
         url: { type: 'string' },
         tabId: { type: 'number' },
+        tabGroup: {
+          type: 'string',
+          description: 'Short task name for the Chrome Tab Group (e.g. "调试看板", "Checkout QA", 2-5 words)',
+        },
         sessionId: { type: 'string' },
         waitUntil: { type: 'string', enum: ['none', 'domcontentloaded', 'load', 'networkidle'] },
         timeoutMs: { type: 'number' },
@@ -137,6 +149,10 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
       type: 'object',
       properties: {
         tabId: { type: 'number' },
+        tabGroup: {
+          type: 'string',
+          description: 'Short task name for the Chrome Tab Group (e.g. "调试看板", "Checkout QA", 2-5 words)',
+        },
         sessionId: { type: 'string' },
         search: { type: 'string', description: 'Filter lines by substring/regex' },
         scope: { type: 'string', description: 'Selector or ref to scope subtree' },
@@ -388,8 +404,9 @@ export async function executeNavigationTool(
       const tab = await manager.openTab({
         url: targetUrl,
         active: args.active as boolean | undefined,
-        tabGroup: args.tabGroup as string | undefined,
-        tabGroupColor: args.tabGroupColor as TabGroupColor | undefined,
+        tabGroup: (args.tabGroup as string | undefined) ?? ctx.tabGroup,
+        tabGroupColor: (args.tabGroupColor as TabGroupColor | undefined) ?? ctx.tabGroupColor,
+        sessionId,
       })
       await ctx.validateTab?.(tab)
       if (sessionId) manager.getOrCreateSession(sessionId).activeTabId = tab.tabId
@@ -424,7 +441,10 @@ export async function executeNavigationTool(
         assertBrowserOnlyUrl(target?.url ?? '')
       }
       await manager.getTransport().activateTab(targetId)
-      const tab = await manager.getOrAttachTab(targetId)
+      const tab = await manager.getOrAttachTab(
+        targetId,
+        ctx.tabGroup ? { tabGroup: ctx.tabGroup, tabGroupColor: ctx.tabGroupColor } : undefined,
+      )
       await ctx.validateTab?.(tab)
       if (sessionId) manager.getOrCreateSession(sessionId).activeTabId = tab.tabId
       const meta = await tab.page.getUrlAndTitle()

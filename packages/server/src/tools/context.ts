@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createDemoVideo, renderTraceViewerHtml, type ExecSandboxMode, type PdfOptions } from '@browserpilot/core'
-import type { TraceData } from '@browserpilot/protocol'
+import type { TabGroupColor, TraceData } from '@browserpilot/protocol'
 import { runSingleReplayStep, type ReplayFlowStep, type ReplayToolCaller } from '../cli/replay.js'
 import { addSchedule, executeScheduledTask, listSchedules, removeSchedule, toggleSchedule } from '../scheduler.js'
 import {
@@ -313,6 +313,10 @@ export const CONTEXT_TOOL_DEFINITIONS: ToolDefinition[] = [
         code: { type: 'string' },
         sessionId: { type: 'string', description: 'Session ID (default "default")' },
         tabId: { type: 'number' },
+        tabGroup: {
+          type: 'string',
+          description: 'Short task name for the Chrome Tab Group (e.g. "调试看板", "Checkout QA", 2-5 words)',
+        },
         timeoutMs: { type: 'number' },
         tracePath: {
           type: 'string',
@@ -853,6 +857,8 @@ export async function executeContextTool(
       const res = await manager.exec(sessionId ?? 'default', String(args.code), {
         timeoutMs: args.timeoutMs as number | undefined,
         tabId: explicitTabId,
+        tabGroup: (args.tabGroup as string | undefined) ?? ctx.tabGroup,
+        tabGroupColor: (args.tabGroupColor as TabGroupColor | undefined) ?? ctx.tabGroupColor,
         tracePath: typeof args.tracePath === 'string' && args.tracePath.trim() ? args.tracePath : undefined,
         sandboxMode: args.sandboxMode as ExecSandboxMode | undefined,
       })

@@ -308,4 +308,9 @@ export async function runSetupCommand(flags: CliFlags): Promise<void> {
       2,
     ),
   )
+  console.log(`\n5. Optional Auto-Cleanup Hook & Touch ID Trust Protection:`)
+  console.log(`   - Print host Stop hook snippet (auto-detach tabs when a turn ends):`)
+  console.log(`     browserpilot hook print claude | codex | antigravity`)
+  console.log(`   - Enable optional macOS Touch ID verification for trusted domains:`)
+  console.log(`     browserpilot trust init-auth --enable`)
 }

@@ -144,12 +144,12 @@ export class BrowserPilotDaemon {
     this.httpServer = server
     this.wss = wss
     this.mcpHandler = createMountedMcpHttpHandler({
-      callTool: (name, args) => executeTool(this.createToolContext(), name, args),
+      callTool: (name, args, meta) => executeTool(this.createToolContext('full', meta?.defaultTabGroup), name, args),
       maxBodyBytes: this.maxBodyBytes,
     })
     this.browserOnlyMcpHandler = createMountedMcpHttpHandler({
       advertisedTools: browserOnlyToolDefinitions(resolveMcpToolDefinitions()),
-      callTool: (name, args) => executeTool(this.createToolContext('browser-only'), name, args),
+      callTool: (name, args, meta) => executeTool(this.createToolContext('browser-only', meta?.defaultTabGroup), name, args),
       maxBodyBytes: this.maxBodyBytes,
     })
     this.agentRunner = new AgentRunner((allowLocalTools = false) => {
@@ -407,6 +407,48 @@ export class BrowserPilotDaemon {
     return this.resolveBackend(clientId).manager
   }
 
+  /**
+   * Invoked when an agent turn completes (e.g. via host `Stop` hook -> `POST /api/turn-ended`).
+   * Cleans up attached tabs (detaching control capsule / ungrouping BrowserPilot tab groups,
+   * and optionally closing tabs created by the agent during the turn) without failing if no browser is connected.
+   */
+  async endTurn(options: {
+    clientId?: string
+    sessionId?: string
+    detachTabs?: boolean
+    closeOpenedTabs?: boolean
+  } = {}): Promise<{ detachedTabIds: number[]; closedTabIds: number[] }> {
+    const targetManagers: SessionManager[] = []
+    if (options.clientId) {
+      const backend = this.resolveBackend(options.clientId)
+      targetManagers.push(backend.manager)
+      const scoped = this.browserOnlyManagers.get(backend.manager)
+      if (scoped) targetManagers.push(scoped.manager)
+    } else {
+      for (const backend of this.backends.values()) {
+        targetManagers.push(backend.manager)
+        const scoped = this.browserOnlyManagers.get(backend.manager)
+        if (scoped) targetManagers.push(scoped.manager)
+      }
+    }
+
+    const detached = new Set<number>()
+    const closed = new Set<number>()
+    for (const mgr of targetManagers) {
+      const res = await mgr.endTurn({
+        sessionId: options.sessionId,
+        detachTabs: options.detachTabs,
+        closeOpenedTabs: options.closeOpenedTabs,
+      })
+      for (const id of res.detachedTabIds) detached.add(id)
+      for (const id of res.closedTabIds) closed.add(id)
+    }
+    return {
+      detachedTabIds: Array.from(detached),
+      closedTabIds: Array.from(closed),
+    }
+  }
+
   private disposeBrowserOnlyManager(source: SessionManager): void {
     const scoped = this.browserOnlyManagers.get(source)
     if (!scoped) return
@@ -443,9 +485,13 @@ export class BrowserPilotDaemon {
     return `http://${cfg.host}:${cfg.port}/trace/${shareId}`
   }
 
-  createToolContext(accessPolicy: ToolRuntimeContext['accessPolicy'] = 'full'): ToolRuntimeContext {
+  createToolContext(
+    accessPolicy: ToolRuntimeContext['accessPolicy'] = 'full',
+    defaultTabGroup?: string,
+  ): ToolRuntimeContext {
     return {
       accessPolicy,
+      ...(defaultTabGroup ? { defaultTabGroup } : {}),
       getManager: (clientId?: string) => accessPolicy === 'browser-only' ? this.getBrowserOnlyManager(clientId) : this.getManager(clientId),
       listClients: () => this.listClients(),
       registerTraceHtml: (html: string) => this.registerTraceHtml(html),
@@ -658,6 +704,7 @@ export class BrowserPilotDaemon {
         const handled = await handleExtendedDaemonRoutes(req, res, method, url, {
           agentRunner: this.agentRunner,
           createToolContext: () => this.createToolContext(),
+          endTurn: (options) => this.endTurn(options),
           readJsonBody: (r) => this.readJsonBody(r),
           sendJson: (r, s, p) => this.sendJson(r, s, p),
           applyCorsHeaders: (r, rs) => this.applyCorsHeaders(r, rs),

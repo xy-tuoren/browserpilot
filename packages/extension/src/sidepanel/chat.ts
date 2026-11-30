@@ -1,9 +1,11 @@
-import type {
-  AgentActiveTabContext,
-  AgentPermissionOption,
-  AgentStreamEvent,
-  DetectedAgentInfo,
-  ExtensionLanguage,
+import {
+  deriveTaskTabGroup,
+  type AgentActiveTabContext,
+  type AgentPermissionMode,
+  type AgentPermissionOption,
+  type AgentStreamEvent,
+  type DetectedAgentInfo,
+  type ExtensionLanguage,
 } from '@browserpilot/protocol'
 import { MESSAGES } from '../i18n.js'
 import {
@@ -111,7 +113,45 @@ const MAX_CONVERSATIONS = 20
 const MAX_MESSAGES_PER_CONVERSATION = 60
 const STICKY_BOTTOM_THRESHOLD_PX = 48
 
+const PERM_ICONS: Record<AgentPermissionMode, string> = {
+  'browser-only':
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+  ask:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>',
+  auto:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
+}
+const PERM_CHECK_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>'
+
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T | null
+
+function setButtonLabel(el: HTMLElement, text: string): void {
+  if (typeof el.querySelector === 'function') {
+    const span = el.querySelector('.btn-label')
+    if (span) {
+      span.textContent = text
+      return
+    }
+  }
+  el.textContent = text
+}
+
+function syncTextareaHeight(input: HTMLTextAreaElement | null): void {
+  if (!input) return
+  if (!input.value) {
+    input.style.height = ''
+    input.style.overflowY = 'hidden'
+    return
+  }
+  input.style.height = 'auto'
+  const sh = typeof input.scrollHeight === 'number' ? input.scrollHeight : 0
+  if (sh > 0) {
+    const maxH = 112
+    input.style.height = `${Math.min(maxH, Math.max(22, sh))}px`
+    input.style.overflowY = sh > maxH ? 'auto' : 'hidden'
+  }
+}
 
 function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -326,7 +366,8 @@ export class SidePanelChatController {
   private activeRunId: string | null = null
   private includePageContext = true
   private attachPageErrors = false
-  private allowLocalTools = false
+  private permissionMode: AgentPermissionMode = 'browser-only'
+  private permMenuOpen = false
   private activeTabCtx: AgentActiveTabContext | null = null
   private dismissedPinnedKey: string | null = null
   private pageIssues: PageIssuesSummary = { errors: [], failedRequests: [] }
@@ -385,9 +426,34 @@ export class SidePanelChatController {
       this.renderControls()
     })
 
-    $('chat-local-toggle')?.addEventListener('click', () => {
-      this.allowLocalTools = !this.allowLocalTools
+    $('chat-local-toggle')?.addEventListener('click', (e) => {
+      ;(e as { stopPropagation?: () => void })?.stopPropagation?.()
+      if ($('chat-perm-menu')) {
+        this.permMenuOpen = !this.permMenuOpen
+      } else {
+        const order: AgentPermissionMode[] = ['browser-only', 'ask', 'auto']
+        const nextIdx = (order.indexOf(this.permissionMode) + 1) % order.length
+        this.permissionMode = order[nextIdx]
+      }
       this.renderControls()
+    })
+
+    window.addEventListener('click', (e) => {
+      if (!this.permMenuOpen) return
+      const wrap = $('chat-perm-wrap')
+      const target = (e as { target?: unknown })?.target
+      if (wrap && typeof wrap.contains === 'function' && target && wrap.contains(target as Node)) {
+        return
+      }
+      this.permMenuOpen = false
+      this.renderControls()
+    })
+
+    window.addEventListener('keydown', (e) => {
+      if (this.permMenuOpen && (e as KeyboardEvent)?.key === 'Escape') {
+        this.permMenuOpen = false
+        this.renderControls()
+      }
     })
 
     $('chat-send')?.addEventListener('click', () => {
@@ -406,6 +472,7 @@ export class SidePanelChatController {
       }
     })
     input?.addEventListener('input', () => {
+      syncTextareaHeight(input)
       this.updateSlashPopover(input.value)
     })
 
@@ -612,6 +679,16 @@ export class SidePanelChatController {
     if (!this.activeRunId) void this.sendFromInput()
   }
 
+  getPermissionMode(): AgentPermissionMode {
+    return this.permissionMode
+  }
+
+  setPermissionMode(mode: AgentPermissionMode): void {
+    this.permissionMode = mode
+    this.permMenuOpen = false
+    this.renderControls()
+  }
+
   getDetectedAgents(): DetectedAgentInfo[] {
     return this.agents
   }
@@ -646,17 +723,25 @@ export class SidePanelChatController {
     const tab = await getActiveTabContext()
     this.activeTabCtx = tab
     const badge = $('chat-tab-badge')
+    const bar = $('chat-page-bar')
     if (badge) {
       if (tab?.url) {
-        let label = tab.title || tab.url
+        let host = ''
         try {
-          const host = new URL(tab.url).hostname
-          label = host || label
+          host = new URL(tab.url).hostname
         } catch {}
-        badge.textContent = `#${tab.tabId ?? '?'} ${label.slice(0, 26)}`
-        badge.title = `${tab.title || ''}\n${tab.url}`
+        const cleanTitle = (tab.title || '').trim()
+        let label = host || cleanTitle || tab.url
+        if (host && cleanTitle && cleanTitle.toLowerCase() !== host.toLowerCase()) {
+          label = `${host} · ${cleanTitle}`
+        }
+        badge.textContent = label.slice(0, 46)
+        badge.title = `${cleanTitle ? `${cleanTitle}\n` : ''}${tab.url}${tab.tabId !== undefined ? `\nTab #${tab.tabId}` : ''}`
+        bar?.classList.add('visible')
       } else {
         badge.textContent = ''
+        badge.title = ''
+        bar?.classList.remove('visible')
       }
     }
     this.renderAttachments()
@@ -748,13 +833,13 @@ export class SidePanelChatController {
   private renderControls(): void {
     const t = MESSAGES[this.lang]
     const newBtn = $('chat-new')
-    if (newBtn) newBtn.textContent = t.chatNew
+    if (newBtn) setButtonLabel(newBtn, t.chatNew)
     const refreshBtn = $('chat-refresh-agents')
     if (refreshBtn) refreshBtn.title = t.chatRefreshAgents
 
     const ctxBtn = $('chat-ctx-toggle')
     if (ctxBtn) {
-      ctxBtn.textContent = t.chatContextLabel
+      setButtonLabel(ctxBtn, t.chatContextLabel)
       ctxBtn.classList.toggle('active-pill', this.includePageContext)
     }
 
@@ -763,7 +848,7 @@ export class SidePanelChatController {
       const issueCount = this.pageIssues.errors.length + this.pageIssues.failedRequests.length
       if (issueCount > 0) {
         errBtn.style.display = ''
-        errBtn.textContent = `${t.chatAttachErrors} (${issueCount})`
+        setButtonLabel(errBtn, `${t.chatAttachErrors} (${issueCount})`)
         errBtn.classList.toggle('active-pill', this.attachPageErrors)
       } else {
         this.attachPageErrors = false
@@ -773,22 +858,46 @@ export class SidePanelChatController {
 
     const localBtn = $('chat-local-toggle')
     if (localBtn) {
-      localBtn.textContent = this.allowLocalTools ? t.chatAllowLocal : t.chatBrowserOnly
-      localBtn.title = t.chatAllowLocalTip
-      localBtn.classList.toggle('danger', this.allowLocalTools)
-      localBtn.classList.toggle('active-pill', !this.allowLocalTools)
+      const chipLabel =
+        this.permissionMode === 'auto'
+          ? t.chatPermChipAuto
+          : this.permissionMode === 'ask'
+            ? t.chatPermChipAsk
+            : t.chatPermChipBrowser
+      const chipTip =
+        this.permissionMode === 'auto'
+          ? t.chatPermDescAuto
+          : this.permissionMode === 'ask'
+            ? t.chatPermDescAsk
+            : t.chatPermDescBrowser
+      setButtonLabel(localBtn, chipLabel)
+      localBtn.title = chipTip
+      localBtn.setAttribute?.('aria-expanded', String(this.permMenuOpen))
+      localBtn.classList.toggle('mode-browser', this.permissionMode === 'browser-only')
+      localBtn.classList.toggle('mode-ask', this.permissionMode === 'ask')
+      localBtn.classList.toggle('mode-auto', this.permissionMode === 'auto')
+      localBtn.classList.toggle('danger', this.permissionMode === 'auto')
+      localBtn.classList.remove('active-pill', 'perm-safe')
     }
+    const permIcon = $('chat-perm-icon')
+    if (permIcon) {
+      permIcon.innerHTML = PERM_ICONS[this.permissionMode]
+    }
+    this.renderPermMenu()
 
     const sendBtn = $<HTMLButtonElement>('chat-send')
     if (sendBtn) {
       if (this.activeRunId) {
-        sendBtn.textContent = t.chatStop
-        sendBtn.className = 'danger'
+        setButtonLabel(sendBtn, t.chatStop)
+        sendBtn.className = 'danger composer-send'
       } else {
-        sendBtn.textContent = t.chatSend
-        sendBtn.className = 'primary'
+        setButtonLabel(sendBtn, t.chatSend)
+        sendBtn.className = 'primary composer-send'
       }
     }
+
+    const hintEl = $('chat-hint')
+    if (hintEl) hintEl.textContent = t.chatComposerHint
 
     const input = $<HTMLTextAreaElement>('chat-input')
     if (input) input.placeholder = t.chatPlaceholder
@@ -805,6 +914,83 @@ export class SidePanelChatController {
         banner.style.display = 'none'
         banner.textContent = ''
       }
+    }
+  }
+
+  private renderPermMenu(): void {
+    const menu = $('chat-perm-menu')
+    if (!menu) return
+    menu.style.display = this.permMenuOpen ? 'flex' : 'none'
+    if (!this.permMenuOpen) return
+
+    const t = MESSAGES[this.lang]
+    menu.innerHTML = ''
+
+    const head = document.createElement('div')
+    head.className = 'perm-menu-head'
+    head.textContent = t.chatPermMenuHeading
+    menu.appendChild(head)
+
+    const options: Array<{
+      mode: AgentPermissionMode
+      tone: string
+      title: string
+      desc: string
+    }> = [
+      {
+        mode: 'browser-only',
+        tone: 'tone-browser',
+        title: t.chatPermOptBrowser,
+        desc: t.chatPermDescBrowser,
+      },
+      {
+        mode: 'ask',
+        tone: 'tone-ask',
+        title: t.chatPermOptAsk,
+        desc: t.chatPermDescAsk,
+      },
+      {
+        mode: 'auto',
+        tone: 'tone-auto',
+        title: t.chatPermOptAuto,
+        desc: t.chatPermDescAuto,
+      },
+    ]
+
+    for (const opt of options) {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = `perm-opt${this.permissionMode === opt.mode ? ' active' : ''}`
+      btn.dataset.mode = opt.mode
+
+      const iconEl = document.createElement('span')
+      iconEl.className = `perm-opt-icon ${opt.tone}`
+      iconEl.innerHTML = PERM_ICONS[opt.mode]
+
+      const bodyEl = document.createElement('span')
+      bodyEl.className = 'perm-opt-body'
+      const titleEl = document.createElement('span')
+      titleEl.className = 'perm-opt-title'
+      titleEl.textContent = opt.title
+      const descEl = document.createElement('span')
+      descEl.className = 'perm-opt-desc'
+      descEl.textContent = opt.desc
+      bodyEl.appendChild(titleEl)
+      bodyEl.appendChild(descEl)
+
+      const checkEl = document.createElement('span')
+      checkEl.className = 'perm-opt-check'
+      checkEl.innerHTML = PERM_CHECK_SVG
+
+      btn.appendChild(iconEl)
+      btn.appendChild(bodyEl)
+      btn.appendChild(checkEl)
+
+      btn.addEventListener('click', (ev) => {
+        ;(ev as { stopPropagation?: () => void })?.stopPropagation?.()
+        this.setPermissionMode(opt.mode)
+      })
+      menu.appendChild(btn)
     }
   }
 
@@ -833,7 +1019,10 @@ export class SidePanelChatController {
       btn.addEventListener('click', () => {
         pop.style.display = 'none'
         const inp = $<HTMLTextAreaElement>('chat-input')
-        if (inp) inp.value = ''
+        if (inp) {
+          inp.value = ''
+          syncTextareaHeight(inp)
+        }
         void this.runShortcutInline(sc.name)
       })
       pop.appendChild(btn)
@@ -923,13 +1112,19 @@ export class SidePanelChatController {
     if (raw.startsWith('/') && !raw.includes(' ')) {
       const scName = raw.slice(1).toLowerCase()
       if (this.shortcuts.some((s) => s.name.toLowerCase() === scName)) {
-        if (input) input.value = ''
+        if (input) {
+          input.value = ''
+          syncTextareaHeight(input)
+        }
         await this.runShortcutInline(scName)
         return
       }
     }
 
-    if (input) input.value = ''
+    if (input) {
+      input.value = ''
+      syncTextareaHeight(input)
+    }
     await this.refreshActiveTabBadge()
     // The user may have switched conversations while the page context was loading.
     if (this.messages !== requestMessages || this.activeRunId) return
@@ -985,6 +1180,8 @@ export class SidePanelChatController {
     this.persistCurrentConversation()
 
     try {
+      const firstUserPrompt = this.messages.find((m) => m.role === 'user')?.text || raw
+      const taskTabGroup = deriveTaskTabGroup(firstUserPrompt)
       await streamDaemonChat(
         {
           agentId: this.selectedAgentId || undefined,
@@ -993,7 +1190,9 @@ export class SidePanelChatController {
           runId,
           activeTab,
           includePageContext: this.includePageContext,
-          allowLocalTools: this.allowLocalTools,
+          permissionMode: this.permissionMode,
+          allowLocalTools: this.permissionMode !== 'browser-only',
+          ...(taskTabGroup ? { tabGroup: taskTabGroup } : {}),
         },
         (ev) => {
           if (this.activeRunId === runId && this.messages === requestMessages && !abort.signal.aborted) {
@@ -1097,15 +1296,19 @@ export class SidePanelChatController {
     }
     list.innerHTML = ''
     const t = MESSAGES[this.lang]
+    const chevronSvg =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>'
+    const brandSvg =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>'
     const welcome = document.createElement('div')
     welcome.className = 'chat-welcome'
     welcome.innerHTML =
-      `<div class="chat-welcome-title">${escapeHtml(t.chatWelcomeTitle)}</div>` +
-      `<div class="muted" style="margin-bottom:10px">${escapeHtml(t.chatWelcomeDesc)}</div>` +
+      `<div class="chat-welcome-head"><span class="chat-welcome-icon">${brandSvg}</span><div class="chat-welcome-title">${escapeHtml(t.chatWelcomeTitle)}</div></div>` +
+      `<div class="chat-welcome-desc">${escapeHtml(t.chatWelcomeDesc)}</div>` +
       `<div class="chat-quick-prompts">` +
-      `<button type="button" class="quick-chip" data-q="0">${escapeHtml(t.chatPromptSummarize)}</button>` +
-      `<button type="button" class="quick-chip" data-q="1">${escapeHtml(t.chatPromptDebug)}</button>` +
-      `<button type="button" class="quick-chip" data-q="2">${escapeHtml(t.chatPromptOrganize)}</button>` +
+      `<button type="button" class="quick-chip" data-q="0"><span>${escapeHtml(t.chatPromptSummarize)}</span>${chevronSvg}</button>` +
+      `<button type="button" class="quick-chip" data-q="1"><span>${escapeHtml(t.chatPromptDebug)}</span>${chevronSvg}</button>` +
+      `<button type="button" class="quick-chip" data-q="2"><span>${escapeHtml(t.chatPromptOrganize)}</span>${chevronSvg}</button>` +
       `</div>`
     const presets = [t.chatPromptSummarize, t.chatPromptDebug, t.chatPromptOrganize]
     welcome.querySelectorAll<HTMLButtonElement>('.quick-chip').forEach((btn) => {

@@ -190,7 +190,7 @@ export async function runSessionCommand(
 export async function runExecCommand(
   client: DaemonClient,
   flags: CliFlags,
-  opts: { sessionId?: string; tabId?: number; clientId?: string },
+  opts: { sessionId?: string; tabId?: number; clientId?: string; tabGroup?: string; tabGroupColor?: TabGroupColor },
 ): Promise<void> {
   let code = typeof flags.e === 'string' ? flags.e : ''
   if (!code && typeof flags.f === 'string') {
@@ -202,6 +202,8 @@ export async function runExecCommand(
     sessionId: opts.sessionId ?? '1',
     tabId: opts.tabId,
     clientId: opts.clientId,
+    ...(opts.tabGroup ? { tabGroup: opts.tabGroup } : {}),
+    ...(opts.tabGroupColor ? { tabGroupColor: opts.tabGroupColor } : {}),
     timeoutMs: typeof flags.timeout === 'string' ? Number(flags.timeout) : undefined,
     tracePath: typeof flags.trace === 'string' ? flags.trace : undefined,
     sandboxMode: flags['restricted-sandbox'] ? 'restricted' : undefined,

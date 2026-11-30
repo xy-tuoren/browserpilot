@@ -45,6 +45,12 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
+function setButtonLabel(el: HTMLElement, text: string): void {
+  const span = el.querySelector('.btn-label')
+  if (span) span.textContent = text
+  else el.textContent = text
+}
+
 function renderRecordPanel(next: ExtensionState): void {
   const lang = resolveLang(next.config.language)
   const t = MESSAGES[lang]
@@ -79,10 +85,12 @@ function renderRecordPanel(next: ExtensionState): void {
 
   if (cg.steps.length === 0) {
     codeEl.style.display = 'none'
+    stepsEl.className = 'empty-box'
     stepsEl.textContent = t.recordEmpty
     return
   }
 
+  stepsEl.className = ''
   codeEl.style.display = 'block'
   codeEl.textContent = formatStepsAsCode(cg.steps, codeFormat)
 
@@ -154,6 +162,33 @@ function renderSecurityPanel(next: ExtensionState): void {
   const t = MESSAGES[lang]
   const mode: ApprovalMode = next.config.approvalMode ?? 'off'
 
+  $('sec-prefs-heading').textContent = t.settingsTitle
+  $('sp-lbl-auto-attach').textContent = t.autoAttach
+  $('sp-row-auto-attach').title = t.autoAttachTip
+  $('sp-lbl-highlights').textContent = t.highlights
+  $('sp-row-highlights').title = t.highlightsTip
+  $('sp-lbl-cursor').textContent = t.ghostCursor
+  $('sp-row-cursor').title = t.ghostCursorTip
+  $('sp-lbl-groups').textContent = t.groupTabs
+  $('sp-row-groups').title = t.groupTabsTip
+  $<HTMLInputElement>('sp-opt-auto-attach').checked = next.config.autoAttach
+  $<HTMLInputElement>('sp-opt-highlights').checked = next.config.showHighlights
+  $<HTMLInputElement>('sp-opt-cursor').checked = next.config.showGhostCursor
+  $<HTMLInputElement>('sp-opt-groups').checked = next.config.groupTabs
+
+  $('sp-lbl-advanced').textContent = t.advancedTitle
+  $('sp-lbl-daemon-url').textContent = t.daemonUrlLabel
+  $('sp-lbl-auth-token').textContent = t.authTokenLabel
+  const daemonInp = $<HTMLInputElement>('sp-inp-daemon-url')
+  const tokenInp = $<HTMLInputElement>('sp-inp-auth-token')
+  tokenInp.placeholder = t.authTokenPlaceholder
+  if (document.activeElement !== daemonInp) daemonInp.value = next.config.daemonUrl
+  if (document.activeElement !== tokenInp) tokenInp.value = next.config.authToken
+  $('sp-conn-save').textContent = t.save
+  $('sp-reconnect').textContent = t.reconnect
+  $('sp-lbl-ext-id').textContent = t.extIdLabel
+  $('sp-ext-id').textContent = next.extensionId
+
   $('sec-approval-heading').textContent = t.securityApprovalHeading
   $('appr-off').textContent = t.approvalOff
   $('appr-high').textContent = t.approvalHighRisk
@@ -203,18 +238,23 @@ function render(next: ExtensionState): void {
   $('sp-theme').textContent = isDark ? t.themeDark : t.themeLight
   $('sp-theme').title = t.themeTitle
 
-  $('sp-pick').textContent = t.pickElement
-  $('sp-detach-all').textContent = t.detachAll
+  setButtonLabel($('sp-pick'), t.pickElement)
+  setButtonLabel($('sp-detach-all'), t.detachAll)
   $('tab-chat').textContent = t.tabChat
   $('tab-activity').textContent = t.tabActivity
   $('tab-workflows').textContent = t.tabWorkflows
-  $('tab-record').textContent = next.codegen?.active ? `● ${t.tabRecord}` : t.tabRecord
-  $('tab-security').textContent =
+  const tabRecordEl = $('tab-record')
+  tabRecordEl.textContent = t.tabRecord
+  tabRecordEl.classList.toggle('has-dot', Boolean(next.codegen?.active))
+  tabRecordEl.classList.toggle('dot-rec', Boolean(next.codegen?.active))
+
+  const tabSecEl = $('tab-security')
+  tabSecEl.textContent = t.tabSecurity
+  const hasSecRules =
     (next.config.approvalMode && next.config.approvalMode !== 'off') ||
     next.config.domainRules.blockedDomains.length > 0 ||
     next.config.domainRules.allowedDomains.length > 0
-      ? `● ${t.tabSecurity}`
-      : t.tabSecurity
+  tabSecEl.classList.toggle('has-dot', Boolean(hasSecRules))
   $('lbl-tab-errors').textContent = t.tabErrors
   $('lbl-tab-network').textContent = t.tabNetwork
   $('tabs-heading').textContent = t.activeTabsHeading
@@ -230,23 +270,38 @@ function render(next: ExtensionState): void {
   chatCtrl.onStateChanged(lang, next.connected, { errors: errs, failedRequests: nets })
   workflowsCtrl.setLanguage(lang)
 
+  const dotEl = document.getElementById('sp-dot')
   const statusEl = $('sp-status')
+  statusEl.title = t.reconnect
+  const pauseBtn = $('sp-pause')
   if (next.config.paused) {
+    if (dotEl) dotEl.className = 'dot paused'
     statusEl.textContent = t.statusPaused
-    statusEl.className = 'pill'
-    $('sp-pause').textContent = t.resume
+    statusEl.className = 'pill paused'
+    setButtonLabel(pauseBtn, t.resume)
+    pauseBtn.className = 'warn'
   } else if (next.connected) {
+    if (dotEl) dotEl.className = 'dot on'
     statusEl.textContent = next.transport === 'native' ? t.statusNative : t.statusWs
     statusEl.className = 'pill on'
-    $('sp-pause').textContent = t.pause
+    setButtonLabel(pauseBtn, t.pause)
+    pauseBtn.className = ''
   } else {
+    if (dotEl) dotEl.className = 'dot'
     statusEl.textContent = t.statusOffline
     statusEl.className = 'pill'
-    $('sp-pause').textContent = t.pause
+    setButtonLabel(pauseBtn, t.pause)
+    pauseBtn.className = ''
   }
 
-  $('err-count').textContent = String(errs.length)
-  $('net-count').textContent = String(nets.length)
+  const errCountEl = $('err-count')
+  errCountEl.textContent = String(errs.length)
+  errCountEl.classList.toggle('is-zero', errs.length === 0)
+
+  const netCountEl = $('net-count')
+  netCountEl.textContent = String(nets.length)
+  netCountEl.classList.toggle('is-zero', nets.length === 0)
+  netCountEl.classList.toggle('has-items', nets.length > 0)
 
   $('tab-chat').classList.toggle('active', activeTab === 'chat')
   $('tab-activity').classList.toggle('active', activeTab === 'activity')
@@ -286,12 +341,14 @@ function render(next: ExtensionState): void {
   const tabsEl = $('sp-tabs')
   tabsEl.innerHTML = ''
   if (next.attachedTabs.length === 0) {
+    tabsEl.className = 'empty-box'
     tabsEl.textContent = t.noTabsShort
   } else {
+    tabsEl.className = ''
     for (const tab of next.attachedTabs) {
       const card = document.createElement('div')
       card.className = 'card'
-      card.innerHTML = `<div class="entry-head"><span>#${tab.tabId} ${escapeHtml(tab.title || t.untitled)}</span><span class="ok">CDP</span></div><div class="detail">${escapeHtml(tab.url)}</div>`
+      card.innerHTML = `<div class="entry-head"><span>${escapeHtml(tab.title || t.untitled)}</span><span class="ok">CDP</span></div><div class="detail">${escapeHtml(tab.url)}</div>`
       tabsEl.appendChild(card)
     }
   }
@@ -304,9 +361,11 @@ function render(next: ExtensionState): void {
     heading.textContent = t.activityHeading
     const entries = [...next.recentActivity].reverse()
     if (!entries.length) {
+      feedEl.className = 'empty-box'
       feedEl.textContent = t.waitingCommands
       return
     }
+    feedEl.className = ''
     for (const item of entries) {
       const card = document.createElement('div')
       card.className = 'card'
@@ -320,9 +379,11 @@ function render(next: ExtensionState): void {
     heading.textContent = t.errorsHeading
     const list = [...errs].reverse()
     if (!list.length) {
+      feedEl.className = 'empty-box'
       feedEl.textContent = t.noErrors
       return
     }
+    feedEl.className = ''
     for (const item of list) {
       const card = document.createElement('div')
       card.className = 'card'
@@ -335,9 +396,11 @@ function render(next: ExtensionState): void {
     heading.textContent = t.networkHeading
     const list = [...nets].reverse()
     if (!list.length) {
+      feedEl.className = 'empty-box'
       feedEl.textContent = t.noFailedRequests
       return
     }
+    feedEl.className = ''
     for (const item of list) {
       const card = document.createElement('div')
       card.className = 'card'
@@ -670,6 +733,62 @@ $('sp-organize-tabs').addEventListener('click', () => {
     }, 1200)
     void refresh()
   })
+})
+
+$('sp-status').addEventListener('click', () => {
+  void safeSendMessage({ type: 'browserpilot:reconnect' }).then(() => setTimeout(refresh, 350))
+})
+$('sp-opt-auto-attach').addEventListener('change', (e) => {
+  void safeSendMessage({
+    type: 'browserpilot:update-config',
+    patch: { autoAttach: (e.target as HTMLInputElement).checked },
+  }).then(() => refresh())
+})
+$('sp-opt-highlights').addEventListener('change', (e) => {
+  void safeSendMessage({
+    type: 'browserpilot:update-config',
+    patch: { showHighlights: (e.target as HTMLInputElement).checked },
+  }).then(() => refresh())
+})
+$('sp-opt-cursor').addEventListener('change', (e) => {
+  void safeSendMessage({
+    type: 'browserpilot:update-config',
+    patch: { showGhostCursor: (e.target as HTMLInputElement).checked },
+  }).then(() => refresh())
+})
+$('sp-opt-groups').addEventListener('change', (e) => {
+  void safeSendMessage({
+    type: 'browserpilot:update-config',
+    patch: { groupTabs: (e.target as HTMLInputElement).checked },
+  }).then(() => refresh())
+})
+$('sp-reconnect').addEventListener('click', () => {
+  void safeSendMessage({ type: 'browserpilot:reconnect' }).then(() => setTimeout(refresh, 350))
+})
+$('sp-conn-save').addEventListener('click', () => {
+  const daemonUrl = $<HTMLInputElement>('sp-inp-daemon-url').value.trim()
+  const authToken = $<HTMLInputElement>('sp-inp-auth-token').value.trim()
+  const lang = resolveLang(state?.config.language)
+  void safeSendMessage({
+    type: 'browserpilot:update-config',
+    patch: { daemonUrl, authToken },
+  }).then(() => {
+    $('sp-conn-save').textContent = `${MESSAGES[lang].saved} ✓`
+    setTimeout(() => {
+      if (state) $('sp-conn-save').textContent = MESSAGES[resolveLang(state.config.language)].save
+    }, 1200)
+    void refresh()
+  })
+})
+$('sp-ext-id-row').addEventListener('click', () => {
+  const extId = state?.extensionId
+  if (!extId) return
+  void navigator.clipboard?.writeText(extId).catch(() => {})
+  const lang = resolveLang(state?.config.language)
+  $('sp-lbl-ext-id').textContent = `${MESSAGES[lang].copied} ✓`
+  setTimeout(() => {
+    if (state) $('sp-lbl-ext-id').textContent = MESSAGES[resolveLang(state.config.language)].extIdLabel
+  }, 1100)
 })
 
 chrome.runtime.onMessage.addListener((msg) => {

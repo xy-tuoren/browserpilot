@@ -1,3 +1,4 @@
+import { TAB_GROUP_COLORS } from '@browserpilot/protocol'
 import type { ToolDefinition } from './types.js'
 
 interface JsonSchemaProperty {
@@ -12,6 +13,8 @@ const IMPLICIT_ROUTING_PROPERTIES: Record<string, JsonSchemaProperty> = {
   tabId: { type: 'number' },
   sessionId: { type: 'string' },
   clientId: { type: 'string' },
+  tabGroup: { type: 'string' },
+  tabGroupColor: { type: 'string', enum: [...TAB_GROUP_COLORS] },
 }
 
 function coerceAndValidateValue(value: unknown, schema: JsonSchemaProperty, fieldPath: string): unknown {

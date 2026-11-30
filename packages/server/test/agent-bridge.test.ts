@@ -725,6 +725,17 @@ process.stdout.write(prompt.includes('remembered_selector') ? 'HAS_MEMORY' : 'NO
       daemonInfo,
     })
     expect(codexLocalArgs).not.toContain('sandbox_mode="read-only"')
+    expect(codexLocalArgs).toContain('sandbox_mode="danger-full-access"')
+
+    const codexAskArgs = buildJsonlSpawnArgs({
+      spec: codexSpec,
+      req: { prompt: 'Edit workspace safely', permissionMode: 'ask' },
+      prompt: 'Edit workspace safely',
+      cwd: '/tmp',
+      daemonInfo,
+    })
+    expect(codexAskArgs).toContain('sandbox_mode="workspace-write"')
+    expect(codexAskArgs).toContain('approval_policy="never"')
 
     const claudeSafeArgs = buildJsonlSpawnArgs({
       spec: claudeSpec,
@@ -738,6 +749,29 @@ process.stdout.write(prompt.includes('remembered_selector') ? 'HAS_MEMORY' : 'NO
     expect(claudeSafeArgs).toContain('--allowedTools')
     expect(claudeSafeArgs).toContain('mcp__browserpilot__*')
     expect(claudeSafeArgs).toContain('--disallowedTools')
+
+    const claudeAskArgs = buildJsonlSpawnArgs({
+      spec: claudeSpec,
+      req: { prompt: 'Edit workspace', permissionMode: 'ask' },
+      prompt: 'Edit workspace',
+      cwd: '/tmp',
+      daemonInfo,
+      tempMcpPath: '/tmp/bp-mcp.json',
+    })
+    expect(claudeAskArgs).not.toContain('--strict-mcp-config')
+    expect(claudeAskArgs).toContain('--permission-mode')
+    expect(claudeAskArgs).toContain('acceptEdits')
+
+    const claudeAutoArgs = buildJsonlSpawnArgs({
+      spec: claudeSpec,
+      req: { prompt: 'Run full auto', permissionMode: 'auto' },
+      prompt: 'Run full auto',
+      cwd: '/tmp',
+      daemonInfo,
+      tempMcpPath: '/tmp/bp-mcp.json',
+    })
+    expect(claudeAutoArgs).toContain('--permission-mode')
+    expect(claudeAutoArgs).toContain('bypassPermissions')
   })
 
   it('serializes concurrent JSON persistence writes (site memory, schedules, trusted domains) with zero lost updates', async () => {

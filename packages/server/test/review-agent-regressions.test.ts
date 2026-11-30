@@ -251,6 +251,26 @@ describe('review: agent permissions and process lifecycle', () => {
       })
       expect(permissions).toHaveLength(1)
       expect(restricted.text).toBe('deny')
+
+      // permissionMode: 'ask' unlocks local tools while still prompting interactively in ACP
+      const askPermissions: AgentStreamEvent[] = []
+      const askTurn = await runner.runChat({ agentId: 'review-acp-permission', prompt: 'test', permissionMode: 'ask' }, (event) => {
+        if (event.type === 'permission') {
+          askPermissions.push(event)
+          setImmediate(() => runner.resolvePermission({ requestId: event.requestId, allow: true }))
+        }
+      })
+      expect(askPermissions).toHaveLength(1)
+      expect(askTurn.text).toBe('allow')
+
+      // permissionMode: 'auto' (and legacy allowLocalTools: true) auto-approves without prompting
+      const autoPermissions: AgentStreamEvent[] = []
+      const autoTurn = await runner.runChat({ agentId: 'review-acp-permission', prompt: 'test', permissionMode: 'auto' }, (event) => {
+        if (event.type === 'permission') autoPermissions.push(event)
+      })
+      expect(autoPermissions).toHaveLength(0)
+      expect(autoTurn.text).toBe('allow')
+
       const full = await runner.runChat({ agentId: 'review-acp-permission', prompt: 'test', allowLocalTools: true }, () => {})
       expect(full.text).toBe('allow')
     } finally {

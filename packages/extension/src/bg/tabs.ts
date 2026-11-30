@@ -1,5 +1,6 @@
 import {
   CDP_PROTOCOL_VERSION,
+  colorForGroupName,
   DEFAULT_TAB_GROUP_TITLE,
   isRestrictedUrl,
   isUrlAllowedByDomainRules,
@@ -107,7 +108,7 @@ export async function assignTabGroup(
 ): Promise<number | undefined> {
   if (!bgState.config.groupTabs) return undefined
   const title = (groupTitle || DEFAULT_TAB_GROUP_TITLE).trim()
-  const color: chrome.tabGroups.ColorEnum = (groupColor || 'green') as chrome.tabGroups.ColorEnum
+  const color: chrome.tabGroups.ColorEnum = (groupColor || colorForGroupName(title)) as chrome.tabGroups.ColorEnum
   try {
     const tab = await chrome.tabs.get(tabId).catch(() => null)
     const windowId = tab?.windowId
@@ -267,7 +268,10 @@ function assertCurrentAttachment(record: AttachedTabRecord): void {
   if (bgState.config.paused) throw new Error('BrowserPilot is paused by user in the extension popup.')
 }
 
-async function resumeAttachedTab(record: AttachedTabRecord): Promise<AttachedTabRecord> {
+async function resumeAttachedTab(
+  record: AttachedTabRecord,
+  options?: { tabGroup?: string; tabGroupColor?: TabGroupColor },
+): Promise<AttachedTabRecord> {
   const { tabId } = record
   await assertTabAllowed(tabId)
   assertCurrentAttachment(record)
@@ -283,6 +287,53 @@ async function resumeAttachedTab(record: AttachedTabRecord): Promise<AttachedTab
     assertCurrentAttachment(record)
     record.needsChildTargetRecovery = false
   }
+
+  const requestedGroup = options?.tabGroup?.trim() || undefined
+  if (
+    bgState.config.groupTabs &&
+    requestedGroup &&
+    requestedGroup !== DEFAULT_TAB_GROUP_TITLE &&
+    requestedGroup !== record.tabGroup
+  ) {
+    const tab = await chrome.tabs.get(tabId).catch(() => null)
+    const inManualUserGroup =
+      Boolean(tab && tab.groupId !== undefined && tab.groupId >= 0 && !record.groupedByExtension)
+    if (tab && !tab.pinned && !inManualUserGroup) {
+      const nextColor = options?.tabGroupColor ?? colorForGroupName(requestedGroup)
+      let renamedInPlace = false
+      if (record.assignedGroupId !== undefined && chrome.tabs?.query && chrome.tabGroups?.update) {
+        const peers = await chrome.tabs.query({ groupId: record.assignedGroupId }).catch(() => [])
+        if (peers.length === 1 && peers[0]?.id === tabId) {
+          const updated = await chrome.tabGroups
+            .update(record.assignedGroupId, {
+              title: requestedGroup,
+              color: nextColor as chrome.tabGroups.ColorEnum,
+            })
+            .then(() => true, () => false)
+          if (updated) {
+            for (const [k, v] of bgState.tabGroupIds.entries()) {
+              if (v === record.assignedGroupId) bgState.tabGroupIds.delete(k)
+            }
+            const cacheKey = tab.windowId !== undefined ? `${tab.windowId}:${requestedGroup}` : requestedGroup
+            bgState.tabGroupIds.set(cacheKey, record.assignedGroupId)
+            renamedInPlace = true
+          }
+        }
+      }
+      if (!renamedInPlace) {
+        const gid = await assignTabGroup(tabId, requestedGroup, nextColor)
+        if (gid !== undefined) {
+          record.assignedGroupId = gid
+        }
+      }
+      record.tabGroup = requestedGroup
+      record.tabGroupColor = nextColor
+      record.groupedByExtension = true
+      await persistAttachedTabs()
+      void broadcastUiUpdate()
+    }
+  }
+
   record.lastCommandAt = Date.now()
   return record
 }
@@ -299,10 +350,10 @@ export async function ensureAttached(
   if (inflight) return inflight
 
   const existing = bgState.attachedTabs.get(tabId)
-  if (existing && !existing.needsChildTargetRecovery) return resumeAttachedTab(existing)
+  if (existing && !existing.needsChildTargetRecovery) return resumeAttachedTab(existing, options)
 
   const task = (async (): Promise<AttachedTabRecord> => {
-    if (existing) return resumeAttachedTab(existing)
+    if (existing) return resumeAttachedTab(existing, options)
     const tab = await chrome.tabs.get(tabId)
     const url = tab.url || tab.pendingUrl || ''
     assertUrlAllowed(url)
