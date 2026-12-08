@@ -336,6 +336,8 @@ export function releaseResolvedElement(
     .catch(() => {})
 }
 
+const SNAPSHOT_REF_SYNTAX_RE = /^(?:@|aria-ref=)?e\d+$/
+
 /**
  * Resolves a snapshot ref, CSS selector, chained locator, semantic locator, or cross-iframe locator
  * into a visible, conditionally scrolled-into-view element with top-frame viewport coordinates.
@@ -347,6 +349,13 @@ export async function resolveElement(
   options: { allowHidden?: boolean; strict?: boolean; needBackendNodeId?: boolean } = {},
 ): Promise<ResolvedElement> {
   const tabId = deps.session.tabId
+  const trimmedTarget = target.trim()
+  const isSnapshotRef = SNAPSHOT_REF_SYNTAX_RE.test(trimmedTarget)
+  if (isSnapshotRef && !deps.snapshotEngine.getRef(tabId, trimmedTarget)) {
+    throw new Error(
+      `Unknown or expired snapshot ref "${target}". Take a fresh snapshot to get updated refs.`,
+    )
+  }
   let strictError: Error | null = null
   let staleRefError: Error | null = null
   let staleRefMisses = 0
@@ -363,6 +372,12 @@ export async function resolveElement(
     async () => {
       strictError = null
       const refTarget = deps.snapshotEngine.getRef(tabId, target)
+      if (!refTarget && isSnapshotRef) {
+        staleRefError = new Error(
+          `Unknown or expired snapshot ref "${target}". Take a fresh snapshot to get updated refs.`,
+        )
+        return { __staleAbort: true }
+      }
       let objectId: string | undefined
       let backendNodeId: number | undefined
       let sessionId: string | undefined

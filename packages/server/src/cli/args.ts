@@ -207,8 +207,8 @@ Direct Quick Commands:
   browserpilot schedule <list|add|remove|run-now> [name] [--every 30m] [--flow <path>] [--shortcut <name>] [--code <js>] [--agent-prompt "<prompt>"] [--agent <id>] [--headed]
   browserpilot memory <list|get|set|delete|clear> [domain] [key] [value] [--note <str>]
   browserpilot open <url> [--tab-group <name>]
-  browserpilot close <tabId>
-  browserpilot navigate <url> [--tab <id>]
+  browserpilot close [<tabId>] [--tab <id>]
+  browserpilot navigate|goto <url> [--tab <id>]
   browserpilot back | forward | reload [--ignore-cache] [--tab <id>]
   browserpilot snapshot [-i|--interactive] [--viewport] [--max-chars <N>] [--wrap-untrusted] [--tab <id>] [--search <regex>] [--scope <css>] [--frame <frame>] [--full]
   browserpilot markdown [--search <regex>] [--wrap-untrusted] [--full] [--tab <id>]

@@ -612,6 +612,56 @@ const MAX_REFS_PER_TAB = 5_000
 /**
  * Per-tab stateful Accessibility Snapshot engine with ref registry and diff history.
  */
+const SCOPE_LANDMARK_TAG_TO_ROLE: Record<string, string> = {
+  main: '[role="main"]',
+  nav: '[role="navigation"]',
+  header: '[role="banner"]',
+  footer: '[role="contentinfo"]',
+  aside: '[role="complementary"]',
+  dialog: '[role="dialog"], [role="alertdialog"]',
+  search: '[role="search"]',
+  form: '[role="form"]',
+  article: '[role="article"]',
+  section: '[role="region"]',
+}
+
+const SCOPE_ROLE_TO_NATIVE_TAG: Record<string, string> = {
+  main: 'main',
+  navigation: 'nav',
+  banner: 'header',
+  contentinfo: 'footer',
+  complementary: 'aside',
+  dialog: 'dialog',
+  alertdialog: 'dialog',
+  search: 'search',
+  form: 'form',
+  article: 'article',
+  region: 'section',
+}
+
+const SNAPSHOT_SCOPE_REF_RE = /^(?:@|aria-ref=)?e\d+$/
+
+/**
+ * Expands a snapshot `--scope` selector into ordered CSS candidates so bare HTML landmark
+ * tags (e.g. `main`, `nav`, `dialog`) fall back to their ARIA role equivalents on SPAs
+ * that render `<div role="main">` instead of semantic `<main>`.
+ */
+export function buildScopeSelectors(scope: string): string[] {
+  const trimmed = scope.trim()
+  const roleMatch = /^role=([a-z0-9_-]+)$/i.exec(trimmed)
+  if (roleMatch) {
+    const role = roleMatch[1].toLowerCase()
+    const nativeTag = SCOPE_ROLE_TO_NATIVE_TAG[role] ?? role
+    return [`[role="${role}"], ${nativeTag}`]
+  }
+  const lower = trimmed.toLowerCase()
+  const roleFallback = SCOPE_LANDMARK_TAG_TO_ROLE[lower]
+  if (roleFallback) {
+    return [lower, roleFallback]
+  }
+  return [trimmed]
+}
+
 export class SnapshotEngine {
   private lastFullSnapshot = new Map<string, string>()
   private refMaps = new Map<number, Record<string, RefTarget>>()
@@ -660,20 +710,29 @@ export class SnapshotEngine {
       }
       return existingRef.backendDOMNodeId
     }
+    if (SNAPSHOT_SCOPE_REF_RE.test(scope.trim())) {
+      throw new Error(`Unknown or expired snapshot scope ref "${scope}". Take a fresh snapshot to get updated refs.`)
+    }
+    const selectors = buildScopeSelectors(scope)
     const route = { sessionId: frame?.sessionId }
     const found = await session.send<{ result?: { objectId?: string } }>('Runtime.evaluate', {
       expression: `(() => {
-        const raw = ${JSON.stringify(scope)};
-        const roleMatch = /^role=([a-z0-9_-]+)$/i.exec(raw.trim());
+        const selectors = ${JSON.stringify(selectors)};
+        const roots = [];
         const queue = [document];
         while (queue.length) {
           const root = queue.shift();
-          try {
-            const hit = root.querySelector(roleMatch ? '[role="' + roleMatch[1] + '"], ' + roleMatch[1] : raw);
-            if (hit) return hit;
-          } catch {}
+          roots.push(root);
           for (const el of root.querySelectorAll('*')) {
             if (el.shadowRoot) queue.push(el.shadowRoot);
+          }
+        }
+        for (const sel of selectors) {
+          for (const root of roots) {
+            try {
+              const hit = root.querySelector(sel);
+              if (hit) return hit;
+            } catch {}
           }
         }
         return null;

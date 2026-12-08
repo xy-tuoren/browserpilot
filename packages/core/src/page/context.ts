@@ -10,11 +10,39 @@ import type {
   ScrollUntilResult,
 } from './types.js'
 
+export type PageEvaluateExpression = string | ((...args: any[]) => unknown)
+
+export function serializeEvaluateExpression(
+  expression: PageEvaluateExpression,
+  args?: unknown[],
+): string {
+  if (typeof expression === 'string') return expression
+  if (typeof expression === 'function') {
+    const serializedArgs = (args ?? []).map((arg, index) => {
+      if (arg === undefined) return 'undefined'
+      let json: string | undefined
+      try {
+        json = JSON.stringify(arg)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        throw new TypeError(`evaluate() argument at index ${index} is not JSON-serializable: ${msg}`)
+      }
+      if (json === undefined) {
+        throw new TypeError(`evaluate() argument at index ${index} is not JSON-serializable`)
+      }
+      return json
+    })
+    return `(${expression.toString()})(${serializedArgs.join(', ')})`
+  }
+  throw new TypeError('evaluate() requires a JavaScript expression string or function')
+}
+
 export async function evaluateInPage<T = unknown>(
   session: TabCDPSession,
-  expression: string,
-  options: { frame?: string } = {},
+  expression: PageEvaluateExpression,
+  options: { frame?: string; args?: unknown[] } = {},
 ): Promise<T> {
+  const serialized = serializeEvaluateExpression(expression, options.args)
   let sessionId: string | undefined
   let contextId: number | undefined
   if (options.frame) {
@@ -24,7 +52,7 @@ export async function evaluateInPage<T = unknown>(
     contextId = frameCtx.contextId
   }
   const evalParams: Record<string, unknown> = {
-    expression,
+    expression: serialized,
     awaitPromise: true,
     returnByValue: true,
     userGesture: true,

@@ -991,9 +991,51 @@ export class SessionManager {
         type: async (text: string, opts?: { delayMs?: number; tab?: BrowserPilotTab }) =>
           (await getTab(opts?.tab)).page.type(null, text, opts),
       },
-      evaluate: async <T = unknown>(expression: string, opts?: { tab?: BrowserPilotTab; frame?: string }) => {
+      evaluate: async <T = unknown>(
+        expression: string | ((...args: any[]) => unknown),
+        argOrOpts?: unknown,
+        maybeOpts?: { tab?: BrowserPilotTab | number; frame?: string },
+      ) => {
+        const isEvalOpts = (
+          val: unknown,
+          fnArity: number,
+        ): val is { tab?: BrowserPilotTab | number; frame?: string } => {
+          if (!val || typeof val !== 'object' || Array.isArray(val)) return false
+          // Objects created inside vm.runInContext come from the sandbox realm,
+          // so their prototype is the VM's Object.prototype (whose own prototype is null).
+          const proto = Object.getPrototypeOf(val)
+          if (proto !== null && Object.getPrototypeOf(proto) !== null) return false
+          if (Object.prototype.toString.call(val) !== '[object Object]') return false
+          const keys = Object.keys(val)
+          if (keys.length === 0) return fnArity === 0
+          if (!keys.every((k) => k === 'tab' || k === 'frame')) return false
+          const rec = val as Record<string, unknown>
+          if ('tab' in rec && !(rec.tab instanceof BrowserPilotTab || typeof rec.tab === 'number' || rec.tab === undefined)) {
+            return false
+          }
+          if ('frame' in rec && typeof rec.frame !== 'string' && rec.frame !== undefined) {
+            return false
+          }
+          if (fnArity > 0 && !(rec.tab instanceof BrowserPilotTab)) return false
+          return true
+        }
+
+        let args: unknown[] | undefined
+        let opts: { tab?: BrowserPilotTab | number; frame?: string } | undefined
+        if (typeof expression === 'function') {
+          if (maybeOpts !== undefined) {
+            args = [argOrOpts]
+            opts = maybeOpts
+          } else if (isEvalOpts(argOrOpts, expression.length)) {
+            opts = argOrOpts
+          } else if (argOrOpts !== undefined) {
+            args = [argOrOpts]
+          }
+        } else {
+          opts = argOrOpts as { tab?: BrowserPilotTab | number; frame?: string } | undefined
+        }
         const t = await getTab(opts?.tab)
-        return await t.page.evaluate<T>(expression, { frame: opts?.frame })
+        return await t.page.evaluate<T>(expression, { frame: opts?.frame, args })
       },
       getLocatorString: async (target: string, opts?: { tab?: BrowserPilotTab }) => {
         const t = await getTab(opts?.tab)

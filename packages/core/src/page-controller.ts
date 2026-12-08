@@ -842,7 +842,10 @@ export class PageController {
     )
   }
 
-  evaluate<T = unknown>(expression: string, options: { frame?: string } = {}): Promise<T> {
+  evaluate<T = unknown>(
+    expression: string | ((...args: any[]) => unknown),
+    options: { frame?: string; args?: unknown[] } = {},
+  ): Promise<T> {
     return evaluateInPage<T>(this.session, expression, options)
   }
 

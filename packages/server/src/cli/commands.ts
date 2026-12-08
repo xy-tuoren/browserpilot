@@ -183,9 +183,19 @@ export async function runDirectToolShortcutCommand(
         }),
       )
       return
-    case 'close':
-      printToolOutput(await callTool('browser_close_tab', { tabId: Number(positional[1]) }))
+    case 'close': {
+      const rawTab = positional[1]?.trim()
+      const explicitTab = rawTab !== undefined ? Number(rawTab) : undefined
+      if (rawTab !== undefined && (rawTab === '' || !Number.isFinite(explicitTab))) {
+        throw new Error(`Invalid tabId: "${positional[1]}"`)
+      }
+      const closeTabId = explicitTab !== undefined ? explicitTab : tabId
+      if (closeTabId === undefined) {
+        throw new Error('Usage: browserpilot close <tabId> (or browserpilot close --tab <id>)')
+      }
+      printToolOutput(await callTool('browser_close_tab', { tabId: closeTabId }))
       return
+    }
     case 'navigate':
     case 'goto':
       printToolOutput(await callTool('browser_navigate', { url: positional[1], tabId, sessionId }))

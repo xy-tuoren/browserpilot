@@ -46,6 +46,36 @@ describe('CLI browser target routing', () => {
     expect(callTool).toHaveBeenCalledWith('browser_close_tab', { tabId: 42, clientId: 'browser-B', sessionId: 'task-B' })
   })
 
+  it('allows browserpilot close --tab <id> without a positional tabId and rejects non-numeric operands', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const callTool = vi.fn(async (_name: string, _args?: Record<string, unknown>) => ({ content: [] }))
+    const parsed = parseFlags(['close', '--tab', '1652249536', '--client', 'browser-B', '-s', 'task-B'])
+    await runDirectToolShortcutCommand(
+      { callTool } as unknown as DaemonClient,
+      'close',
+      parsed.positional,
+      parsed.flags,
+      resolveCliTarget(parsed.flags),
+    )
+    expect(callTool).toHaveBeenCalledWith('browser_close_tab', {
+      tabId: 1652249536,
+      clientId: 'browser-B',
+      sessionId: 'task-B',
+    })
+
+    callTool.mockClear()
+    await expect(
+      runDirectToolShortcutCommand({ callTool } as unknown as DaemonClient, 'close', ['close'], {}, {}),
+    ).rejects.toThrow(/Usage: browserpilot close/)
+    expect(callTool).not.toHaveBeenCalled()
+
+    await expect(
+      runDirectToolShortcutCommand({ callTool } as unknown as DaemonClient, 'close', ['close', 'not-a-tab'], {}, {
+        tabId: 7,
+      }),
+    ).rejects.toThrow(/Invalid tabId/)
+  })
+
   it('keeps status global and retains explicit selector precedence', async () => {
     const callTool = vi.fn(async (_name: string, _args?: Record<string, unknown>) => ({ content: [] }))
     await runDirectToolShortcutCommand({ callTool } as unknown as DaemonClient, 'status', ['status'], {}, { clientId: 'browser-B' })
