@@ -94,7 +94,7 @@ function createTabLifecycleMockChannel() {
 
 async function createMockAuthScript(dir: string, name: string, exitCode: number, stderrMsg = ''): Promise<string> {
   const scriptPath = path.join(dir, name)
-  const body = `#!/bin/sh\n${stderrMsg ? `echo "${stderrMsg}" >&2\n` : ''}exit ${exitCode}\n`
+  const body = `${stderrMsg ? `process.stderr.write(${JSON.stringify(`${stderrMsg}\n`)});\n` : ''}process.exit(${exitCode});\n`
   await fs.writeFile(scriptPath, body, { mode: 0o700 })
   return scriptPath
 }
@@ -247,9 +247,9 @@ describe('LCU-Inspired Enhancements: Strict MCP Schemas, Host Stop Hooks & macOS
   })
 
   it('enforces optional owner-auth on trust mutations (CLI + Daemon HTTP) and prevents unverified auth disable', async () => {
-    const approveBin = await createMockAuthScript(tempHome, 'auth-ok.sh', 0)
-    const denyBin = await createMockAuthScript(tempHome, 'auth-deny.sh', 1, 'User canceled Touch ID')
-    const unavailBin = await createMockAuthScript(tempHome, 'auth-unavail.sh', 2, 'No GUI session')
+    const approveBin = await createMockAuthScript(tempHome, 'auth-ok.mjs', 0)
+    const denyBin = await createMockAuthScript(tempHome, 'auth-deny.mjs', 1, 'User canceled Touch ID')
+    const unavailBin = await createMockAuthScript(tempHome, 'auth-unavail.mjs', 2, 'No GUI session')
 
     expect(await verifyDeviceOwner({ reason: 'test ok', binaryPath: approveBin })).toMatchObject({
       approved: true,

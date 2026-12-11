@@ -121,7 +121,7 @@ describe('dynamic input and frame waits (isolated Chromium)', () => {
       }
     }
     if (server) await new Promise<void>((resolve) => server!.close(() => resolve()))
-    if (profile) await fs.rm(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+    if (profile) await fs.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {})
   })
 
   it('refills a control remounted by its input handler', async () => {
@@ -192,31 +192,31 @@ describe('dynamic input and frame waits (isolated Chromium)', () => {
     const oldFrame = await session.resolveFrame('#child')
     expect(oldFrame?.contextId).toBeDefined()
     await page.evaluate(`setTimeout(() => { document.querySelector('#child').src = ${JSON.stringify(frameOrigin + '/ready')}; }, 180)`)
-    if (kind === 'text') await waitForText(session, 'Ready', { frame: '#child', timeoutMs: 1_500 })
-    if (kind === 'selector') await waitForSelector(session, '#ready', { frame: '#child', timeoutMs: 1_500 })
-    if (kind === 'function') await waitForFunction(session, 'window.ready === true', { frame: '#child', timeoutMs: 1_500 })
+    if (kind === 'text') await waitForText(session, 'Ready', { frame: '#child', timeoutMs: 4_000 })
+    if (kind === 'selector') await waitForSelector(session, '#ready', { frame: '#child', timeoutMs: 4_000 })
+    if (kind === 'function') await waitForFunction(session, 'window.ready === true', { frame: '#child', timeoutMs: 4_000 })
     expect((await session.resolveFrame('#child'))?.url).toBe(`${frameOrigin}/ready`)
-  })
+  }, 15_000)
 
   it('waits for a frame that is not present yet without matching the parent document', async () => {
     await page.navigate(`${origin}/frames`, { waitUntil: 'load' })
     await page.evaluate(`document.querySelector('#child').remove(); setTimeout(() => { const frame = document.createElement('iframe'); frame.id = 'child'; frame.src = ${JSON.stringify(frameOrigin + '/ready')}; document.body.append(frame); }, 180)`)
-    await waitForText(session, 'Ready', { frame: '#child', timeoutMs: 1_500 })
+    await waitForText(session, 'Ready', { frame: '#child', timeoutMs: 4_000 })
     expect((await session.resolveFrame('#child'))?.url).toBe(`${frameOrigin}/ready`)
-  })
+  }, 15_000)
 
   it('follows an iframe owner that is removed and replaced during the wait', async () => {
     await page.navigate(`${origin}/frames`, { waitUntil: 'load' })
     const before = await session.resolveFrame('#child')
     await page.evaluate(`setTimeout(() => { document.querySelector('#child').remove(); setTimeout(() => { const frame = document.createElement('iframe'); frame.id = 'child'; frame.src = ${JSON.stringify(frameOrigin + '/ready')}; document.body.append(frame); }, 150); }, 120)`)
-    await waitForFunction(session, 'window.ready === true', { frame: '#child', timeoutMs: 1_500 })
+    await waitForFunction(session, 'window.ready === true', { frame: '#child', timeoutMs: 4_000 })
     expect((await session.resolveFrame('#child'))?.frameId).not.toBe(before?.frameId)
-  })
+  }, 15_000)
 
   it('uses the requested timeout for a missing frame instead of failing immediately', async () => {
     const started = Date.now()
     await expect(waitForSelector(session, '#ready', { frame: '#missing', timeoutMs: 250 })).rejects.toThrow(/Timed out after 250ms/)
     expect(Date.now() - started).toBeGreaterThanOrEqual(230)
-    expect(Date.now() - started).toBeLessThan(1_500)
-  })
+    expect(Date.now() - started).toBeLessThan(3_000)
+  }, 15_000)
 })

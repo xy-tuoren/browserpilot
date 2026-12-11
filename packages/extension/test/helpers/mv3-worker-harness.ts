@@ -237,7 +237,9 @@ export class WorkerRestartHarness {
       await Promise.race([exited, delay(3_000)])
       if (this.chrome.exitCode === null) { this.chrome.kill('SIGKILL'); await exited }
     }
-    if (this.root) await fs.rm(this.root, { recursive: true, force: true })
+    if (this.root) {
+      await fs.rm(this.root, { recursive: true, force: true, maxRetries: 15, retryDelay: 150 }).catch(() => {})
+    }
     this.cleanedUp = true
   }
 }

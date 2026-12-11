@@ -178,7 +178,7 @@ describe('agent ergonomics headless Chrome integration', () => {
       await Promise.race([exited, delay(2_000)])
     }
     if (server) await new Promise<void>((resolve) => server!.close(() => resolve()))
-    if (profile) await fs.rm(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+    if (profile) await fs.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {})
   })
 
   it('snapshots --scope "main" / "nav" / "dialog" on ARIA-role SPAs (preferring visible ARIA dialog over closed <dialog>)', async () => {

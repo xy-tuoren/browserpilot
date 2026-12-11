@@ -285,8 +285,9 @@ describe('@browserpilot/core full DevTools, Recorder & Sandbox E2E', () => {
     expect(cpu.durationMs).toBeGreaterThan(0)
 
     await tab.performance.startTrace()
+    await new Promise((r) => setTimeout(r, 100))
+    await tab.page.evaluate('new Promise((r) => setTimeout(() => { window.burnCpu(); r(true) }, 0))')
     await new Promise((r) => setTimeout(r, 40))
-    await tab.page.evaluate('window.burnCpu()')
     const trace = await tab.performance.stopTrace()
     expect(trace.totalEvents).toBeGreaterThan(10)
     expect(trace.longTasks.length).toBeGreaterThanOrEqual(1)

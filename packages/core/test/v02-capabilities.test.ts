@@ -240,8 +240,12 @@ describe('@browserpilot/core v0.2 real-world SPA, touch, virtual-scroll, HTML5 D
       reason: 'High-risk payment action',
       timeoutMs: 8_000,
     })
-    await new Promise((r) => setTimeout(r, 120))
-    expect(await tab.page.evaluate<boolean>('Boolean(document.getElementById("__browserpilot_approval_host"))')).toBe(true)
+    await expect
+      .poll(
+        () => tab.page.evaluate<boolean>('typeof globalThis.__browserpilotApprovalDecision === "function" && Boolean(document.getElementById("__browserpilot_approval_host"))'),
+        { timeout: 5_000, interval: 40 },
+      )
+      .toBe(true)
     await tab.page.evaluate('globalThis.__browserpilotApprovalDecision("allow")')
     const allowRes = await allowPromise
     expect(allowRes.approved).toBe(true)

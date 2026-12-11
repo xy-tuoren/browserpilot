@@ -299,7 +299,12 @@ describe('@browserpilot/core parity & performance suite (fuzzy find, GIF creator
       reason: 'High-risk test',
       timeoutMs: 5_000,
     })
-    await new Promise((r) => setTimeout(r, 120))
+    await expect
+      .poll(
+        () => docsTab.page.evaluate<boolean>('typeof globalThis.__browserpilotApprovalDecision === "function"'),
+        { timeout: 5_000, interval: 40 },
+      )
+      .toBe(true)
     await docsTab.page.evaluate(`globalThis.__browserpilotApprovalDecision?.('trust')`)
     const approval = await approvalPromise
     expect(approval.approved).toBe(true)

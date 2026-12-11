@@ -109,7 +109,7 @@ describe('project review core regressions', () => {
       await Promise.race([exited, delay(2_000)])
     }
     if (server) await new Promise<void>((resolve) => server!.close(() => resolve()))
-    if (profile) await fs.rm(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+    if (profile) await fs.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {})
   })
 
   it('scrolls an offscreen same-origin iframe before clicking its child', async () => {

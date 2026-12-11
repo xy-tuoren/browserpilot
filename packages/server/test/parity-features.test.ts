@@ -256,7 +256,12 @@ describe('@browserpilot/server parity features: shortcuts, scheduler, local site
     //    First click prompts -> user clicks "Trust This Site" -> second click executes with ZERO prompt!
     process.env.BROWSERPILOT_APPROVAL_MODE = 'strict'
     const firstClickPromise = executeTool(runtimeCtx, 'browser_click', { target: '#delete-btn', tabId: tab.tabId })
-    await new Promise((r) => setTimeout(r, 150))
+    const approvalDeadline = Date.now() + 10_000
+    while (Date.now() < approvalDeadline) {
+      const ready = await tab.page.evaluate<boolean>(`typeof globalThis.__browserpilotApprovalDecision === 'function'`)
+      if (ready) break
+      await new Promise((r) => setTimeout(r, 50))
+    }
     await tab.page.evaluate(`globalThis.__browserpilotApprovalDecision?.('trust')`)
     const firstRes = await firstClickPromise
     expect(firstRes.isError).toBeUndefined()

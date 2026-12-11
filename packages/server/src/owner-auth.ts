@@ -267,6 +267,13 @@ export async function ensureOwnerAuthBinary(options: {
   })
 }
 
+async function execOwnerAuthBinary(binaryPath: string, args: string[], timeout: number) {
+  if (/\.(?:mjs|cjs|js)$/i.test(binaryPath)) {
+    return await execFileAsync(process.execPath, [binaryPath, ...args], { timeout })
+  }
+  return await execFileAsync(binaryPath, args, { timeout })
+}
+
 /**
  * Non-interactive check: verifies whether the compiled owner-auth helper sees an active
  * macOS GUI console session (returns false over SSH/headless/CI without showing any dialog).
@@ -280,7 +287,7 @@ export async function checkOwnerAuthConsoleSession(options: {
     return { available: false, message: ready.message }
   }
   try {
-    await execFileAsync(ready.binaryPath, ['--check-console'], { timeout: 5_000 })
+    await execOwnerAuthBinary(ready.binaryPath, ['--check-console'], 5_000)
     return { available: true }
   } catch (err) {
     const stderr = (err as { stderr?: string }).stderr?.trim()
@@ -318,9 +325,7 @@ export async function verifyDeviceOwner(options: {
   }
 
   try {
-    await execFileAsync(ready.binaryPath, [options.reason], {
-      timeout: options.timeoutMs ?? 60_000,
-    })
+    await execOwnerAuthBinary(ready.binaryPath, [options.reason], options.timeoutMs ?? 60_000)
     return { approved: true, status: 'approved', method }
   } catch (err) {
     const e = err as { code?: number | string; killed?: boolean; stderr?: string; message?: string }
