@@ -2,7 +2,6 @@ import {
   deriveTaskTabGroup,
   type AgentActiveTabContext,
   type AgentPermissionMode,
-  type AgentPermissionOption,
   type AgentStreamEvent,
   type DetectedAgentInfo,
   type ExtensionLanguage,
@@ -16,338 +15,43 @@ import {
   streamDaemonChat,
   submitAgentPermission,
 } from './api.js'
+import {
+  filterAgentsForPicker,
+  isNearBottom,
+  MAX_CONVERSATIONS,
+  PERM_ICONS,
+  readStoredConversations,
+  setButtonLabel,
+  splitAgentDisplayName,
+  STORAGE_AGENT_KEY,
+  syncTextareaHeight,
+  writeStoredConversations,
+  type ChatMessage,
+  type ChatPermissionItem,
+  type PageIssuesSummary,
+  type PersistedConversation,
+  type ShortcutPreview,
+} from './chat-utils.js'
+import { renderChatMessages } from './components/ChatMessages.js'
+import { renderAttachmentChips, renderPermissionMenu, renderSlashPopover } from './components/ChatOverlays.js'
+import {
+  closeAllCustomSelects,
+  notifyPopoverOpened,
+  onPopoverOpened,
+  syncCustomSelect,
+} from './components/CustomSelect.js'
 
-export interface ChatToolItem {
-  callId: string
-  name: string
-  input?: unknown
-  output?: string
-  status: 'running' | 'ok' | 'error'
-  durationMs?: number
-}
-
-export interface ChatPermissionItem {
-  requestId: string
-  title: string
-  detail?: string
-  options: AgentPermissionOption[]
-  resolvedLabel?: string
-}
-
-export interface ChatMessage {
-  id: string
-  role: 'user' | 'assistant'
-  text: string
-  thinking: string
-  tools: ChatToolItem[]
-  permissions: ChatPermissionItem[]
-  error?: string
-  streaming?: boolean
-  agentName?: string
-  durationMs?: number
-}
-
-export interface PersistedConversation {
-  id: string
-  title: string
-  agentId: string
-  sessionId?: string
-  updatedAt: number
-  messages: ChatMessage[]
-}
-
-export interface PageIssuesSummary {
-  errors: Array<{ tabId: number; text: string; url?: string }>
-  failedRequests: Array<{ tabId: number; method: string; status?: number; url: string; errorText?: string }>
-}
-
-interface ToolDomRefs {
-  details: HTMLDetailsElement
-  iconEl: HTMLSpanElement
-  nameEl: HTMLSpanElement
-  durEl: HTMLSpanElement
-  preEl: HTMLPreElement | null
-  signature: string
-}
-
-interface PermDomRefs {
-  card: HTMLDivElement
-  titleEl: HTMLSpanElement
-  actionsEl: HTMLDivElement
-  renderedResolved: string | undefined
-  renderedLang: ExtensionLanguage
-}
-
-interface MessageDomRefs {
-  wrap: HTMLDivElement
-  bubble: HTMLDivElement
-  metaEl: HTMLDivElement | null
-  thinkingDetails: HTMLDetailsElement | null
-  thinkingSummaryEl: HTMLElement | null
-  thinkingBodyEl: HTMLPreElement | null
-  toolsBox: HTMLDivElement | null
-  toolDoms: Map<string, ToolDomRefs>
-  permsBox: HTMLDivElement | null
-  permDoms: Map<string, PermDomRefs>
-  bodyEl: HTMLDivElement | null
-  typingEl: HTMLDivElement | null
-  errEl: HTMLDivElement | null
-  saveBox: HTMLDivElement | null
-  renderedMeta: string
-  renderedThinking: string
-  renderedThinkingLabel: string
-  renderedText: string
-  renderedError: string
-  renderedTyping: boolean
-  renderedSaveStepCount: number
-}
-
-interface ShortcutPreview {
-  name: string
-  description?: string
-}
-
-const STORAGE_AGENT_KEY = 'bp_sidepanel_agent_id_v1'
-const STORAGE_CONVERSATIONS_KEY = 'bp_sidepanel_chats_v1'
-const MAX_CONVERSATIONS = 20
-const MAX_MESSAGES_PER_CONVERSATION = 60
-const STICKY_BOTTOM_THRESHOLD_PX = 48
-
-const PERM_ICONS: Record<AgentPermissionMode, string> = {
-  'browser-only':
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
-  ask:
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>',
-  auto:
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
-}
-const PERM_CHECK_SVG =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>'
+export {
+  extractReplayStepsFromChatTools,
+  renderMarkdownSafe,
+  type ChatMessage,
+  type ChatPermissionItem,
+  type ChatToolItem,
+  type PageIssuesSummary,
+  type PersistedConversation,
+} from './chat-utils.js'
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T | null
-
-function setButtonLabel(el: HTMLElement, text: string): void {
-  if (typeof el.querySelector === 'function') {
-    const span = el.querySelector('.btn-label')
-    if (span) {
-      span.textContent = text
-      return
-    }
-  }
-  el.textContent = text
-}
-
-function syncTextareaHeight(input: HTMLTextAreaElement | null): void {
-  if (!input) return
-  if (!input.value) {
-    input.style.height = ''
-    input.style.overflowY = 'hidden'
-    return
-  }
-  input.style.height = 'auto'
-  const sh = typeof input.scrollHeight === 'number' ? input.scrollHeight : 0
-  if (sh > 0) {
-    const maxH = 112
-    input.style.height = `${Math.min(maxH, Math.max(22, sh))}px`
-    input.style.overflowY = sh > maxH ? 'auto' : 'hidden'
-  }
-}
-
-function escapeHtml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-}
-
-/**
- * Compact, XSS-safe Markdown-lite renderer for narrow Side Panel chat bubbles.
- */
-export function renderMarkdownSafe(raw: string): string {
-  const escaped = escapeHtml(raw)
-  const blocks: string[] = []
-  const withPlaceholders = escaped.replace(/```(?:[\w-]+)?\n([\s\S]*?)```/g, (_m, code: string) => {
-    const idx = blocks.length
-    blocks.push(`<pre class="chat-code"><code>${code.trimEnd()}</code></pre>`)
-    return `__BP_CODE_BLOCK_${idx}__`
-  })
-
-  let html = withPlaceholders
-    .replace(/`([^`\n]+)`/g, '<code class="chat-inline-code">$1</code>')
-    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/^###\s+(.+)$/gm, '<div class="chat-h">$1</div>')
-    .replace(/^##\s+(.+)$/gm, '<div class="chat-h">$1</div>')
-    .replace(/^[-*]\s+(.+)$/gm, '<div class="chat-li">• $1</div>')
-    .replace(/\n/g, '<br/>')
-
-  blocks.forEach((b, i) => {
-    html = html.replace(`__BP_CODE_BLOCK_${i}__`, b)
-  })
-  return html
-}
-
-/**
- * Extracts replayable BrowserPilot workflow steps from successful tool calls inside
- * an assistant message so users can promote a proven AI run into a reusable `/shortcut`
- * (automatically skipping password/secret fill inputs).
- */
-export function extractReplayStepsFromChatTools(tools: ChatToolItem[]): Array<Record<string, unknown>> {
-  const steps: Array<Record<string, unknown>> = []
-  for (const tool of tools) {
-    if (tool.status !== 'ok') continue
-    if (!tool.input || typeof tool.input !== 'object' || Array.isArray(tool.input)) continue
-    const args = tool.input as Record<string, unknown>
-    const normalizedName = tool.name.replace(/^mcp__browserpilot__/, '')
-    const target = typeof args.target === 'string' ? args.target : undefined
-
-    switch (normalizedName) {
-      case 'browser_navigate':
-        if (typeof args.url === 'string' && args.url) {
-          steps.push({ action: 'navigate', url: args.url })
-        }
-        break
-      case 'browser_click':
-        if (target) {
-          steps.push({ action: Number(args.clickCount) === 2 ? 'dblclick' : 'click', target })
-        }
-        break
-      case 'browser_fill': {
-        if (!target) break
-        if (/password|passwd|pwd|secret|token/i.test(target)) break
-        steps.push({ action: 'fill', target, value: String(args.value ?? '') })
-        break
-      }
-      case 'browser_type':
-        if (typeof args.text === 'string') {
-          steps.push({ action: 'type', ...(target ? { target } : {}), text: args.text })
-        }
-        break
-      case 'browser_press_key':
-        if (typeof args.key === 'string' && args.key) {
-          steps.push({ action: 'press_key', key: args.key })
-        }
-        break
-      case 'browser_check':
-        if (target) {
-          steps.push({ action: args.checked === false ? 'uncheck' : 'check', target })
-        }
-        break
-      case 'browser_select_option':
-        if (target) {
-          steps.push({ action: 'select_option', target, value: args.values ?? args.value ?? '' })
-        }
-        break
-      case 'browser_scroll':
-        steps.push({
-          action: 'scroll',
-          ...(target ? { target } : {}),
-          ...(args.untilTarget ? { untilTarget: String(args.untilTarget) } : {}),
-          ...(args.direction ? { direction: String(args.direction) } : {}),
-        })
-        break
-      case 'browser_drag':
-        if (args.fromTarget && args.toTarget) {
-          steps.push({
-            action: 'drag',
-            fromTarget: args.fromTarget,
-            toTarget: args.toTarget,
-            ...(args.mode ? { mode: args.mode } : {}),
-          })
-        }
-        break
-      case 'browser_touch':
-        if (args.action === 'swipe' && args.fromTarget && args.toTarget) {
-          steps.push({ action: 'swipe', fromTarget: args.fromTarget, toTarget: args.toTarget })
-        } else if (target) {
-          steps.push({ action: 'tap', target })
-        }
-        break
-      default:
-        break
-    }
-  }
-  return steps
-}
-
-function isNearBottom(el: HTMLElement): boolean {
-  return el.scrollHeight - el.scrollTop - el.clientHeight <= STICKY_BOTTOM_THRESHOLD_PX
-}
-
-function insertBeforeAnchor(parent: HTMLElement, child: HTMLElement, anchors: Array<HTMLElement | null>): void {
-  const nextSibling = anchors.find((a): a is HTMLElement => Boolean(a && a.parentNode === parent)) ?? null
-  parent.insertBefore(child, nextSibling)
-}
-
-function sanitizeConversationForStorage(conv: PersistedConversation): PersistedConversation {
-  return {
-    id: conv.id,
-    title: conv.title.slice(0, 60),
-    agentId: conv.agentId,
-    ...(conv.sessionId ? { sessionId: conv.sessionId } : {}),
-    updatedAt: conv.updatedAt,
-    messages: conv.messages.slice(-MAX_MESSAGES_PER_CONVERSATION).map((m) => ({
-      ...m,
-      streaming: false,
-      thinking: (m.thinking || '').slice(0, 4000),
-      text: (m.text || '').slice(0, 12000),
-      tools: (m.tools ?? []).map((t) => ({
-        ...t,
-        status: t.status === 'running' ? 'error' : t.status,
-        output: t.output ? t.output.slice(0, 1500) : undefined,
-      })),
-      permissions: (m.permissions ?? []).map((p) => ({
-        ...p,
-        resolvedLabel: p.resolvedLabel ?? 'expired',
-      })),
-    })),
-  }
-}
-
-interface StoredChatPayload {
-  activeConversationId?: string | null
-  conversations: PersistedConversation[]
-}
-
-async function readStoredConversations(): Promise<StoredChatPayload | null> {
-  try {
-    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-      const res = (await chrome.storage.local.get(STORAGE_CONVERSATIONS_KEY)) as Record<string, unknown>
-      const val = res[STORAGE_CONVERSATIONS_KEY]
-      if (val && typeof val === 'object' && Array.isArray((val as StoredChatPayload).conversations)) {
-        return val as StoredChatPayload
-      }
-      return null
-    }
-  } catch {}
-  try {
-    if (typeof localStorage !== 'undefined') {
-      const raw = localStorage.getItem(STORAGE_CONVERSATIONS_KEY)
-      if (!raw) return null
-      const parsed = JSON.parse(raw) as StoredChatPayload
-      if (parsed && Array.isArray(parsed.conversations)) return parsed
-    }
-  } catch {}
-  return null
-}
-
-async function writeStoredConversations(payload: StoredChatPayload): Promise<void> {
-  const trimmed: StoredChatPayload = {
-    activeConversationId: payload.activeConversationId ?? null,
-    conversations: payload.conversations
-      .slice()
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .slice(0, MAX_CONVERSATIONS)
-      .map(sanitizeConversationForStorage),
-  }
-  try {
-    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-      await chrome.storage.local.set({ [STORAGE_CONVERSATIONS_KEY]: trimmed })
-      return
-    }
-  } catch {}
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(STORAGE_CONVERSATIONS_KEY, JSON.stringify(trimmed))
-    }
-  } catch {}
-}
 
 export class SidePanelChatController {
   private lang: ExtensionLanguage = 'zh'
@@ -359,9 +63,6 @@ export class SidePanelChatController {
   private currentConvId: string | null = null
   private sessionId: string | undefined
   private messages: ChatMessage[] = []
-  private msgDomMap = new Map<string, MessageDomRefs>()
-  private welcomeEl: HTMLDivElement | null = null
-  private welcomeLang: ExtensionLanguage | null = null
   private activeAbort: AbortController | null = null
   private activeRunId: string | null = null
   private includePageContext = true
@@ -430,12 +131,23 @@ export class SidePanelChatController {
       ;(e as { stopPropagation?: () => void })?.stopPropagation?.()
       if ($('chat-perm-menu')) {
         this.permMenuOpen = !this.permMenuOpen
+        if (this.permMenuOpen) {
+          closeAllCustomSelects()
+          notifyPopoverOpened('chat-perm-menu')
+        }
       } else {
         const order: AgentPermissionMode[] = ['browser-only', 'ask', 'auto']
         const nextIdx = (order.indexOf(this.permissionMode) + 1) % order.length
         this.permissionMode = order[nextIdx]
       }
       this.renderControls()
+    })
+
+    onPopoverOpened((sourceId) => {
+      if (this.permMenuOpen && sourceId !== 'chat-perm-menu') {
+        this.permMenuOpen = false
+        this.renderControls()
+      }
     })
 
     window.addEventListener('click', (e) => {
@@ -483,7 +195,7 @@ export class SidePanelChatController {
     })
 
     this.renderControls()
-    this.resetMessagesDom()
+    this.renderMessages()
     void this.restorePersistedConversations()
   }
 
@@ -510,7 +222,7 @@ export class SidePanelChatController {
     this.currentConvId = null
     this.sessionId = undefined
     this.messages = []
-    this.resetMessagesDom()
+    this.renderMessages()
     this.renderHistorySelect()
     void writeStoredConversations({ activeConversationId: null, conversations: this.conversations })
   }
@@ -534,7 +246,7 @@ export class SidePanelChatController {
         this.currentConvId = null
         this.sessionId = undefined
         this.messages = []
-        this.resetMessagesDom()
+        this.renderMessages()
       }
     }
     this.renderHistorySelect()
@@ -558,12 +270,7 @@ export class SidePanelChatController {
       permissions: (m.permissions ?? []).map((p) => ({ ...p })),
       streaming: false,
     }))
-    this.resetMessagesDom()
-    for (const msg of this.messages) {
-      this.syncMessageDom(msg, { forceScroll: false })
-    }
-    const list = $('chat-messages')
-    if (list) list.scrollTop = list.scrollHeight
+    this.renderMessages({ forceScroll: true })
   }
 
   persistCurrentConversation(): void {
@@ -612,6 +319,9 @@ export class SidePanelChatController {
     const freshOpt = document.createElement('option')
     freshOpt.value = ''
     freshOpt.textContent = `+ ${t.chatCurrentConv}`
+    freshOpt.dataset.label = t.chatCurrentConv
+    freshOpt.dataset.icon = 'plus'
+    freshOpt.dataset.dividerAfter = 'true'
     if (!this.currentConvId) freshOpt.selected = true
     sel.appendChild(freshOpt)
 
@@ -619,9 +329,13 @@ export class SidePanelChatController {
       const opt = document.createElement('option')
       opt.value = conv.id
       opt.textContent = `${conv.title} (${conv.messages.length})`
+      opt.dataset.label = conv.title
+      opt.dataset.badge = String(conv.messages.length)
       if (conv.id === this.currentConvId) opt.selected = true
       sel.appendChild(opt)
     }
+
+    syncCustomSelect(sel)
 
     if (delBtn) {
       delBtn.title = t.chatDeleteConv
@@ -642,13 +356,8 @@ export class SidePanelChatController {
     this.renderHistorySelect()
     this.renderAttachments()
     if (langChanged) {
-      if (this.messages.length === 0) {
-        this.renderWelcomeIfEmpty()
-      } else {
-        for (const msg of this.messages) {
-          this.syncMessageDom(msg, { forceScroll: false })
-        }
-      }
+      this.renderAgentSelect()
+      this.renderMessages()
     }
     if (connected && (!this.agentsLoaded || reconnected)) {
       void this.loadAgentsAndShortcuts(false)
@@ -745,6 +454,7 @@ export class SidePanelChatController {
       }
     }
     this.renderAttachments()
+    this.renderControls()
   }
 
   private getEffectivePinnedKey(tab: AgentActiveTabContext | null): string | null {
@@ -755,31 +465,17 @@ export class SidePanelChatController {
   private renderAttachments(): void {
     const box = $('chat-attachments')
     if (!box) return
-    const t = MESSAGES[this.lang]
     const tab = this.activeTabCtx
     const pinnedKey = this.getEffectivePinnedKey(tab)
     const showPinned = Boolean(pinnedKey && pinnedKey !== this.dismissedPinnedKey)
-
-    box.innerHTML = ''
-    if (!showPinned || !tab?.pinnedSelector) {
-      box.style.display = 'none'
-      return
-    }
-
-    const chip = document.createElement('span')
-    chip.className = 'chip allowed'
-    const label = `${t.chatPinnedChip}: ${tab.pinnedSelector.slice(0, 36)}`
-    chip.textContent = `⌖ ${label} `
-    const rmBtn = document.createElement('button')
-    rmBtn.type = 'button'
-    rmBtn.textContent = '×'
-    rmBtn.addEventListener('click', () => {
-      this.dismissedPinnedKey = pinnedKey
-      this.renderAttachments()
+    renderAttachmentChips(box, {
+      lang: this.lang,
+      pinnedSelector: showPinned ? tab?.pinnedSelector : null,
+      onDismissPinned: () => {
+        this.dismissedPinnedKey = pinnedKey
+        this.renderAttachments()
+      },
     })
-    chip.appendChild(rmBtn)
-    box.appendChild(chip)
-    box.style.display = 'flex'
   }
 
   private buildDiagnosticsAttachment(): string {
@@ -816,18 +512,32 @@ export class SidePanelChatController {
       opt.value = ''
       opt.textContent = t.chatNotInstalled
       sel.appendChild(opt)
+      syncCustomSelect(sel)
       return
     }
-    for (const agent of this.agents) {
+    const ordered = filterAgentsForPicker(this.agents)
+    if (!ordered.length) {
       const opt = document.createElement('option')
+      opt.value = ''
+      opt.textContent = t.chatNotInstalled
+      sel.appendChild(opt)
+      syncCustomSelect(sel)
+      return
+    }
+    for (const agent of ordered) {
+      const opt = document.createElement('option')
+      const parsed = splitAgentDisplayName(agent.name, agent.protocol)
       opt.value = agent.id
       opt.disabled = !agent.available
-      opt.textContent = agent.available
-        ? `${agent.name}`
-        : `${agent.name} (${t.chatNotInstalled})`
+      opt.textContent = agent.available ? `${agent.name}` : `${agent.name} (${t.chatNotInstalled})`
+      opt.dataset.label = parsed.label
+      if (parsed.badge) opt.dataset.badge = parsed.badge
+      opt.dataset.dot = agent.available ? 'on' : 'off'
+      if (!agent.available) opt.dataset.group = t.chatNotInstalled
       if (agent.id === this.selectedAgentId) opt.selected = true
       sel.appendChild(opt)
     }
+    syncCustomSelect(sel)
   }
 
   private renderControls(): void {
@@ -845,7 +555,10 @@ export class SidePanelChatController {
 
     const errBtn = $('chat-err-toggle')
     if (errBtn) {
-      const issueCount = this.pageIssues.errors.length + this.pageIssues.failedRequests.length
+      const tabId = this.activeTabCtx?.tabId
+      const relevantErrs = this.pageIssues.errors.filter((e) => tabId === undefined || e.tabId === tabId)
+      const relevantNets = this.pageIssues.failedRequests.filter((n) => tabId === undefined || n.tabId === tabId)
+      const issueCount = relevantErrs.length + relevantNets.length
       if (issueCount > 0) {
         errBtn.style.display = ''
         setButtonLabel(errBtn, `${t.chatAttachErrors} (${issueCount})`)
@@ -883,7 +596,15 @@ export class SidePanelChatController {
     if (permIcon) {
       permIcon.innerHTML = PERM_ICONS[this.permissionMode]
     }
-    this.renderPermMenu()
+    const menu = $('chat-perm-menu')
+    if (menu) {
+      renderPermissionMenu(menu, {
+        lang: this.lang,
+        open: this.permMenuOpen,
+        currentMode: this.permissionMode,
+        onSelect: (mode) => this.setPermissionMode(mode),
+      })
+    }
 
     const sendBtn = $<HTMLButtonElement>('chat-send')
     if (sendBtn) {
@@ -917,117 +638,26 @@ export class SidePanelChatController {
     }
   }
 
-  private renderPermMenu(): void {
-    const menu = $('chat-perm-menu')
-    if (!menu) return
-    menu.style.display = this.permMenuOpen ? 'flex' : 'none'
-    if (!this.permMenuOpen) return
-
-    const t = MESSAGES[this.lang]
-    menu.innerHTML = ''
-
-    const head = document.createElement('div')
-    head.className = 'perm-menu-head'
-    head.textContent = t.chatPermMenuHeading
-    menu.appendChild(head)
-
-    const options: Array<{
-      mode: AgentPermissionMode
-      tone: string
-      title: string
-      desc: string
-    }> = [
-      {
-        mode: 'browser-only',
-        tone: 'tone-browser',
-        title: t.chatPermOptBrowser,
-        desc: t.chatPermDescBrowser,
-      },
-      {
-        mode: 'ask',
-        tone: 'tone-ask',
-        title: t.chatPermOptAsk,
-        desc: t.chatPermDescAsk,
-      },
-      {
-        mode: 'auto',
-        tone: 'tone-auto',
-        title: t.chatPermOptAuto,
-        desc: t.chatPermDescAuto,
-      },
-    ]
-
-    for (const opt of options) {
-      const btn = document.createElement('button')
-      btn.type = 'button'
-      btn.className = `perm-opt${this.permissionMode === opt.mode ? ' active' : ''}`
-      btn.dataset.mode = opt.mode
-
-      const iconEl = document.createElement('span')
-      iconEl.className = `perm-opt-icon ${opt.tone}`
-      iconEl.innerHTML = PERM_ICONS[opt.mode]
-
-      const bodyEl = document.createElement('span')
-      bodyEl.className = 'perm-opt-body'
-      const titleEl = document.createElement('span')
-      titleEl.className = 'perm-opt-title'
-      titleEl.textContent = opt.title
-      const descEl = document.createElement('span')
-      descEl.className = 'perm-opt-desc'
-      descEl.textContent = opt.desc
-      bodyEl.appendChild(titleEl)
-      bodyEl.appendChild(descEl)
-
-      const checkEl = document.createElement('span')
-      checkEl.className = 'perm-opt-check'
-      checkEl.innerHTML = PERM_CHECK_SVG
-
-      btn.appendChild(iconEl)
-      btn.appendChild(bodyEl)
-      btn.appendChild(checkEl)
-
-      btn.addEventListener('click', (ev) => {
-        ;(ev as { stopPropagation?: () => void })?.stopPropagation?.()
-        this.setPermissionMode(opt.mode)
-      })
-      menu.appendChild(btn)
-    }
-  }
-
   private updateSlashPopover(value: string): void {
     const pop = $('chat-slash-pop')
     if (!pop) return
     const trimmed = value.trimStart()
-    if (!trimmed.startsWith('/') || trimmed.includes(' ') || this.shortcuts.length === 0) {
-      pop.style.display = 'none'
-      pop.innerHTML = ''
-      return
-    }
-    const query = trimmed.slice(1).toLowerCase()
-    const matches = this.shortcuts.filter((s) => s.name.toLowerCase().includes(query)).slice(0, 6)
-    if (!matches.length) {
-      pop.style.display = 'none'
-      pop.innerHTML = ''
-      return
-    }
-    pop.innerHTML = ''
-    for (const sc of matches) {
-      const btn = document.createElement('button')
-      btn.className = 'slash-item'
-      btn.type = 'button'
-      btn.innerHTML = `<span class="ok">/${escapeHtml(sc.name)}</span>${sc.description ? `<span class="muted">${escapeHtml(sc.description)}</span>` : ''}`
-      btn.addEventListener('click', () => {
+    const matches =
+      trimmed.startsWith('/') && !trimmed.includes(' ') && this.shortcuts.length > 0
+        ? this.shortcuts.filter((s) => s.name.toLowerCase().includes(trimmed.slice(1).toLowerCase())).slice(0, 6)
+        : []
+    renderSlashPopover(pop, {
+      matches,
+      onSelect: (name) => {
         pop.style.display = 'none'
         const inp = $<HTMLTextAreaElement>('chat-input')
         if (inp) {
           inp.value = ''
           syncTextareaHeight(inp)
         }
-        void this.runShortcutInline(sc.name)
-      })
-      pop.appendChild(btn)
-    }
-    pop.style.display = 'flex'
+        void this.runShortcutInline(name)
+      },
+    })
   }
 
   private async runShortcutInline(name: string): Promise<void> {
@@ -1043,7 +673,7 @@ export class SidePanelChatController {
       permissions: [],
     }
     this.messages.push(userMsg)
-    this.syncMessageDom(userMsg, { forceScroll: true })
+    this.renderMessages({ forceScroll: true })
 
     const reply: ChatMessage = {
       id: `a_${Date.now() + 1}`,
@@ -1055,7 +685,7 @@ export class SidePanelChatController {
       streaming: true,
     }
     this.messages.push(reply)
-    this.syncMessageDom(reply, { forceScroll: true })
+    this.renderMessages({ forceScroll: true })
 
     try {
       const res = await daemonFetchJson<{
@@ -1076,7 +706,7 @@ export class SidePanelChatController {
       reply.streaming = false
     }
     if (this.messages === requestMessages) {
-      this.syncMessageDom(reply, { stickyScroll: true })
+      this.renderMessages({ stickyScroll: true })
       this.persistCurrentConversation()
     }
   }
@@ -1094,7 +724,7 @@ export class SidePanelChatController {
     const last = this.messages[this.messages.length - 1]
     if (last?.streaming) {
       last.streaming = false
-      this.syncMessageDom(last, { stickyScroll: false })
+      this.renderMessages({ stickyScroll: false })
       this.persistCurrentConversation()
     }
     this.renderControls()
@@ -1162,7 +792,7 @@ export class SidePanelChatController {
       permissions: [],
     }
     this.messages.push(userMsg)
-    this.syncMessageDom(userMsg, { forceScroll: true })
+    this.renderMessages({ forceScroll: true })
 
     const assistantMsg: ChatMessage = {
       id: `a_${Date.now() + 1}`,
@@ -1176,7 +806,7 @@ export class SidePanelChatController {
     }
     this.messages.push(assistantMsg)
     this.renderControls()
-    this.syncMessageDom(assistantMsg, { forceScroll: true })
+    this.renderMessages({ forceScroll: true })
     this.persistCurrentConversation()
 
     try {
@@ -1212,7 +842,7 @@ export class SidePanelChatController {
         this.activeAbort = null
         this.renderControls()
         if (this.messages === requestMessages) {
-          this.syncMessageDom(assistantMsg, { stickyScroll: true })
+          this.renderMessages({ stickyScroll: true })
           this.persistCurrentConversation()
         }
       }
@@ -1221,7 +851,7 @@ export class SidePanelChatController {
 
   /**
    * Applies a single normalized `AgentStreamEvent` to the target assistant message
-   * and updates ONLY the affected DOM nodes in place (preserving open `<details>` state,
+   * and reconciles the message list via Preact (preserving open `<details>` state,
    * user text selection, and scroll position when reading earlier history).
    */
   handleStreamEvent(msg: ChatMessage, ev: AgentStreamEvent): void {
@@ -1274,437 +904,32 @@ export class SidePanelChatController {
       msg.error = ev.message
       msg.streaming = false
     }
-    this.syncMessageDom(msg, { stickyScroll: true })
+    this.renderMessages({ stickyScroll: true })
   }
 
-  private resetMessagesDom(): void {
-    const list = $('chat-messages')
-    if (!list) return
-    list.innerHTML = ''
-    this.msgDomMap.clear()
-    this.welcomeEl = null
-    this.welcomeLang = null
-    this.renderWelcomeIfEmpty()
-  }
-
-  private renderWelcomeIfEmpty(): void {
-    if (this.messages.length > 0) return
-    const list = $('chat-messages')
-    if (!list) return
-    if (this.welcomeEl && this.welcomeLang === this.lang && this.welcomeEl.parentNode === list) {
-      return
-    }
-    list.innerHTML = ''
-    const t = MESSAGES[this.lang]
-    const chevronSvg =
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>'
-    const brandSvg =
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>'
-    const welcome = document.createElement('div')
-    welcome.className = 'chat-welcome'
-    welcome.innerHTML =
-      `<div class="chat-welcome-head"><span class="chat-welcome-icon">${brandSvg}</span><div class="chat-welcome-title">${escapeHtml(t.chatWelcomeTitle)}</div></div>` +
-      `<div class="chat-welcome-desc">${escapeHtml(t.chatWelcomeDesc)}</div>` +
-      `<div class="chat-quick-prompts">` +
-      `<button type="button" class="quick-chip" data-q="0"><span>${escapeHtml(t.chatPromptSummarize)}</span>${chevronSvg}</button>` +
-      `<button type="button" class="quick-chip" data-q="1"><span>${escapeHtml(t.chatPromptDebug)}</span>${chevronSvg}</button>` +
-      `<button type="button" class="quick-chip" data-q="2"><span>${escapeHtml(t.chatPromptOrganize)}</span>${chevronSvg}</button>` +
-      `</div>`
-    const presets = [t.chatPromptSummarize, t.chatPromptDebug, t.chatPromptOrganize]
-    welcome.querySelectorAll<HTMLButtonElement>('.quick-chip').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const text = presets[Number(btn.dataset.q)]
-        if (text) this.sendPromptText(text)
-      })
-    })
-    list.appendChild(welcome)
-    this.welcomeEl = welcome
-    this.welcomeLang = this.lang
-  }
-
-  private createMessageDom(msg: ChatMessage, list: HTMLElement): MessageDomRefs {
-    if (this.welcomeEl && this.welcomeEl.parentNode === list) {
-      this.welcomeEl.remove()
-      this.welcomeEl = null
-      this.welcomeLang = null
-    }
-
-    const wrap = document.createElement('div')
-    wrap.className = `chat-msg ${msg.role}`
-    wrap.dataset.msgId = msg.id
-
-    const bubble = document.createElement('div')
-    bubble.className = `chat-bubble ${msg.role}`
-    wrap.appendChild(bubble)
-    list.appendChild(wrap)
-
-    const refs: MessageDomRefs = {
-      wrap,
-      bubble,
-      metaEl: null,
-      thinkingDetails: null,
-      thinkingSummaryEl: null,
-      thinkingBodyEl: null,
-      toolsBox: null,
-      toolDoms: new Map(),
-      permsBox: null,
-      permDoms: new Map(),
-      bodyEl: null,
-      typingEl: null,
-      errEl: null,
-      saveBox: null,
-      renderedMeta: '',
-      renderedThinking: '',
-      renderedThinkingLabel: '',
-      renderedText: '',
-      renderedError: '',
-      renderedTyping: false,
-      renderedSaveStepCount: 0,
-    }
-    this.msgDomMap.set(msg.id, refs)
-    return refs
-  }
-
-  private syncMessageDom(
-    msg: ChatMessage,
-    scrollOpts: { forceScroll?: boolean; stickyScroll?: boolean } = {},
-  ): void {
+  private renderMessages(scrollOpts: { forceScroll?: boolean; stickyScroll?: boolean } = {}): void {
     const list = $('chat-messages')
     if (!list) return
     const shouldScroll =
       Boolean(scrollOpts.forceScroll) || (Boolean(scrollOpts.stickyScroll) && isNearBottom(list))
 
-    const existing = this.msgDomMap.get(msg.id)
-    const refs = existing ?? this.createMessageDom(msg, list)
-
-    if (msg.role === 'user') {
-      if (msg.text !== refs.renderedText) {
-        refs.bubble.innerHTML = escapeHtml(msg.text).replace(/\n/g, '<br/>')
-        refs.renderedText = msg.text
-      }
-      if (shouldScroll) list.scrollTop = list.scrollHeight
-      return
-    }
-
-    const t = MESSAGES[this.lang]
-    const bubble = refs.bubble
-
-    // 1. Agent / duration meta header
-    const metaText = [
-      msg.agentName,
-      msg.durationMs !== undefined ? `${(msg.durationMs / 1000).toFixed(1)}s` : '',
-    ]
-      .filter(Boolean)
-      .join(' · ')
-    if (metaText !== refs.renderedMeta) {
-      if (metaText) {
-        if (!refs.metaEl) {
-          refs.metaEl = document.createElement('div')
-          refs.metaEl.className = 'chat-meta'
-          insertBeforeAnchor(bubble, refs.metaEl, [
-            refs.thinkingDetails,
-            refs.toolsBox,
-            refs.permsBox,
-            refs.bodyEl,
-            refs.typingEl,
-            refs.errEl,
-          ])
-        }
-        refs.metaEl.textContent = metaText
-      } else if (refs.metaEl) {
-        refs.metaEl.remove()
-        refs.metaEl = null
-      }
-      refs.renderedMeta = metaText
-    }
-
-    // 2. Collapsible thinking trace (preserves open/closed state across streaming chunks)
-    if (msg.thinking) {
-      if (!refs.thinkingDetails) {
-        const det = document.createElement('details')
-        det.className = 'chat-thinking'
-        const summary = document.createElement('summary')
-        const pre = document.createElement('pre')
-        pre.className = 'chat-thinking-body'
-        det.appendChild(summary)
-        det.appendChild(pre)
-        insertBeforeAnchor(bubble, det, [refs.toolsBox, refs.permsBox, refs.bodyEl, refs.typingEl, refs.errEl])
-        refs.thinkingDetails = det
-        refs.thinkingSummaryEl = summary
-        refs.thinkingBodyEl = pre
-      }
-      if (refs.renderedThinkingLabel !== t.chatThinking && refs.thinkingSummaryEl) {
-        refs.thinkingSummaryEl.textContent = t.chatThinking
-        refs.renderedThinkingLabel = t.chatThinking
-      }
-      if (refs.renderedThinking !== msg.thinking && refs.thinkingBodyEl) {
-        refs.thinkingBodyEl.textContent = msg.thinking
-        refs.renderedThinking = msg.thinking
-      }
-    }
-
-    // 3. Tool calls — each tool keeps its own <details> DOM node keyed by callId so .open never resets
-    if (msg.tools.length > 0) {
-      if (!refs.toolsBox) {
-        refs.toolsBox = document.createElement('div')
-        refs.toolsBox.className = 'chat-tools'
-        insertBeforeAnchor(bubble, refs.toolsBox, [refs.permsBox, refs.bodyEl, refs.typingEl, refs.errEl])
-      }
-      for (const tool of msg.tools) {
-        const icon = tool.status === 'running' ? '◌' : tool.status === 'ok' ? '✓' : '✕'
-        const cls = tool.status === 'running' ? 'info' : tool.status === 'ok' ? 'ok' : 'error'
-        const dur =
-          tool.durationMs !== undefined
-            ? ` (${tool.durationMs}ms)`
-            : tool.status === 'running'
-              ? ` ${t.chatRunningTool}`
-              : ''
-        const bodyParts = [
-          tool.input !== undefined
-            ? `Input:\n${typeof tool.input === 'string' ? tool.input : JSON.stringify(tool.input, null, 2)}`
-            : '',
-          tool.output ? `Output:\n${tool.output}` : '',
-        ].filter(Boolean)
-        const bodyText = bodyParts.join('\n\n')
-        const sig = `${tool.status}|${tool.name}|${dur}|${bodyText}`
-
-        let toolDom = refs.toolDoms.get(tool.callId)
-        if (!toolDom) {
-          const det = document.createElement('details')
-          det.className = 'chat-tool'
-          det.dataset.callId = tool.callId
-          const summary = document.createElement('summary')
-          const iconEl = document.createElement('span')
-          const nameEl = document.createElement('span')
-          nameEl.className = 'tool-name'
-          const durEl = document.createElement('span')
-          durEl.className = 'time'
-          summary.append(iconEl, document.createTextNode(' '), nameEl, durEl)
-          det.appendChild(summary)
-          refs.toolsBox.appendChild(det)
-          toolDom = { details: det, iconEl, nameEl, durEl, preEl: null, signature: '' }
-          refs.toolDoms.set(tool.callId, toolDom)
-        }
-
-        if (toolDom.signature !== sig) {
-          toolDom.iconEl.className = cls
-          toolDom.iconEl.textContent = icon
-          toolDom.nameEl.textContent = tool.name
-          toolDom.durEl.textContent = dur
-          if (bodyText) {
-            if (!toolDom.preEl) {
-              const pre = document.createElement('pre')
-              pre.className = 'tool-detail'
-              toolDom.details.appendChild(pre)
-              toolDom.preEl = pre
-            }
-            toolDom.preEl.textContent = bodyText
-          } else if (toolDom.preEl) {
-            toolDom.preEl.remove()
-            toolDom.preEl = null
-          }
-          toolDom.signature = sig
-        }
-      }
-    }
-
-    // 4. Interactive permission cards keyed by requestId
-    if (msg.permissions.length > 0) {
-      if (!refs.permsBox) {
-        refs.permsBox = document.createElement('div')
-        refs.permsBox.className = 'chat-perms'
-        insertBeforeAnchor(bubble, refs.permsBox, [refs.bodyEl, refs.typingEl, refs.errEl])
-      }
-      for (const perm of msg.permissions) {
-        let permDom = refs.permDoms.get(perm.requestId)
-        if (!permDom) {
-          const pCard = document.createElement('div')
-          pCard.className = 'chat-perm-card'
-          pCard.dataset.requestId = perm.requestId
-          const head = document.createElement('div')
-          head.className = 'entry-head'
-          const titleEl = document.createElement('span')
-          titleEl.className = 'info'
-          titleEl.textContent = t.chatPermTitle
-          head.appendChild(titleEl)
-          const detailEl = document.createElement('div')
-          detailEl.className = 'detail'
-          detailEl.innerHTML =
-            `<strong>${escapeHtml(perm.title)}</strong>` +
-            (perm.detail ? `<br/><code>${escapeHtml(perm.detail)}</code>` : '')
-          const actionsEl = document.createElement('div')
-          actionsEl.className = 'chat-perm-actions'
-          pCard.append(head, detailEl, actionsEl)
-          refs.permsBox.appendChild(pCard)
-          permDom = {
-            card: pCard,
-            titleEl,
-            actionsEl,
-            renderedResolved: '__INIT__',
-            renderedLang: this.lang,
-          }
-          refs.permDoms.set(perm.requestId, permDom)
-        }
-
-        if (permDom.renderedResolved !== perm.resolvedLabel || permDom.renderedLang !== this.lang) {
-          permDom.titleEl.textContent = t.chatPermTitle
-          permDom.actionsEl.innerHTML = ''
-          if (perm.resolvedLabel) {
-            const span = document.createElement('span')
-            span.className = 'muted'
-            span.textContent = `${t.chatPermResolved}: ${perm.resolvedLabel}`
-            permDom.actionsEl.appendChild(span)
-          } else {
-            for (const opt of perm.options) {
-              const btn = document.createElement('button')
-              btn.type = 'button'
-              btn.className = opt.kind === 'deny' ? 'danger' : 'primary'
-              btn.textContent = opt.label || (opt.kind === 'deny' ? t.chatPermDeny : t.chatPermAllow)
-              btn.addEventListener('click', () => {
-                perm.resolvedLabel = btn.textContent || opt.id
-                this.syncMessageDom(msg, { stickyScroll: false })
-                void submitAgentPermission({
-                  requestId: perm.requestId,
-                  optionId: opt.id,
-                  allow: opt.kind !== 'deny',
-                })
-              })
-              permDom.actionsEl.appendChild(btn)
-            }
-          }
-          permDom.renderedResolved = perm.resolvedLabel
-          permDom.renderedLang = this.lang
-        }
-      }
-    }
-
-    // 5. Assistant Markdown body (updated only when text changes)
-    if (msg.text !== refs.renderedText) {
-      if (msg.text) {
-        if (!refs.bodyEl) {
-          refs.bodyEl = document.createElement('div')
-          refs.bodyEl.className = 'chat-text'
-          insertBeforeAnchor(bubble, refs.bodyEl, [refs.typingEl, refs.errEl])
-        }
-        refs.bodyEl.innerHTML = renderMarkdownSafe(msg.text)
-      } else if (refs.bodyEl) {
-        refs.bodyEl.remove()
-        refs.bodyEl = null
-      }
-      refs.renderedText = msg.text
-    }
-
-    // 6. Streaming typing placeholder
-    const showTyping = Boolean(msg.streaming && !msg.text && !msg.thinking && msg.tools.length === 0)
-    if (showTyping !== refs.renderedTyping) {
-      if (showTyping) {
-        if (!refs.typingEl) {
-          refs.typingEl = document.createElement('div')
-          refs.typingEl.className = 'muted'
-          refs.typingEl.textContent = '…'
-          insertBeforeAnchor(bubble, refs.typingEl, [refs.errEl])
-        }
-      } else if (refs.typingEl) {
-        refs.typingEl.remove()
-        refs.typingEl = null
-      }
-      refs.renderedTyping = showTyping
-    }
-
-    // 7. Error block
-    const errText = msg.error ?? ''
-    if (errText !== refs.renderedError) {
-      if (errText) {
-        if (!refs.errEl) {
-          refs.errEl = document.createElement('div')
-          refs.errEl.className = 'detail error'
-          insertBeforeAnchor(bubble, refs.errEl, [refs.saveBox])
-        }
-        refs.errEl.textContent = errText
-      } else if (refs.errEl) {
-        refs.errEl.remove()
-        refs.errEl = null
-      }
-      refs.renderedError = errText
-    }
-
-    // 8. One-click promote replayable browser tool steps from this turn into a reusable /shortcut
-    const replaySteps = !msg.streaming ? extractReplayStepsFromChatTools(msg.tools) : []
-    if (replaySteps.length !== refs.renderedSaveStepCount) {
-      if (replaySteps.length > 0 && !refs.saveBox) {
-        const box = document.createElement('div')
-        box.className = 'chat-actions-row'
-        const openBtn = document.createElement('button')
-        openBtn.type = 'button'
-        openBtn.className = 'fmt-btn chat-save-shortcut-btn'
-        openBtn.textContent = `${t.saveAsShortcut} (${replaySteps.length})`
-
-        const formRow = document.createElement('div')
-        formRow.className = 'chat-save-inline'
-        formRow.style.display = 'none'
-        const nameInp = document.createElement('input')
-        nameInp.type = 'text'
-        nameInp.placeholder = t.shortcutNamePh
-        const saveBtn = document.createElement('button')
-        saveBtn.type = 'button'
-        saveBtn.className = 'fmt-btn primary'
-        saveBtn.textContent = t.save
-        const statusEl = document.createElement('div')
-        statusEl.className = 'form-error'
-
-        openBtn.addEventListener('click', () => {
-          const opening = formRow.style.display === 'none'
-          formRow.style.display = opening ? 'flex' : 'none'
-          statusEl.style.display = 'none'
-          if (opening) nameInp.focus?.()
+    renderChatMessages(list, {
+      lang: this.lang,
+      messages: this.messages,
+      onQuickPrompt: (prompt) => this.sendPromptText(prompt),
+      onResolvePermission: (_msg, perm: ChatPermissionItem, optionId: string, label: string, allow: boolean) => {
+        perm.resolvedLabel = label
+        this.renderMessages({ stickyScroll: false })
+        void submitAgentPermission({ requestId: perm.requestId, optionId, allow })
+      },
+      onSaveShortcut: async (name, steps) => {
+        await daemonFetchJson('/api/shortcuts', {
+          method: 'POST',
+          body: { name, description: 'Saved from AI Chat', steps },
         })
-
-        const doSave = async () => {
-          const curLang = MESSAGES[this.lang]
-          const scName = nameInp.value.trim()
-          const latestSteps = extractReplayStepsFromChatTools(msg.tools)
-          if (!scName || !latestSteps.length) {
-            statusEl.textContent = curLang.shortcutNamePh
-            statusEl.style.display = 'block'
-            return
-          }
-          statusEl.style.display = 'none'
-          try {
-            await daemonFetchJson('/api/shortcuts', {
-              method: 'POST',
-              body: { name: scName, description: 'Saved from AI Chat', steps: latestSteps },
-            })
-            formRow.style.display = 'none'
-            nameInp.value = ''
-            openBtn.textContent = curLang.shortcutSaved
-            void this.refreshShortcuts()
-            setTimeout(() => {
-              openBtn.textContent = `${MESSAGES[this.lang].saveAsShortcut} (${latestSteps.length})`
-            }, 1500)
-          } catch (err) {
-            statusEl.textContent = err instanceof Error ? err.message : String(err)
-            statusEl.style.display = 'block'
-          }
-        }
-
-        saveBtn.addEventListener('click', () => void doSave())
-        nameInp.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault()
-            void doSave()
-          }
-        })
-
-        formRow.append(nameInp, saveBtn)
-        box.append(openBtn, formRow, statusEl)
-        bubble.appendChild(box)
-        refs.saveBox = box
-      } else if (replaySteps.length === 0 && refs.saveBox) {
-        refs.saveBox.remove()
-        refs.saveBox = null
-      }
-      refs.renderedSaveStepCount = replaySteps.length
-    }
+        void this.refreshShortcuts()
+      },
+    })
 
     if (shouldScroll) {
       list.scrollTop = list.scrollHeight

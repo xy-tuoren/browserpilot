@@ -102,4 +102,34 @@ describe('extension child-target state and CDP WebSocket forwarding', () => {
     })
     await expect(executeBridgeMethod('tabs.attach', { tabId: 7 })).rejects.toThrow('detached while attaching')
   })
+
+  it('creates tabs in background without tab grouping when active=false and noGroup=true even if groupTabs is enabled', async () => {
+    bgState.config = { ...bgState.config, groupTabs: true, autoAttach: true }
+    const createTab = vi.fn(async () => ({ id: 99, url: 'https://silent.test/', title: 'Silent', active: false, groupId: -1 }))
+    const groupTabs = vi.fn(async () => 501)
+    vi.stubGlobal('chrome', {
+      runtime: { id: 'test-extension', getContexts: async () => [], getURL: () => 'chrome-extension://test-extension/' },
+      storage: { local: { set: async () => {} }, session: { set: async () => {} } },
+      action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
+      debugger: { attach: vi.fn(async () => {}), sendCommand: vi.fn(async () => ({})) },
+      scripting: { executeScript: vi.fn(async () => []) },
+      tabs: {
+        create: createTab,
+        group: groupTabs,
+        get: vi.fn(async () => ({ id: 99, url: 'https://silent.test/', title: 'Silent', active: false, groupId: -1 })),
+        sendMessage: vi.fn(async () => undefined),
+      },
+      tabGroups: { update: vi.fn(async () => {}), query: vi.fn(async () => []) },
+    })
+
+    const res = await executeBridgeMethod('tabs.create', {
+      url: 'https://silent.test/',
+      active: false,
+      noGroup: true,
+    })
+    expect(createTab).toHaveBeenCalledWith({ url: 'https://silent.test/', active: false })
+    expect(groupTabs).not.toHaveBeenCalled()
+    expect(res).toMatchObject({ tabId: 99, active: false })
+    expect(bgState.attachedTabs.get(99)?.tabGroup).toBeUndefined()
+  })
 })

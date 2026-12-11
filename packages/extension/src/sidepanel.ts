@@ -8,18 +8,37 @@ import {
 import { MESSAGES, resolveLang } from './i18n.js'
 import { daemonFetchJson, safeSendMessage } from './sidepanel/api.js'
 import { SidePanelChatController } from './sidepanel/chat.js'
+import { closeAllCustomSelects, enhanceCustomSelect } from './sidepanel/components/CustomSelect.js'
 import { SidePanelWorkflowsController } from './sidepanel/manage.js'
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 let state: ExtensionState | null = null
-let activeTab: 'chat' | 'activity' | 'workflows' | 'record' | 'security' | 'errors' | 'network' = 'chat'
+let activeTab: 'chat' | 'activity' | 'workflows' | 'security' = 'chat'
+let flowsSubTab: 'shortcuts' | 'record' = 'shortcuts'
 let codeFormat: CodegenFormat = 'playwright'
+
+enhanceCustomSelect(document.getElementById('chat-agent') as HTMLSelectElement | null, {
+  variant: 'agent',
+  minMenuWidth: 236,
+})
+enhanceCustomSelect(document.getElementById('chat-history') as HTMLSelectElement | null, {
+  variant: 'ghost',
+  minMenuWidth: 248,
+})
+enhanceCustomSelect(document.getElementById('wf-agent-proto') as HTMLSelectElement | null, {
+  variant: 'form',
+  align: 'right',
+  minMenuWidth: 132,
+})
 
 const chatCtrl = new SidePanelChatController()
 const workflowsCtrl = new SidePanelWorkflowsController(
-  () => chatCtrl.getDetectedAgents(),
   () => void chatCtrl.refreshShortcuts(),
   () => void chatCtrl.loadAgentsAndShortcuts(true),
+  () => {
+    flowsSubTab = 'record'
+    if (state) render(state)
+  },
 )
 chatCtrl.init()
 workflowsCtrl.init()
@@ -44,6 +63,15 @@ function fmtTime(ts: number): string {
 function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
+
+const SUN_ICON_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="7.05" y2="7.05"/><line x1="16.95" y1="16.95" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="7.05" y2="16.95"/><line x1="16.95" y1="7.05" x2="19.07" y2="4.93"/></svg>'
+const MOON_ICON_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>'
+const PAUSE_ICON_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><line x1="9" y1="5" x2="9" y2="19"/><line x1="15" y1="5" x2="15" y2="19"/></svg>'
+const PLAY_ICON_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>'
 
 function setButtonLabel(el: HTMLElement, text: string): void {
   const span = el.querySelector('.btn-label')
@@ -79,17 +107,22 @@ function renderRecordPanel(next: ExtensionState): void {
   $('fmt-skill').classList.toggle('active-pill', codeFormat === 'skill')
   $('fmt-batch').classList.toggle('active-pill', codeFormat === 'batch')
 
+  const stepActionsEl = $('rec-step-actions')
+  const codeBlockEl = $('rec-code-block')
   const codeEl = $('rec-code')
   const stepsEl = $('rec-steps')
   stepsEl.innerHTML = ''
 
   if (cg.steps.length === 0) {
-    codeEl.style.display = 'none'
+    stepActionsEl.style.display = 'none'
+    codeBlockEl.style.display = 'none'
     stepsEl.className = 'empty-box'
     stepsEl.textContent = t.recordEmpty
     return
   }
 
+  stepActionsEl.style.display = 'flex'
+  codeBlockEl.style.display = ''
   stepsEl.className = ''
   codeEl.style.display = 'block'
   codeEl.textContent = formatStepsAsCode(cg.steps, codeFormat)
@@ -176,6 +209,7 @@ function renderSecurityPanel(next: ExtensionState): void {
   $<HTMLInputElement>('sp-opt-cursor').checked = next.config.showGhostCursor
   $<HTMLInputElement>('sp-opt-groups').checked = next.config.groupTabs
 
+  $('sp-lbl-agents').textContent = t.localAgentsHeading
   $('sp-lbl-advanced').textContent = t.advancedTitle
   $('sp-lbl-daemon-url').textContent = t.daemonUrlLabel
   $('sp-lbl-auth-token').textContent = t.authTokenLabel
@@ -199,6 +233,7 @@ function renderSecurityPanel(next: ExtensionState): void {
   $('sec-approval-desc').textContent =
     mode === 'strict' ? t.approvalDescStrict : mode === 'high-risk' ? t.approvalDescHighRisk : t.approvalDescOff
 
+  $('sec-site-access-heading').textContent = t.siteAccessHeading
   $('sec-profile-heading').textContent = t.profileLabelHeading
   const profInput = $<HTMLInputElement>('sec-profile-input')
   profInput.placeholder = t.profileLabelPlaceholder
@@ -210,7 +245,10 @@ function renderSecurityPanel(next: ExtensionState): void {
   $('sec-blocked-heading').textContent = t.blockedHeading
   $('sec-allowed-heading').textContent = t.allowedHeading
   $('sec-trusted-heading').textContent = t.trustedHeading
-  $('sec-trusted-hint').textContent = t.trustedHint
+  const trustedDomains = next.config.domainRules.trustedDomains ?? []
+  const trustedHint = $('sec-trusted-hint')
+  trustedHint.textContent = t.trustedHint
+  trustedHint.style.display = trustedDomains.length ? 'none' : ''
   $<HTMLInputElement>('sec-blocked-input').placeholder = t.domainInputPlaceholder
   $<HTMLInputElement>('sec-allowed-input').placeholder = t.domainInputPlaceholder
   $('sec-blocked-add').textContent = t.addDomain
@@ -220,7 +258,7 @@ function renderSecurityPanel(next: ExtensionState): void {
 
   renderDomainChips('sec-blocked-chips', next.config.domainRules.blockedDomains, 'blocked', t.noDomainsConfigured)
   renderDomainChips('sec-allowed-chips', next.config.domainRules.allowedDomains, 'allowed', t.noDomainsConfigured)
-  renderDomainChips('sec-trusted-chips', next.config.domainRules.trustedDomains ?? [], 'trusted', t.noDomainsConfigured)
+  renderDomainChips('sec-trusted-chips', trustedDomains, 'trusted', t.noDomainsConfigured)
 }
 
 function render(next: ExtensionState): void {
@@ -235,34 +273,43 @@ function render(next: ExtensionState): void {
   $('sp-title').textContent = t.companionTitle
   $('sp-lang').textContent = lang === 'zh' ? 'EN' : '中文'
   $('sp-lang').title = t.langToggleTitle
-  $('sp-theme').textContent = isDark ? t.themeDark : t.themeLight
-  $('sp-theme').title = t.themeTitle
+  const themeBtn = $('sp-theme')
+  themeBtn.innerHTML = isDark ? MOON_ICON_SVG : SUN_ICON_SVG
+  themeBtn.title = `${t.themeTitle} (${isDark ? t.themeDark : t.themeLight})`
+  themeBtn.setAttribute('aria-label', themeBtn.title)
 
-  setButtonLabel($('sp-pick'), t.pickElement)
-  setButtonLabel($('sp-detach-all'), t.detachAll)
+  const pickBtn = $('sp-pick')
+  setButtonLabel(pickBtn, t.pickElement)
+  pickBtn.title = t.pickElement
+  pickBtn.setAttribute('aria-label', t.pickElement)
+  const detachBtn = $('sp-detach-all')
+  setButtonLabel(detachBtn, t.detachAll)
+  detachBtn.title = t.detachAll
+  detachBtn.setAttribute('aria-label', t.detachAll)
+
   $('tab-chat').textContent = t.tabChat
-  $('tab-activity').textContent = t.tabActivity
-  $('tab-workflows').textContent = t.tabWorkflows
-  const tabRecordEl = $('tab-record')
-  tabRecordEl.textContent = t.tabRecord
-  tabRecordEl.classList.toggle('has-dot', Boolean(next.codegen?.active))
-  tabRecordEl.classList.toggle('dot-rec', Boolean(next.codegen?.active))
+  $('lbl-tab-activity').textContent = t.tabActivity
+  const tabFlowsEl = $('tab-workflows')
+  $('lbl-tab-workflows').textContent = t.tabWorkflows
+  const isRecording = Boolean(next.codegen?.active)
+  tabFlowsEl.classList.toggle('has-dot', isRecording)
+  tabFlowsEl.classList.toggle('dot-rec', isRecording)
+
+  $('wf-sub-shortcuts').textContent = t.wfSaved
+  const subRecordEl = $('wf-sub-record')
+  $('lbl-wf-record').textContent = t.tabRecord
+  subRecordEl.classList.toggle('has-dot', isRecording)
+  subRecordEl.classList.toggle('dot-rec', isRecording)
 
   const tabSecEl = $('tab-security')
-  tabSecEl.textContent = t.tabSecurity
+  $('lbl-tab-security').textContent = t.tabSecurity
   const hasSecRules =
     (next.config.approvalMode && next.config.approvalMode !== 'off') ||
     next.config.domainRules.blockedDomains.length > 0 ||
     next.config.domainRules.allowedDomains.length > 0
   tabSecEl.classList.toggle('has-dot', Boolean(hasSecRules))
-  $('lbl-tab-errors').textContent = t.tabErrors
-  $('lbl-tab-network').textContent = t.tabNetwork
   $('tabs-heading').textContent = t.activeTabsHeading
   $('sp-organize-tabs').textContent = t.organizeTabs
-  $('act-save-sc').textContent = t.saveAsShortcut
-  $<HTMLInputElement>('act-sc-name').placeholder = t.shortcutNamePh
-  $('act-sc-confirm').textContent = t.save
-  $('act-export').textContent = t.exportFlow
   $('act-clear').textContent = t.clearActivity
 
   const errs = next.recentErrors ?? []
@@ -278,59 +325,57 @@ function render(next: ExtensionState): void {
     if (dotEl) dotEl.className = 'dot paused'
     statusEl.textContent = t.statusPaused
     statusEl.className = 'pill paused'
-    setButtonLabel(pauseBtn, t.resume)
-    pauseBtn.className = 'warn'
+    pauseBtn.innerHTML = `${PLAY_ICON_SVG}<span class="btn-label sr-only">${escapeHtml(t.resume)}</span>`
+    pauseBtn.title = t.resume
+    pauseBtn.setAttribute('aria-label', t.resume)
+    pauseBtn.className = 'header-icon-btn warn'
   } else if (next.connected) {
     if (dotEl) dotEl.className = 'dot on'
     statusEl.textContent = next.transport === 'native' ? t.statusNative : t.statusWs
     statusEl.className = 'pill on'
-    setButtonLabel(pauseBtn, t.pause)
-    pauseBtn.className = ''
+    pauseBtn.innerHTML = `${PAUSE_ICON_SVG}<span class="btn-label sr-only">${escapeHtml(t.pause)}</span>`
+    pauseBtn.title = t.pause
+    pauseBtn.setAttribute('aria-label', t.pause)
+    pauseBtn.className = 'header-icon-btn'
   } else {
     if (dotEl) dotEl.className = 'dot'
     statusEl.textContent = t.statusOffline
     statusEl.className = 'pill'
-    setButtonLabel(pauseBtn, t.pause)
-    pauseBtn.className = ''
+    pauseBtn.innerHTML = `${PAUSE_ICON_SVG}<span class="btn-label sr-only">${escapeHtml(t.pause)}</span>`
+    pauseBtn.title = t.pause
+    pauseBtn.setAttribute('aria-label', t.pause)
+    pauseBtn.className = 'header-icon-btn'
   }
 
-  const errCountEl = $('err-count')
-  errCountEl.textContent = String(errs.length)
-  errCountEl.classList.toggle('is-zero', errs.length === 0)
-
-  const netCountEl = $('net-count')
-  netCountEl.textContent = String(nets.length)
-  netCountEl.classList.toggle('is-zero', nets.length === 0)
-  netCountEl.classList.toggle('has-items', nets.length > 0)
-
-  $('tab-chat').classList.toggle('active', activeTab === 'chat')
-  $('tab-activity').classList.toggle('active', activeTab === 'activity')
-  $('tab-workflows').classList.toggle('active', activeTab === 'workflows')
-  $('tab-record').classList.toggle('active', activeTab === 'record')
-  $('tab-security').classList.toggle('active', activeTab === 'security')
-  $('tab-errors').classList.toggle('active', activeTab === 'errors')
-  $('tab-network').classList.toggle('active', activeTab === 'network')
-
   const isChatTab = activeTab === 'chat'
+  const isActivityTab = activeTab === 'activity'
   const isWorkflowsTab = activeTab === 'workflows'
-  const isRecordTab = activeTab === 'record'
   const isSecurityTab = activeTab === 'security'
-  const isFeedTab = activeTab === 'activity' || activeTab === 'errors' || activeTab === 'network'
+
+  $('tab-chat').classList.toggle('active', isChatTab)
+  $('tab-activity').classList.toggle('active', isActivityTab)
+  $('tab-workflows').classList.toggle('active', isWorkflowsTab)
+  $('tab-security').classList.toggle('active', isSecurityTab)
+
+  $('wf-sub-shortcuts').classList.toggle('active-pill', flowsSubTab === 'shortcuts')
+  $('wf-sub-record').classList.toggle('active-pill', flowsSubTab === 'record')
+  $('wf-shortcuts-pane').style.display = flowsSubTab === 'shortcuts' ? '' : 'none'
+  $('wf-record-pane').style.display = flowsSubTab === 'record' ? '' : 'none'
 
   $('sp-main').classList.toggle('chat-mode', isChatTab)
   $('chat-section').style.display = isChatTab ? 'flex' : 'none'
+  $('tabs-section').style.display = isActivityTab ? '' : 'none'
+  $('feed-section').style.display = isActivityTab ? '' : 'none'
   $('workflows-section').style.display = isWorkflowsTab ? '' : 'none'
-  $('tabs-section').style.display = isFeedTab ? '' : 'none'
-  $('feed-section').style.display = isFeedTab ? '' : 'none'
-  $('record-section').style.display = isRecordTab ? '' : 'none'
   $('security-section').style.display = isSecurityTab ? '' : 'none'
-  $('activity-actions').style.display = activeTab === 'activity' ? 'flex' : 'none'
 
-  if (isChatTab || isWorkflowsTab) {
+  if (isChatTab) {
     return
   }
-  if (isRecordTab) {
-    renderRecordPanel(next)
+  if (isWorkflowsTab) {
+    if (flowsSubTab === 'record') {
+      renderRecordPanel(next)
+    }
     return
   }
   if (isSecurityTab) {
@@ -356,60 +401,22 @@ function render(next: ExtensionState): void {
   const heading = $('feed-heading')
   const feedEl = $('sp-feed')
   feedEl.innerHTML = ''
-
-  if (activeTab === 'activity') {
-    heading.textContent = t.activityHeading
-    const entries = [...next.recentActivity].reverse()
-    if (!entries.length) {
-      feedEl.className = 'empty-box'
-      feedEl.textContent = t.waitingCommands
-      return
-    }
-    feedEl.className = ''
-    for (const item of entries) {
-      const card = document.createElement('div')
-      card.className = 'card'
-      const dur = item.durationMs !== undefined ? ` (${item.durationMs}ms)` : ''
-      card.innerHTML =
-        `<div class="entry-head"><span class="${item.status}">${escapeHtml(item.action)}${dur}</span><span class="time">${fmtTime(item.timestamp)}</span></div>` +
-        (item.detail ? `<div class="detail">${escapeHtml(item.detail)}</div>` : '')
-      feedEl.appendChild(card)
-    }
-  } else if (activeTab === 'errors') {
-    heading.textContent = t.errorsHeading
-    const list = [...errs].reverse()
-    if (!list.length) {
-      feedEl.className = 'empty-box'
-      feedEl.textContent = t.noErrors
-      return
-    }
-    feedEl.className = ''
-    for (const item of list) {
-      const card = document.createElement('div')
-      card.className = 'card'
-      card.innerHTML =
-        `<div class="entry-head"><span class="error">${escapeHtml(t.tabPrefix)}${item.tabId}</span><span class="time">${fmtTime(item.timestamp)}</span></div>` +
-        `<div class="detail">${escapeHtml(item.text)}</div>`
-      feedEl.appendChild(card)
-    }
-  } else {
-    heading.textContent = t.networkHeading
-    const list = [...nets].reverse()
-    if (!list.length) {
-      feedEl.className = 'empty-box'
-      feedEl.textContent = t.noFailedRequests
-      return
-    }
-    feedEl.className = ''
-    for (const item of list) {
-      const card = document.createElement('div')
-      card.className = 'card'
-      const badge = item.status ? `${item.method} ${item.status}` : `${item.method} ${item.errorText || 'ERR'}`
-      card.innerHTML =
-        `<div class="entry-head"><span class="error">${escapeHtml(badge)}</span><span class="time">${fmtTime(item.timestamp)}</span></div>` +
-        `<div class="detail">${escapeHtml(item.url)}</div>`
-      feedEl.appendChild(card)
-    }
+  heading.textContent = t.activityHeading
+  const entries = [...next.recentActivity].reverse()
+  if (!entries.length) {
+    feedEl.className = 'empty-box'
+    feedEl.textContent = t.waitingCommands
+    return
+  }
+  feedEl.className = ''
+  for (const item of entries) {
+    const card = document.createElement('div')
+    card.className = 'card'
+    const dur = item.durationMs !== undefined ? ` (${item.durationMs}ms)` : ''
+    card.innerHTML =
+      `<div class="entry-head"><span class="${item.status}">${escapeHtml(item.action)}${dur}</span><span class="time">${fmtTime(item.timestamp)}</span></div>` +
+      (item.detail ? `<div class="detail">${escapeHtml(item.detail)}</div>` : '')
+    feedEl.appendChild(card)
   }
 }
 
@@ -419,34 +426,37 @@ async function refresh(): Promise<void> {
 }
 
 $('tab-chat').addEventListener('click', () => {
+  closeAllCustomSelects()
   activeTab = 'chat'
   if (state) render(state)
   chatCtrl.onTabActivated()
 })
 $('tab-activity').addEventListener('click', () => {
+  closeAllCustomSelects()
   activeTab = 'activity'
   if (state) render(state)
 })
 $('tab-workflows').addEventListener('click', () => {
+  closeAllCustomSelects()
   activeTab = 'workflows'
   if (state) render(state)
-  void workflowsCtrl.refresh()
+  if (flowsSubTab === 'shortcuts') void workflowsCtrl.refreshShortcuts()
 })
-$('tab-record').addEventListener('click', () => {
-  activeTab = 'record'
+$('wf-sub-shortcuts').addEventListener('click', () => {
+  flowsSubTab = 'shortcuts'
+  if (state) render(state)
+  void workflowsCtrl.refreshShortcuts()
+})
+$('wf-sub-record').addEventListener('click', () => {
+  flowsSubTab = 'record'
   if (state) render(state)
 })
 $('tab-security').addEventListener('click', () => {
+  closeAllCustomSelects()
   activeTab = 'security'
   if (state) render(state)
-})
-$('tab-errors').addEventListener('click', () => {
-  activeTab = 'errors'
-  if (state) render(state)
-})
-$('tab-network').addEventListener('click', () => {
-  activeTab = 'network'
-  if (state) render(state)
+  const drawer = document.getElementById('sec-agents-drawer') as HTMLDetailsElement | null
+  if (drawer?.open) void workflowsCtrl.refreshAgents()
 })
 
 $('rec-toggle').addEventListener('click', () => {
@@ -569,6 +579,7 @@ function wireInlineSaveShortcut(opts: {
       })
       closeBar()
       void chatCtrl.refreshShortcuts()
+      void workflowsCtrl.refreshShortcuts()
       $(opts.openBtnId).textContent = MESSAGES[lang].shortcutSaved
       setTimeout(() => {
         if (state) $(opts.openBtnId).textContent = MESSAGES[resolveLang(state.config.language)].saveAsShortcut
@@ -607,41 +618,8 @@ wireInlineSaveShortcut({
     })),
 })
 
-wireInlineSaveShortcut({
-  openBtnId: 'act-save-sc',
-  barId: 'act-sc-bar',
-  inputId: 'act-sc-name',
-  confirmBtnId: 'act-sc-confirm',
-  cancelBtnId: 'act-sc-cancel',
-  errorId: 'act-sc-error',
-  description: 'Saved from AI Activity Feed',
-  getSteps: () =>
-    (state?.recentActivity ?? [])
-      .filter((entry) => entry.status === 'ok' && entry.step && typeof entry.step === 'object')
-      .map((entry) => entry.step as Record<string, unknown>),
-})
-
 $('act-clear').addEventListener('click', () => {
   void safeSendMessage({ type: 'browserpilot:clear-activity' }).then(() => refresh())
-})
-
-$('act-export').addEventListener('click', () => {
-  const lang = resolveLang(state?.config.language)
-  const steps = (state?.recentActivity ?? [])
-    .filter((entry) => entry.status === 'ok' && entry.step && typeof entry.step === 'object')
-    .map((entry) => entry.step as Record<string, unknown>)
-  if (!steps.length) {
-    $('act-export').textContent = MESSAGES[lang].noExportableSteps
-    setTimeout(() => {
-      if (state) $('act-export').textContent = MESSAGES[resolveLang(state.config.language)].exportFlow
-    }, 1200)
-    return
-  }
-  downloadFlowJson('BrowserPilot AI Session Flow', steps)
-  $('act-export').textContent = MESSAGES[lang].exported
-  setTimeout(() => {
-    if (state) $('act-export').textContent = MESSAGES[resolveLang(state.config.language)].exportFlow
-  }, 1200)
 })
 
 function setApprovalMode(mode: ApprovalMode): void {

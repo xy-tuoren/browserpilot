@@ -1,6 +1,3 @@
-import { createRequire } from 'node:module'
-import util from 'node:util'
-import vm from 'node:vm'
 import {
   colorForGroupName,
   DEFAULT_TAB_GROUP_TITLE,
@@ -9,145 +6,16 @@ import {
   type TabGroupColor,
   type TabInfo,
 } from '@browserpilot/protocol'
-import { formatConsoleLogs, type GetConsoleOptions } from './console-collector.js'
-import { Locator } from './locator.js'
 import {
-  formatNetworkEntries,
-  type DynamicRouteHandler,
-  type GetNetworkOptions,
-  type LiveNetworkResponse,
-  type RouteOptions,
-  type RouteUrlPattern,
-  type WaitForResponseOptions,
-} from './network-inspector.js'
-import type {
-  ClickOptions,
-  DragOptions,
-  EmulateOptions,
-  FillOptions,
-  FormFieldInput,
-  KeyModifier,
-  MouseButton,
-  PdfOptions,
-  ScrollUntilOptions,
-  SwipeOptions,
-  WaitForFileChooserOptions,
-} from './page-controller.js'
-import { createDemoVideo } from './recorder.js'
-import { formatStylesAsText } from './styles-inspector.js'
+  executeInSessionSandbox,
+  type SessionExecOptions,
+  type SessionExecResult,
+} from './session-sandbox.js'
 import { BrowserPilotTab } from './tab.js'
 import type { CDPTransport } from './transport.js'
-import { sleep, waitForFunction, waitForPageLoad, waitForSelector, waitForText, waitForUrl, type WaitSelectorState } from './wait.js'
+import { sleep } from './wait.js'
 
-const requireFromHere = createRequire(import.meta.url)
-
-const BLOCKED_EXTERNAL_BROWSER_LIBS = new Set([
-  'playwright',
-  '@playwright/test',
-  'playwright-core',
-  'puppeteer',
-  'puppeteer-core',
-])
-
-const RESTRICTED_SANDBOX_BLOCKED_MODULES = new Set([
-  'child_process',
-  'fs',
-  'fs/promises',
-  'net',
-  'tls',
-  'dgram',
-  'http',
-  'https',
-  'http2',
-  'cluster',
-  'worker_threads',
-  'vm',
-  'os',
-  'module',
-  'inspector',
-  'v8',
-  'perf_hooks',
-  'dns',
-])
-
-/**
- * Execution sandbox mode for `browser_exec`:
- * - `'standard'`: allows Node built-ins via `require` (blocking external browser libs like Playwright/Puppeteer).
- * - `'restricted'`: guardrail mode blocking host I/O/process modules (`fs`, `child_process`, `net`, `http`, etc.)
- *   and disabling dynamic `eval`/`new Function` code generation inside the `node:vm` context.
- *   Note: `node:vm` is an accidental-misuse guardrail for AI-generated scripts, NOT a hardened OS isolation boundary
- *   against actively malicious untrusted code.
- */
-export type ExecSandboxMode = 'standard' | 'restricted'
-
-function createSafeSandboxRequire(sandboxMode: ExecSandboxMode): (id: string) => unknown {
-  return (id: string) => {
-    if (BLOCKED_EXTERNAL_BROWSER_LIBS.has(id)) {
-      throw new Error(
-        `BrowserPilot exec is 100% pure CDP ("${id}" is not used). Call built-in globals directly: tabs.open(url), tabs.current(), snapshot({ interactiveOnly: true }), click(target), fill(target, val), locator(sel), waitForSelector(sel), waitForText(str), route(pattern, fn).`,
-      )
-    }
-    if (sandboxMode === 'restricted') {
-      const normalized = id.startsWith('node:') ? id.slice('node:'.length) : id
-      if (RESTRICTED_SANDBOX_BLOCKED_MODULES.has(normalized) || normalized.startsWith('.') || normalized.startsWith('/')) {
-        throw new Error(
-          `Blocked module "${id}" in restricted exec sandbox mode (BROWSERPILOT_SANDBOX_MODE=restricted). Use built-in BrowserPilot CDP globals instead.`,
-        )
-      }
-    }
-    return requireFromHere(id)
-  }
-}
-
-function createPlaywrightMisuseGuard(globalName: 'page' | 'context' | 'browser' | 'expect'): unknown {
-  if (globalName === 'expect') {
-    return () => {
-      throw new Error(
-        'Playwright "expect()" is not used in BrowserPilot exec. Use built-in waits/checks instead: await waitForText("..."), await waitForSelector("#el"), or await (await locator("#el")).innerText().',
-      )
-    }
-  }
-  const hints: Record<string, string> = {
-    goto: 'await tabs.open(url) (or (await tabs.current()).page.navigate(url))',
-    newPage: 'await tabs.open(url)',
-    pages: 'await tabs.list()',
-    getByRole: 'await locator(\'role=button[name="Save"]\') or await click(\'role=button[name="Save"]\')',
-    getByText: 'await locator(\'text="Save"\') or await click(\'text="Save"\')',
-    getByLabel: 'await fill(\'label=Email\', value)',
-    getByPlaceholder: 'await fill(\'placeholder=Search\', value)',
-    getByTestId: 'await click(\'testid=submit\')',
-    locator: 'await locator(selector)',
-    click: 'await click(target)',
-    fill: 'await fill(target, value)',
-    waitForSelector: 'await waitForSelector(selector)',
-    waitForURL: 'await waitForUrl(pattern)',
-    waitForLoadState: 'await waitForPageLoad()',
-    screenshot: 'await screenshot({ path })',
-    evaluate: 'await evaluate(expression)',
-  }
-  return new Proxy(
-    {},
-    {
-      get(_target, prop) {
-        if (typeof prop === 'symbol' || prop === 'then') return undefined
-        const suggestion =
-          hints[prop] ?? 'built-in BrowserPilot globals (tabs, snapshot, click, fill, locator, waitForSelector, route)'
-        throw new Error(
-          `Playwright "${globalName}.${prop}()" is not used in BrowserPilot exec (no global "${globalName}" object). Use ${suggestion}.`,
-        )
-      },
-    },
-  )
-}
-
-export interface SessionExecResult {
-  stdout: string
-  returnValue?: unknown
-  error?: string
-  durationMs: number
-  uncaughtBrowserErrors: string[]
-  tracePath?: string
-}
+export type { ExecSandboxMode, SessionExecOptions, SessionExecResult } from './session-sandbox.js'
 
 export interface TurnEndCleanupOptions {
   /** Optional session ID to scope cleanup to (omitting cleans up all attached tabs on this manager) */
@@ -231,15 +99,15 @@ export class SessionManager {
 
   async getOrAttachTab(
     tabId: number,
-    options?: { tabGroup?: string; tabGroupColor?: TabGroupColor },
+    options?: { tabGroup?: string; tabGroupColor?: TabGroupColor; noGroup?: boolean },
   ): Promise<BrowserPilotTab> {
     const existing = this.tabs.get(tabId)
     const currentGroup = this.attachedTabGroups.get(tabId)
-    const desiredGroup = options?.tabGroup?.trim() || undefined
+    const desiredGroup = options?.noGroup ? undefined : options?.tabGroup?.trim() || undefined
     const keepExistingCustomGroup =
       desiredGroup === DEFAULT_TAB_GROUP_TITLE &&
       Boolean(currentGroup && currentGroup !== DEFAULT_TAB_GROUP_TITLE)
-    const effectiveGroup = keepExistingCustomGroup ? currentGroup : desiredGroup
+    const effectiveGroup = options?.noGroup ? undefined : keepExistingCustomGroup ? currentGroup : desiredGroup
     if (
       existing?.isInitialized() &&
       this.attachedTabGroups.has(tabId) &&
@@ -418,6 +286,7 @@ export class SessionManager {
     active?: boolean
     tabGroup?: string
     tabGroupColor?: TabGroupColor
+    noGroup?: boolean
     sessionId?: string
   }): Promise<BrowserPilotTab> {
     const info = await this.transport.createTab(options)
@@ -426,8 +295,9 @@ export class SessionManager {
       openedAt: Date.now(),
     })
     return await this.getOrAttachTab(info.tabId, {
-      tabGroup: options?.tabGroup,
-      tabGroupColor: options?.tabGroupColor,
+      tabGroup: options?.noGroup ? undefined : options?.tabGroup,
+      tabGroupColor: options?.noGroup ? undefined : options?.tabGroupColor,
+      noGroup: options?.noGroup,
     })
   }
 
@@ -710,502 +580,28 @@ export class SessionManager {
    * Runs user/agent JavaScript in an isolated stateful session sandbox with full
    * pure-CDP automation and DevTools debugging helpers.
    */
-  async exec(
-    sessionId: string,
-    code: string,
-    options: {
-      timeoutMs?: number
-      tabId?: number
-      tabGroup?: string
-      tabGroupColor?: TabGroupColor
-      tracePath?: string
-      sandboxMode?: ExecSandboxMode
-    } = {},
-  ): Promise<SessionExecResult> {
-    const start = Date.now()
-    const timeoutMs = options.timeoutMs ?? 30_000
-    const sandboxMode: ExecSandboxMode =
-      options.sandboxMode ?? (process.env.BROWSERPILOT_SANDBOX_MODE === 'restricted' ? 'restricted' : 'standard')
-    const sess = this.getOrCreateSession(sessionId)
-    if (options.tabGroup?.trim() && options.tabGroup.trim() !== DEFAULT_TAB_GROUP_TITLE) {
-      this.updateSession(sessionId, {
-        tabGroup: options.tabGroup,
-        tabGroupColor: options.tabGroupColor,
-      })
-    }
-
-    const logs: string[] = []
-    const captureLog = (...args: unknown[]) => {
-      logs.push(args.map((a) => (typeof a === 'string' ? a : util.inspect(a, { depth: 4, maxArrayLength: 50 }))).join(' '))
-    }
-
-    let autoTracedTab: BrowserPilotTab | null = null
-    const maybeAttachTrace = async (t: BrowserPilotTab): Promise<BrowserPilotTab> => {
-      if (options.tracePath && !autoTracedTab && !t.trace.isActive()) {
-        autoTracedTab = t
-        await t.trace.start({ title: `exec (${sessionId})` }).catch(() => {})
-      }
-      return t
-    }
-
-    const getTab = async (tabOrId?: BrowserPilotTab | number): Promise<BrowserPilotTab> => {
-      if (tabOrId instanceof BrowserPilotTab) return await maybeAttachTrace(tabOrId)
-      if (typeof tabOrId === 'number') {
-        return await maybeAttachTrace(await this.resolveActiveTab({ tabId: tabOrId, sessionId }))
-      }
-      return await maybeAttachTrace(await this.resolveActiveTab({ tabId: options.tabId, sessionId }))
-    }
-
-    // Track initial error cursor on current tab (if any)
-    const trackedTab = sess.activeTabId !== undefined ? this.tabs.get(sess.activeTabId) : undefined
-    if (trackedTab && options.tracePath) {
-      await maybeAttachTrace(trackedTab)
-    }
-    const beforeErrorId = trackedTab?.console.getLatestId() ?? 0
-
-    const helpers = {
-      state: sess.state,
-      console: {
-        log: captureLog,
-        info: captureLog,
-        warn: (...a: unknown[]) => captureLog('[warn]', ...a),
-        error: (...a: unknown[]) => captureLog('[error]', ...a),
+  /**
+   * Runs user/agent JavaScript in an isolated stateful session sandbox with full
+   * pure-CDP automation and DevTools debugging helpers.
+   */
+  exec(sessionId: string, code: string, options: SessionExecOptions = {}): Promise<SessionExecResult> {
+    return executeInSessionSandbox(
+      {
+        transport: this.transport,
+        getOrCreateSession: (id) => this.getOrCreateSession(id),
+        updateSession: (id, opts) => this.updateSession(id, opts),
+        resolveActiveTab: (opts) => this.resolveActiveTab(opts),
+        getTrackedTab: (tabId) => this.tabs.get(tabId),
+        listTabs: () => this.listTabs(),
+        openTab: (opts) => this.openTab(opts),
+        closeTab: (tabId) => this.closeTab(tabId),
+        readTabsContext: (opts) => this.readTabsContext(opts),
+        waitForPopup: (opts) => this.waitForPopup(opts),
       },
-      require: createSafeSandboxRequire(sandboxMode),
-      setTimeout,
-      clearTimeout,
-      URL,
-      Buffer,
-      fetch,
-      sleep,
-
-      // Actionable guidance traps if an LLM accidentally writes Playwright globals (`page.goto`, `context.newPage`, `expect`)
-      page: createPlaywrightMisuseGuard('page'),
-      context: createPlaywrightMisuseGuard('context'),
-      browser: createPlaywrightMisuseGuard('browser'),
-      expect: createPlaywrightMisuseGuard('expect'),
-
-      // Tab lifecycle helpers
-      tabs: {
-        list: () => this.listTabs(),
-        open: async (url?: string) => {
-          const t = await this.openTab({
-            url: url ?? 'about:blank',
-            tabGroup: sess.tabGroup,
-            tabGroupColor: sess.tabGroupColor,
-            sessionId,
-          })
-          sess.activeTabId = t.tabId
-          return await maybeAttachTrace(t)
-        },
-        use: async (tabIdOrUrl: number | string) => {
-          if (typeof tabIdOrUrl === 'number') {
-            const t = await this.resolveActiveTab({ tabId: tabIdOrUrl, sessionId })
-            sess.activeTabId = t.tabId
-            return await maybeAttachTrace(t)
-          }
-          const all = await this.listTabs()
-          const match = [...all].reverse().find((t) => t.url.includes(tabIdOrUrl) || t.title.includes(tabIdOrUrl))
-          if (!match) throw new Error(`No tab matching "${tabIdOrUrl}"`)
-          const t = await this.resolveActiveTab({ tabId: match.tabId, sessionId })
-          sess.activeTabId = t.tabId
-          return await maybeAttachTrace(t)
-        },
-        current: () => getTab(),
-        close: (tabId?: number) => this.closeTab(tabId ?? sess.activeTabId ?? -1),
-        readAll: (opts?: {
-          tabIds?: number[]
-          tabGroup?: string
-          urlContains?: string
-          mode?: 'summary' | 'markdown' | 'snapshot'
-          maxTabs?: number
-          maxCharsPerTab?: number
-        }) => this.readTabsContext(opts),
-        group: (opts: { tabIds: number[]; title?: string; color?: TabGroupColor; collapsed?: boolean }) => {
-          if (!this.transport.groupTabs) throw new Error('Tab grouping requires the Chrome extension transport')
-          return this.transport.groupTabs(opts)
-        },
-        ungroup: (tabIds: number[]) => {
-          if (!this.transport.ungroupTabs) throw new Error('Tab ungrouping requires the Chrome extension transport')
-          return this.transport.ungroupTabs(tabIds)
-        },
-        organize: (opts?: { tabIds?: number[]; strategy?: 'domain' | 'topic'; minGroupSize?: number; collapseOthers?: boolean }) => {
-          if (!this.transport.organizeTabs) throw new Error('Tab organization requires the Chrome extension transport')
-          return this.transport.organizeTabs(opts)
-        },
-      },
-
-      // High-level helpers mirroring & expanding Playwriter's sandbox API
-      locator: async (selector: string, opts?: { tab?: BrowserPilotTab }): Promise<Locator> => {
-        const t = await getTab(opts?.tab)
-        return t.locator(selector)
-      },
-      frameLocator: async (iframeSelector: string, opts?: { tab?: BrowserPilotTab }): Promise<Locator> => {
-        const t = await getTab(opts?.tab)
-        return t.frameLocator(iframeSelector)
-      },
-      snapshot: async (opts?: {
-        tab?: BrowserPilotTab
-        search?: string | RegExp
-        showDiffSinceLastCall?: boolean
-        interactiveOnly?: boolean
-        viewportOnly?: boolean
-        maxChars?: number
-        scope?: string
-        frame?: string
-      }) => {
-        const t = await getTab(opts?.tab)
-        return (await t.snapshots.capture(t.session, opts)).text
-      },
-      find: async (query: string, opts?: { tab?: BrowserPilotTab; limit?: number; viewportOnly?: boolean; includeIframes?: boolean }) => {
-        const t = await getTab(opts?.tab)
-        return await t.page.find(query, opts)
-      },
-      gif: {
-        start: async (opts?: { tab?: BrowserPilotTab; clearExisting?: boolean; maxFrames?: number; captureInitial?: boolean }) =>
-          (await getTab(opts?.tab)).gif.start(opts),
-        frame: async (label?: string, opts?: { tab?: BrowserPilotTab; point?: { x: number; y: number } }) =>
-          (await getTab(opts?.tab)).gif.captureFrame(label, opts?.point),
-        stop: async (tab?: BrowserPilotTab) => (await getTab(tab)).gif.stop(),
-        clear: async (tab?: BrowserPilotTab) => (await getTab(tab)).gif.clear(),
-        export: async (opts?: {
-          tab?: BrowserPilotTab
-          outputPath?: string
-          width?: number
-          delayMs?: number
-          showClickIndicators?: boolean
-          showActionLabels?: boolean
-          showProgressBar?: boolean
-          loop?: number
-        }) => (await getTab(opts?.tab)).gif.export(opts),
-      },
-      listFrames: async (opts?: { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts?.tab)
-        return await t.page.listFrames()
-      },
-      click: async (target: string | { x: number; y: number }, opts?: ClickOptions & { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts?.tab)
-        await t.page.click(target, opts)
-      },
-      dblclick: async (target: string | { x: number; y: number }, opts?: { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts?.tab)
-        await t.page.dblclick(target)
-      },
-      rightClick: async (target: string | { x: number; y: number }, opts?: { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts?.tab)
-        await t.page.rightClick(target)
-      },
-      hover: async (target: string | { x: number; y: number }, opts?: { tab?: BrowserPilotTab; timeoutMs?: number }) => {
-        const t = await getTab(opts?.tab)
-        await t.page.hover(target, opts?.timeoutMs)
-      },
-      fill: async (target: string, value: string, opts?: FillOptions & { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts?.tab)
-        await t.page.fill(target, value, opts)
-      },
-      type: async (target: string | null, text: string, opts?: { tab?: BrowserPilotTab; delayMs?: number }) => {
-        const t = await getTab(opts?.tab)
-        await t.page.type(target, text, opts)
-      },
-      pressKey: async (combo: string, opts?: { tab?: BrowserPilotTab; modifiers?: KeyModifier[]; action?: 'press' | 'down' | 'up'; repeat?: number }) => {
-        const t = await getTab(opts?.tab)
-        await t.page.pressKey(combo, opts)
-      },
-      check: async (target: string, opts?: { tab?: BrowserPilotTab; timeoutMs?: number; force?: boolean }) => {
-        const t = await getTab(opts?.tab)
-        return await t.page.check(target, opts)
-      },
-      uncheck: async (target: string, opts?: { tab?: BrowserPilotTab; timeoutMs?: number; force?: boolean }) => {
-        const t = await getTab(opts?.tab)
-        return await t.page.uncheck(target, opts)
-      },
-      selectOption: async (target: string, values: string | string[], opts?: { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts?.tab)
-        return await t.page.selectOption(target, values)
-      },
-      uploadFiles: async (target: string, filePaths: string[], opts?: { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts?.tab)
-        await t.page.uploadFiles(target, filePaths)
-      },
-      waitForFileChooser: async (opts?: WaitForFileChooserOptions & { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts?.tab)
-        return await t.page.waitForFileChooser(opts)
-      },
-      scroll: async (opts: { tab?: BrowserPilotTab; target?: string; deltaX?: number; deltaY?: number; direction?: 'up' | 'down' | 'left' | 'right'; amount?: number } = {}) => {
-        const t = await getTab(opts.tab)
-        return await t.page.scroll(opts)
-      },
-      scrollUntil: async (target: string, opts?: ScrollUntilOptions & { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts?.tab)
-        return await t.page.scrollUntil(target, opts)
-      },
-      drag: async (from: string | { x: number; y: number }, to: string | { x: number; y: number }, opts?: DragOptions & { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts?.tab)
-        await t.page.drag(from, to, opts)
-      },
-      tap: async (target: string | { x: number; y: number }, opts?: { tab?: BrowserPilotTab; timeoutMs?: number }) => {
-        const t = await getTab(opts?.tab)
-        await t.page.tap(target, opts?.timeoutMs)
-      },
-      swipe: async (from: string | { x: number; y: number }, to: string | { x: number; y: number }, opts?: SwipeOptions & { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts?.tab)
-        await t.page.swipe(from, to, opts)
-      },
-      touch: {
-        tap: async (target: string | { x: number; y: number }, opts?: { tab?: BrowserPilotTab; timeoutMs?: number }) =>
-          (await getTab(opts?.tab)).page.tap(target, opts?.timeoutMs),
-        swipe: async (from: string | { x: number; y: number }, to: string | { x: number; y: number }, opts?: SwipeOptions & { tab?: BrowserPilotTab }) =>
-          (await getTab(opts?.tab)).page.swipe(from, to, opts),
-      },
-      mouseStroke: async (points: Array<{ x: number; y: number }>, opts?: { tab?: BrowserPilotTab; button?: MouseButton; stepsPerSegment?: number; delayMs?: number }) => {
-        const t = await getTab(opts?.tab)
-        await t.page.mouseStroke(points, opts)
-      },
-      mouse: {
-        move: async (x: number, y: number, opts?: { steps?: number; tab?: BrowserPilotTab }) =>
-          (await getTab(opts?.tab)).page.mouseMove(x, y, opts),
-        down: async (x?: number, y?: number, opts?: { button?: MouseButton; clickCount?: number; tab?: BrowserPilotTab }) => {
-          const t = await getTab(opts?.tab)
-          const pos = x !== undefined && y !== undefined ? { x, y } : { x: 0, y: 0 }
-          await t.page.mouseDown(pos.x, pos.y, opts)
-        },
-        up: async (x?: number, y?: number, opts?: { button?: MouseButton; clickCount?: number; tab?: BrowserPilotTab }) => {
-          const t = await getTab(opts?.tab)
-          const pos = x !== undefined && y !== undefined ? { x, y } : { x: 0, y: 0 }
-          await t.page.mouseUp(pos.x, pos.y, opts)
-        },
-        click: async (x: number, y: number, opts?: { button?: MouseButton; clickCount?: number; tab?: BrowserPilotTab }) =>
-          (await getTab(opts?.tab)).page.mouseClick(x, y, opts),
-        wheel: async (deltaX: number, deltaY: number, opts?: { x?: number; y?: number; tab?: BrowserPilotTab }) =>
-          (await getTab(opts?.tab)).page.wheel(deltaX, deltaY, opts?.x !== undefined && opts?.y !== undefined ? { x: opts.x, y: opts.y } : undefined),
-        stroke: async (points: Array<{ x: number; y: number }>, opts?: { button?: MouseButton; stepsPerSegment?: number; delayMs?: number; tab?: BrowserPilotTab }) =>
-          (await getTab(opts?.tab)).page.mouseStroke(points, opts),
-      },
-      keyboard: {
-        press: async (key: string, opts?: { modifiers?: KeyModifier[]; repeat?: number; tab?: BrowserPilotTab }) =>
-          (await getTab(opts?.tab)).page.pressKey(key, { ...opts, action: 'press' }),
-        down: async (key: string, opts?: { modifiers?: KeyModifier[]; tab?: BrowserPilotTab }) =>
-          (await getTab(opts?.tab)).page.pressKey(key, { ...opts, action: 'down' }),
-        up: async (key: string, opts?: { modifiers?: KeyModifier[]; tab?: BrowserPilotTab }) =>
-          (await getTab(opts?.tab)).page.pressKey(key, { ...opts, action: 'up' }),
-        type: async (text: string, opts?: { delayMs?: number; tab?: BrowserPilotTab }) =>
-          (await getTab(opts?.tab)).page.type(null, text, opts),
-      },
-      evaluate: async <T = unknown>(expression: string, opts?: { tab?: BrowserPilotTab; frame?: string }) => {
-        const t = await getTab(opts?.tab)
-        return await t.page.evaluate<T>(expression, { frame: opts?.frame })
-      },
-      getLocatorString: async (target: string, opts?: { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts?.tab)
-        return await t.page.getLocatorString(target)
-      },
-      screenshot: async (opts?: {
-        tab?: BrowserPilotTab
-        path?: string
-        fullPage?: boolean
-        maxDimension?: number
-        grid?: boolean
-        gridStep?: number
-        zoom?: { x: number; y: number; width: number; height: number; scale?: number }
-      }) => {
-        const t = await getTab(opts?.tab)
-        return await t.page.screenshot(opts)
-      },
-      pdf: async (opts?: PdfOptions & { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts?.tab)
-        return await t.page.printToPDF(opts)
-      },
-      handoff: async (message: string, opts?: { tab?: BrowserPilotTab; timeoutMs?: number }) => {
-        const t = await getTab(opts?.tab)
-        return await t.page.requestHumanHandoff(message, { timeoutMs: opts?.timeoutMs })
-      },
-      fillForm: async (fields: FormFieldInput[], opts?: { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts?.tab)
-        return await t.page.fillForm(fields)
-      },
-      clipboard: {
-        read: async (tab?: BrowserPilotTab) => (await getTab(tab)).page.readClipboard(),
-        write: async (text: string, html?: string, tab?: BrowserPilotTab) => (await getTab(tab)).page.writeClipboard(text, html),
-      },
-      addInitScript: async (script: string, opts?: { tab?: BrowserPilotTab; runNow?: boolean }) => {
-        const t = await getTab(opts?.tab)
-        return await t.page.addInitScript(script, { runNow: opts?.runNow })
-      },
-      removeInitScript: async (id: string, opts?: { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts?.tab)
-        return await t.page.removeInitScript(id)
-      },
-      grantPermissions: async (permissions: string[], opts?: { tab?: BrowserPilotTab; origin?: string }) => {
-        const t = await getTab(opts?.tab)
-        await t.page.grantPermissions(permissions, opts?.origin)
-      },
-      emulate: async (opts: EmulateOptions & { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts.tab)
-        await t.page.emulate(opts)
-      },
-      screenshotWithLabels: async (opts?: { tab?: BrowserPilotTab; path?: string; maxLabels?: number }) => {
-        const t = await getTab(opts?.tab)
-        return await t.captureLabeledScreenshot(opts)
-      },
-      cleanHTML: async (opts?: { tab?: BrowserPilotTab; selector?: string; search?: string | RegExp; showDiffSinceLastCall?: boolean; includeStyles?: boolean }) => {
-        const t = await getTab(opts?.tab)
-        return await t.extractor.getCleanHTML(t.session, opts)
-      },
-      markdown: async (opts?: { tab?: BrowserPilotTab; search?: string | RegExp; showDiffSinceLastCall?: boolean }) => {
-        const t = await getTab(opts?.tab)
-        return await t.extractor.getPageMarkdown(t.session, opts)
-      },
-      inspect: async (target: string, opts?: { tab?: BrowserPilotTab; properties?: string[] }) => {
-        const t = await getTab(opts?.tab)
-        return (await t.extractor.inspectElement(t.session, t.snapshots, target, opts?.properties)).formatted
-      },
-      getLatestLogs: async (opts?: GetConsoleOptions & { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts?.tab)
-        return formatConsoleLogs(t.console.getLogs(opts))
-      },
-      getNetwork: async (opts?: GetNetworkOptions & { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts?.tab)
-        return formatNetworkEntries(t.network.getRequests(opts))
-      },
-      onRequest: async (cb: (req: unknown) => void, opts?: { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts?.tab)
-        return t.network.onRequest(cb)
-      },
-      onResponse: async (cb: (res: LiveNetworkResponse) => void, opts?: { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts?.tab)
-        return t.network.onResponse(cb)
-      },
-      route: async (
-        pattern: RouteUrlPattern,
-        handler: DynamicRouteHandler,
-        opts?: RouteOptions & { tab?: BrowserPilotTab },
-      ) => {
-        const t = await getTab(opts?.tab)
-        return await t.network.route(pattern, handler, opts)
-      },
-      unroute: async (patternOrId?: RouteUrlPattern, opts?: { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts?.tab)
-        return await t.network.unroute(patternOrId)
-      },
-      getStyles: async (target: string, opts?: { tab?: BrowserPilotTab; includeInherited?: boolean; computedProperties?: string[] }) => {
-        const t = await getTab(opts?.tab)
-        const styles = await t.styles.getStyles(target, t.snapshots, opts)
-        return formatStylesAsText(styles)
-      },
-      getReactInfo: async (target: string, opts?: { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts?.tab)
-        return await t.getReactInfo(target)
-      },
-      waitForPageLoad: async (opts?: { tab?: BrowserPilotTab; timeoutMs?: number }) => {
-        const t = await getTab(opts?.tab)
-        return await waitForPageLoad(t.session, opts)
-      },
-      waitForSelector: async (selector: string, opts?: { tab?: BrowserPilotTab; state?: WaitSelectorState; visible?: boolean; timeoutMs?: number; frame?: string }) => {
-        const t = await getTab(opts?.tab)
-        return await waitForSelector(t.session, selector, opts)
-      },
-      waitForText: async (text: string | RegExp, opts?: { tab?: BrowserPilotTab; timeoutMs?: number; frame?: string; gone?: boolean }) => {
-        const t = await getTab(opts?.tab)
-        return await waitForText(t.session, text, opts)
-      },
-      waitForUrl: async (pattern: string | RegExp, opts?: { tab?: BrowserPilotTab; timeoutMs?: number }) => {
-        const t = await getTab(opts?.tab)
-        return await waitForUrl(t.session, pattern, opts)
-      },
-      waitForResponse: async (opts: WaitForResponseOptions & { tab?: BrowserPilotTab }) => {
-        const t = await getTab(opts.tab)
-        return await t.network.waitForResponse(opts)
-      },
-      waitForFunction: async <T = unknown>(expression: string, opts?: { tab?: BrowserPilotTab; timeoutMs?: number; frame?: string }) => {
-        const t = await getTab(opts?.tab)
-        return await waitForFunction<T>(t.session, expression, opts)
-      },
-      waitForPopup: async (opts?: { action?: () => Promise<unknown>; timeoutMs?: number }) => {
-        return await this.waitForPopup({ ...opts, sessionId })
-      },
-      cdp: async (method: string, params?: Record<string, unknown>, tab?: BrowserPilotTab) => {
-        const t = await getTab(tab)
-        return await t.session.send(method, params)
-      },
-      getDebugger: async (tab?: BrowserPilotTab) => (await getTab(tab)).debugger,
-      getLiveEditor: async (tab?: BrowserPilotTab) => (await getTab(tab)).editor,
-      getRecorder: async (tab?: BrowserPilotTab) => (await getTab(tab)).recorder,
-      getPerformance: async (tab?: BrowserPilotTab) => (await getTab(tab)).performance,
-      downloads: {
-        configure: async (downloadDir?: string, tab?: BrowserPilotTab) => (await getTab(tab)).downloads.configure(downloadDir),
-        list: async (tab?: BrowserPilotTab) => (await getTab(tab)).downloads.list(),
-        waitFor: async (opts?: { timeoutMs?: number; filenamePattern?: string | RegExp; tab?: BrowserPilotTab }) =>
-          (await getTab(opts?.tab)).downloads.waitForDownload(opts),
-      },
-      actionRecorder: {
-        start: async (opts?: { maskPasswords?: boolean; tab?: BrowserPilotTab }) =>
-          (await getTab(opts?.tab)).actionRecorder.start(opts),
-        stop: async (tab?: BrowserPilotTab) => (await getTab(tab)).actionRecorder.stop(),
-        steps: async (tab?: BrowserPilotTab) => (await getTab(tab)).actionRecorder.getSteps(),
-        setAssertMode: async (enabled: boolean, tab?: BrowserPilotTab) =>
-          (await getTab(tab)).actionRecorder.setAssertMode(enabled),
-      },
-      trace: {
-        start: async (opts?: { title?: string; screenshots?: boolean; snapshots?: boolean; networkBodies?: boolean; tab?: BrowserPilotTab }) =>
-          (await getTab(opts?.tab)).trace.start(opts),
-        stop: async (opts?: { path?: string; format?: 'html' | 'json'; tab?: BrowserPilotTab }) =>
-          (await getTab(opts?.tab)).trace.stop(opts),
-        status: async (tab?: BrowserPilotTab) => (await getTab(tab)).trace.getStatus(),
-      },
-      createDemoVideo,
-    }
-
-    const context = vm.createContext(
-      helpers,
-      sandboxMode === 'restricted'
-        ? { codeGeneration: { strings: false, wasm: false } }
-        : undefined,
+      sessionId,
+      code,
+      options,
     )
-    const wrapped = `(async () => {\n${code}\n})()`
-
-    let savedTracePath: string | undefined
-    const finalizeAutoTrace = async () => {
-      const targetTab: BrowserPilotTab | null = autoTracedTab
-      if (options.tracePath && targetTab && targetTab.trace.isActive()) {
-        const stopped = await targetTab.trace.stop({ path: options.tracePath }).catch(() => null)
-        savedTracePath = stopped?.summary.path
-      }
-    }
-
-    try {
-      const script = new vm.Script(wrapped, { filename: `browserpilot-session-${sessionId}.js` })
-      const promise = script.runInContext(context, { timeout: timeoutMs }) as Promise<unknown>
-      const returnValue = await Promise.race([
-        promise,
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error(`Execution timed out after ${timeoutMs}ms`)), timeoutMs),
-        ),
-      ])
-
-      await finalizeAutoTrace()
-
-      const activeTabAfter = sess.activeTabId !== undefined ? this.tabs.get(sess.activeTabId) : trackedTab
-      const uncaughtBrowserErrors = activeTabAfter
-        ? activeTabAfter.console.getErrorsSince(activeTabAfter === trackedTab ? beforeErrorId : 0).map((e) => e.text)
-        : []
-
-      return {
-        stdout: logs.join('\n'),
-        returnValue,
-        durationMs: Date.now() - start,
-        uncaughtBrowserErrors,
-        ...(savedTracePath ? { tracePath: savedTracePath } : {}),
-      }
-    } catch (err) {
-      await finalizeAutoTrace()
-      return {
-        stdout: logs.join('\n'),
-        error: err instanceof Error ? err.stack || err.message : String(err),
-        durationMs: Date.now() - start,
-        uncaughtBrowserErrors: [],
-        ...(savedTracePath ? { tracePath: savedTracePath } : {}),
-      }
-    }
   }
 
   dispose(): void {

@@ -6,6 +6,33 @@ All notable changes to **BrowserPilot** (`browserpilot-cdp`) are documented in t
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-10
+
+### Added
+- **Silent Background Tab Opening & Foreground Activation (`packages/core/src/{transport,session-manager,session-sandbox}.ts`, `packages/extension/src/bg/{rpc,tabs}.ts`, `packages/server/src/{tools/navigation,cli/commands,cli/args}.ts`)**:
+  - Added `--background` (`active: false`, including Direct CDP `Target.createTarget({ background: true })`) and `--no-group` (explicitly skipping Chrome Tab Group creation even when `groupTabs: true`) across CLI `open`, MCP `browser_open_tab`, and sandbox `tabs.open(url?, { background, noGroup })`.
+  - Added strict machine-readable JSON output for `browserpilot open <url> --json` (`{"tabId", "url", "title"}`), new `browserpilot activate [<tabId>] [--tab <id>] [--url <substr>] [--json]` (alias `focus`), and sandbox `tabs.activate(tabOrId?)` + top-level `navigate(url, opts?)`.
+- **`browserpilot exec` Stdin & Direct Function `evaluate()` (`packages/server/src/cli/{args,daemon-browser}.ts`, `packages/core/src/{page-controller,session-sandbox}.ts`)**:
+  - Added multi-line stdin script support to `browserpilot exec` via `-`, `-f -` / `--file -`, or piped non-TTY stdin (`browserpilot exec --tab <id> - <<'JS'`).
+  - Upgraded both sandbox `evaluate(fnOrExpr, ...args)` and `tab.page.evaluate(fnOrExpr, ...args)` to accept direct JavaScript functions with serializable variadic arguments alongside string expressions, eliminating multi-layer shell quote escaping.
+- **Portal Dialog Empty-Scope Hints (`packages/core/src/snapshot.ts`)**:
+  - Added ARIA landmark fallback (`main` / `nav` / `dialog`) for `snapshot --scope` and actionable 1-line hints recommending `--scope "[role=dialog]"` when a scoped snapshot returns empty while a visible Portal modal/dialog (`[role="dialog"]`, `[aria-modal="true"]`, `dialog[open]`) is rendered outside the scope.
+
+### Changed
+- **Deduplicated & Suppressed `exec` Page Error Noise (`packages/server/src/tools/context.ts`, `packages/server/src/cli/daemon-browser.ts`)**:
+  - Deduplicated repeated page console/CSP errors with `(×N)` counts and truncated single entries to `<= 240` chars; collapsed page errors into a single summary line by default on successful `exec` runs, with `--verbose-errors` / `--console` (MCP `verboseErrors: true`) to expand the deduplicated list.
+- **Streamlined 4-Tab Chrome Side Panel UI & Ceramic Light Icon (`packages/extension/src/{sidepanel.*,sidepanel/*,popup.html,i18n.ts}`, `scripts/gen-icons.mjs`)**:
+  - Consolidated the Side Panel into 4 focused tabs (`对话 / Chat`, `动态 / Activity`, `快捷流 / Flows`, `设置 / Settings`) with unified custom popover dropdowns (`CustomSelect`) replacing native OS `<select>` menus, refined light/dark typography and contrast, collapsible resolved permission cards, and uninstalled optional ACP bridge filtering.
+  - Updated the Chrome extension icon to the Ceramic Light theme (`#111827` terminal mark with `#0D9488` spark on a frosted porcelain squircle).
+- **Modular Core/Extension Architecture & Skill Documentation (`packages/core/src/{snapshot-formatter,session-sandbox,page/frame-geometry}.ts`, `skills/browserpilot/{SKILL,REFERENCE}.md`)**:
+  - Extracted focused submodules across `core`, `extension`, and `server` (`spawn-args.ts`), added 3-OS `verify` matrix to `.github/workflows/publish.yml`, and updated `SKILL.md` / `REFERENCE.md` for all new CLI and sandbox capabilities.
+
+### Fixed
+- **Agent Ergonomics & Tab/Ref Consistency (`packages/core/src/{snapshot,session-sandbox}.ts`, `packages/server/src/cli/commands.ts`)**:
+  - Allowed `browserpilot close` to accept optional positional `<tabId>` or `--tab <id>` (falling back to the active attached tab), made sandbox `tabs.close(tabOrId)` and `tabs.use(tabOrIdOrUrl)` accept both tab objects and numeric IDs, and trimmed whitespace in `SnapshotEngine.getRef` for reliable ref/stale-ref handling (incorporating PR #2 fixes and review follow-ups).
+- **Cross-OS CI Test Stability (`packages/core/test/{agent-ergonomics,v02-capabilities}.test.ts`, `packages/extension/test/extension-e2e.test.ts`)**:
+  - Eliminated Windows/macOS timing races in `openTab` load ordering, virtual-scroll settling, and extension E2E polling assertions.
+
 ## [0.5.0] - 2026-11-29
 
 ### Added

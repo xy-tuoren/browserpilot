@@ -10,11 +10,68 @@ import type {
   ScrollUntilResult,
 } from './types.js'
 
+export type PageEvaluateExpression = string | ((...args: any[]) => unknown)
+
+export interface PageEvaluateOptions {
+  frame?: string
+  args?: unknown[]
+}
+
+export function isPlainObjectCrossRealm(val: unknown): val is Record<string, unknown> {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false
+  // Objects created inside vm.runInContext come from the sandbox realm,
+  // so their prototype is the VM's Object.prototype (whose own prototype is null).
+  const proto = Object.getPrototypeOf(val)
+  if (proto !== null && Object.getPrototypeOf(proto) !== null) return false
+  return Object.prototype.toString.call(val) === '[object Object]'
+}
+
+function normalizeFunctionSource(fnSource: string): string {
+  const trimmed = fnSource.trim()
+  if (/\{\s*\[native code\]\s*\}$/.test(trimmed)) {
+    throw new TypeError('evaluate() cannot serialize native or bound functions')
+  }
+  if (/^(?:async\s+)?function(?:\s|\*|\()/.test(trimmed)) return trimmed
+  if (trimmed.startsWith('(') || /^async\s*\(/.test(trimmed)) return trimmed
+  if (/^(?:async\s+)?[A-Za-z_$][\w$]*\s*=>/.test(trimmed)) return trimmed
+  const asyncMethod = /^async\s+([A-Za-z_$][\w$]*\s*\()/.exec(trimmed)
+  if (asyncMethod) return `async function ${trimmed.slice(trimmed.indexOf(asyncMethod[1]))}`
+  if (/^[A-Za-z_$][\w$]*\s*\(/.test(trimmed)) return `function ${trimmed}`
+  return trimmed
+}
+
+export function serializeEvaluateExpression(
+  expression: PageEvaluateExpression,
+  args?: unknown[],
+): string {
+  if (typeof expression === 'string') return expression
+  if (typeof expression === 'function') {
+    const fnSource = normalizeFunctionSource(expression.toString())
+    const serializedArgs = (args ?? []).map((arg, index) => {
+      if (arg === undefined) return 'undefined'
+      let json: string | undefined
+      try {
+        json = JSON.stringify(arg)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        throw new TypeError(`evaluate() argument at index ${index} is not JSON-serializable: ${msg}`)
+      }
+      if (json === undefined) {
+        throw new TypeError(`evaluate() argument at index ${index} is not JSON-serializable`)
+      }
+      return json
+    })
+    return `(${fnSource})(${serializedArgs.join(', ')})`
+  }
+  throw new TypeError('evaluate() requires a JavaScript expression string or function')
+}
+
 export async function evaluateInPage<T = unknown>(
   session: TabCDPSession,
-  expression: string,
-  options: { frame?: string } = {},
+  expression: PageEvaluateExpression,
+  options: PageEvaluateOptions = {},
 ): Promise<T> {
+  const serialized = serializeEvaluateExpression(expression, options.args)
   let sessionId: string | undefined
   let contextId: number | undefined
   if (options.frame) {
@@ -24,7 +81,7 @@ export async function evaluateInPage<T = unknown>(
     contextId = frameCtx.contextId
   }
   const evalParams: Record<string, unknown> = {
-    expression,
+    expression: serialized,
     awaitPromise: true,
     returnByValue: true,
     userGesture: true,
@@ -67,10 +124,14 @@ const PROBE_TARGET_SCROLL_FN = `function(horizontal) {
       const canX = maxX > 1 && /(auto|scroll|overlay)/.test(st.overflowX);
       if ((horizontal && canX) || (!horizontal && canY) || (!horizontal && !canY && canX) || (horizontal && !canX && canY)) {
         const r = cur.getBoundingClientRect();
+        const visLeft = Math.max(0, r.left);
+        const visTop = Math.max(0, r.top);
+        const visW = Math.max(0, Math.min(r.right, vw) - visLeft);
+        const visH = Math.max(0, Math.min(r.bottom, vh) - visTop);
         const id = cur.id ? '#' + cur.id : '';
         return {
-          x: Math.round(r.left + r.width / 2),
-          y: Math.round(r.top + r.height / 2),
+          x: Math.round(visW > 0 ? visLeft + visW / 2 : r.left + r.width / 2),
+          y: Math.round(visH > 0 ? visTop + visH / 2 : r.top + r.height / 2),
           scrollX: Math.round(cur.scrollLeft),
           scrollY: Math.round(cur.scrollTop),
           maxScrollX: Math.round(maxX),
@@ -93,6 +154,34 @@ const PROBE_TARGET_SCROLL_FN = `function(horizontal) {
     maxScrollY: Math.round(docMaxY),
     container: 'window',
   };
+}`
+
+const FALLBACK_SCROLL_TARGET_FN = `async function(horizontal, dx, dy) {
+  const doc = this.ownerDocument || document;
+  const win = doc.defaultView || window;
+  let cur = this;
+  let scroller = null;
+  while (cur && cur !== doc.body && cur !== doc.documentElement) {
+    const maxY = Math.max(0, (cur.scrollHeight || 0) - (cur.clientHeight || 0));
+    const maxX = Math.max(0, (cur.scrollWidth || 0) - (cur.clientWidth || 0));
+    if (maxY > 1 || maxX > 1) {
+      const st = win.getComputedStyle(cur);
+      const canY = maxY > 1 && /(auto|scroll|overlay)/.test(st.overflowY);
+      const canX = maxX > 1 && /(auto|scroll|overlay)/.test(st.overflowX);
+      if ((horizontal && canX) || (!horizontal && canY) || (!horizontal && !canY && canX) || (horizontal && !canX && canY)) {
+        scroller = cur;
+        break;
+      }
+    }
+    cur = cur.parentElement;
+  }
+  if (scroller) {
+    scroller.scrollBy({ left: dx, top: dy, behavior: 'instant' });
+  } else {
+    win.scrollBy({ left: dx, top: dy, behavior: 'instant' });
+  }
+  await new Promise((r) => win.requestAnimationFrame(() => win.requestAnimationFrame(r)));
+  return true;
 }`
 
 export async function probeAndScrollPage(
@@ -207,6 +296,15 @@ export async function probeAndScrollPage(
     return res?.result?.value ?? null
   }
 
+  const canScrollFurther = (m: ScrollContainerMetrics): boolean =>
+    (dy > 0 && m.scrollY < m.maxScrollY - 1) ||
+    (dy < 0 && m.scrollY > 1) ||
+    (dx > 0 && m.scrollX < m.maxScrollX - 1) ||
+    (dx < 0 && m.scrollX > 1)
+
+  const hasMoved = (a: ScrollContainerMetrics, b: ScrollContainerMetrics): boolean =>
+    a.scrollY !== b.scrollY || a.scrollX !== b.scrollX
+
   let before: ScrollContainerMetrics
   let after: ScrollContainerMetrics
   if (options.target) {
@@ -214,10 +312,32 @@ export async function probeAndScrollPage(
     try {
       before = (await probeTargetScrollContainer(el)) ?? (await probeMainScrollContainer())
       if (dx !== 0 || dy !== 0) {
-        await deps.wheel(dx, dy, el.center)
+        await deps.wheel(dx, dy, { x: before.x || el.center.x, y: before.y || el.center.y })
         if (settleMs > 0) await sleep(settleMs)
       }
       after = (await probeTargetScrollContainer(el)) ?? (await probeMainScrollContainer())
+      if ((dx !== 0 || dy !== 0) && !hasMoved(before, after) && canScrollFurther(before)) {
+        for (let retry = 0; retry < 2 && !hasMoved(before, after); retry++) {
+          await sleep(70)
+          after = (await probeTargetScrollContainer(el)) ?? (await probeMainScrollContainer())
+        }
+        if (!hasMoved(before, after)) {
+          await deps.session
+            .send(
+              'Runtime.callFunctionOn',
+              {
+                objectId: el.objectId,
+                arguments: [{ value: isHorizontal }, { value: dx }, { value: dy }],
+                awaitPromise: true,
+                returnByValue: true,
+                functionDeclaration: FALLBACK_SCROLL_TARGET_FN,
+              },
+              { sessionId: el.sessionId },
+            )
+            .catch(() => null)
+          after = (await probeTargetScrollContainer(el)) ?? (await probeMainScrollContainer())
+        }
+      }
     } finally {
       releaseResolvedElement(deps.session, el)
     }
@@ -226,6 +346,40 @@ export async function probeAndScrollPage(
     await deps.wheel(dx, dy, { x: before.x, y: before.y })
     if (settleMs > 0) await sleep(settleMs)
     after = await probeMainScrollContainer()
+    if ((dx !== 0 || dy !== 0) && !hasMoved(before, after) && canScrollFurther(before)) {
+      for (let retry = 0; retry < 2 && !hasMoved(before, after); retry++) {
+        await sleep(70)
+        after = await probeMainScrollContainer()
+      }
+      if (!hasMoved(before, after)) {
+        await deps
+          .evaluate(
+            `(async () => {
+              const containerName = ${JSON.stringify(before.container)};
+              if (containerName === 'window') {
+                window.scrollBy({ left: ${dx}, top: ${dy}, behavior: 'instant' });
+              } else {
+                const el = document.elementFromPoint(${before.x}, ${before.y});
+                let cur = el;
+                while (cur && cur !== document.body && cur !== document.documentElement) {
+                  if (cur.scrollHeight > cur.clientHeight + 1 || cur.scrollWidth > cur.clientWidth + 1) {
+                    const st = getComputedStyle(cur);
+                    if (/(auto|scroll|overlay)/.test(st.overflowY) || /(auto|scroll|overlay)/.test(st.overflowX)) {
+                      cur.scrollBy({ left: ${dx}, top: ${dy}, behavior: 'instant' });
+                      break;
+                    }
+                  }
+                  cur = cur.parentElement;
+                }
+              }
+              await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+              return true;
+            })()`,
+          )
+          .catch(() => false)
+        after = await probeMainScrollContainer()
+      }
+    }
   }
 
   const percentY = after.maxScrollY > 0 ? Math.min(100, Math.round((after.scrollY / after.maxScrollY) * 100)) : 100

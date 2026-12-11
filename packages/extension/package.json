@@ -1,15 +1,17 @@
 {
   "name": "@browserpilot/extension",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "type": "module",
   "dependencies": {
-    "@browserpilot/protocol": "workspace:*"
+    "@browserpilot/protocol": "workspace:*",
+    "preact": "^11.3.0"
   },
   "devDependencies": {
     "@browserpilot/core": "workspace:*",
     "@types/chrome": "^0.0.310",
     "@types/ws": "^8.5.14",
+    "happy-dom": "^21.0.4",
     "ws": "^8.18.0"
   },
   "scripts": {

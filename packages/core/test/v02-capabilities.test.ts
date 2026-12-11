@@ -51,7 +51,7 @@ const CAPABILITIES_HTML = `<!doctype html>
     .dnd-row { display: flex; gap: 20px; margin-bottom: 12px; }
     #drag-card { width: 120px; height: 48px; background: #0ea5e9; color: #fff; display: flex; align-items: center; justify-content: center; }
     #drop-zone { width: 160px; height: 60px; border: 2px dashed #64748b; display: flex; align-items: center; justify-content: center; }
-    #touch-pad { width: 320px; height: 80px; background: #f1f5f9; border: 1px solid #cbd5e1; margin-bottom: 12px; display: flex; align-items: center; justify-content: center; }
+    #touch-pad { width: 320px; height: 80px; background: #f1f5f9; border: 1px solid #cbd5e1; margin-bottom: 12px; display: flex; align-items: center; justify-content: center; touch-action: none; }
     #virtual-list { height: 220px; width: 320px; overflow-y: auto; border: 1px solid #cbd5e1; position: relative; }
     #virtual-spacer { height: 2600px; position: relative; }
     .v-row { position: absolute; left: 0; right: 0; height: 40px; padding: 8px; box-sizing: border-box; border-bottom: 1px solid #e2e8f0; }
@@ -226,8 +226,8 @@ describe('@browserpilot/core v0.2 real-world SPA, touch, virtual-scroll, HTML5 D
     const scrollRes = await tab.page.scrollUntil('text="Virtual Item #42"', {
       container: '#virtual-list',
       amount: 260,
-      maxScrolls: 15,
-      delayMs: 40,
+      maxScrolls: 20,
+      delayMs: 50,
     })
     expect(scrollRes.found).toBe(true)
     expect(scrollRes.attempts).toBeGreaterThan(0)

@@ -30,6 +30,8 @@ await esbuild.build({
   format: 'esm',
   platform: 'browser',
   target: ['chrome120'],
+  jsx: 'automatic',
+  jsxImportSource: 'preact',
   sourcemap,
   define,
 })
@@ -49,10 +51,11 @@ await esbuild.build({
   define,
 })
 
-// Copy manifest, HTML pages, and icons
+// Copy manifest, HTML pages, CSS, and icons
 await fs.copyFile(path.join(root, 'manifest.json'), path.join(distDir, 'manifest.json'))
 await fs.copyFile(path.join(root, 'src/popup.html'), path.join(distDir, 'popup.html'))
 await fs.copyFile(path.join(root, 'src/sidepanel.html'), path.join(distDir, 'sidepanel.html'))
+await fs.copyFile(path.join(root, 'src/sidepanel.css'), path.join(distDir, 'sidepanel.css'))
 
 for (const size of [16, 32, 48, 128]) {
   await fs.copyFile(

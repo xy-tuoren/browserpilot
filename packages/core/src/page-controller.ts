@@ -18,6 +18,7 @@ import {
   getPageCookies,
   getWebStorage,
   grantBrowserPermissions,
+  isPlainObjectCrossRealm,
   PageInitScriptRegistry,
   probeAndScrollPage,
   readPageClipboard,
@@ -27,6 +28,8 @@ import {
   setPageViewport,
   setWebStorage,
   writePageClipboard,
+  type PageEvaluateExpression,
+  type PageEvaluateOptions,
 } from './page/context.js'
 import {
   fillElement,
@@ -842,8 +845,42 @@ export class PageController {
     )
   }
 
-  evaluate<T = unknown>(expression: string, options: { frame?: string } = {}): Promise<T> {
-    return evaluateInPage<T>(this.session, expression, options)
+  evaluate<T = unknown>(
+    expression: PageEvaluateExpression,
+    ...rest: unknown[]
+  ): Promise<T> {
+    if (typeof expression === 'function') {
+      if (rest.length === 0) {
+        return evaluateInPage<T>(this.session, expression, {})
+      }
+      const last = rest[rest.length - 1]
+      const isPageEvalOpts = (val: unknown, allowSingleFrame: boolean): val is PageEvaluateOptions => {
+        if (!isPlainObjectCrossRealm(val)) return false
+        const keys = Object.keys(val)
+        if (keys.length === 0) return allowSingleFrame
+        if (!keys.every((k) => k === 'frame' || k === 'args')) return false
+        if ('frame' in val && typeof val.frame !== 'string' && val.frame !== undefined) return false
+        if ('args' in val && !Array.isArray(val.args) && val.args !== undefined) return false
+        return 'args' in val || allowSingleFrame
+      }
+      // Single explicit `{ frame, args }` object from internal callers (`helpers.evaluate`)
+      if (rest.length === 1 && isPageEvalOpts(last, expression.length === 0)) {
+        return evaluateInPage<T>(this.session, expression, last)
+      }
+      // Variadic `page.evaluate(fn, arg1, arg2, ..., { frame })` when trailing arg exceeds fn.length
+      if (rest.length > expression.length && isPageEvalOpts(last, true)) {
+        return evaluateInPage<T>(this.session, expression, {
+          frame: last.frame,
+          args: last.args ?? rest.slice(0, -1),
+        })
+      }
+      return evaluateInPage<T>(this.session, expression, { args: rest })
+    }
+    return evaluateInPage<T>(
+      this.session,
+      expression,
+      (rest[0] as PageEvaluateOptions | undefined) ?? {},
+    )
   }
 
   // ============================================================================

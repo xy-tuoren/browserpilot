@@ -29,11 +29,13 @@ export interface CreateTabOptions {
   active?: boolean
   tabGroup?: string
   tabGroupColor?: TabGroupColor
+  noGroup?: boolean
 }
 
 export interface AttachTabOptions {
   tabGroup?: string
   tabGroupColor?: TabGroupColor
+  noGroup?: boolean
 }
 
 export interface CDPTransport {
@@ -442,7 +444,10 @@ export class DirectCDPTransport implements CDPTransport {
 
   async createTab(options?: CreateTabOptions): Promise<TabInfo> {
     const url = options?.url || 'about:blank'
-    const { targetId } = await this.sendRaw<{ targetId: string }>('Target.createTarget', { url })
+    const { targetId } = await this.sendRaw<{ targetId: string }>('Target.createTarget', {
+      url,
+      ...(options?.active === false ? { background: true } : {}),
+    })
     let tabId = this.tabIdByTargetId.get(targetId)
     let rec = tabId !== undefined ? this.targetsByTabId.get(tabId) : undefined
     if (tabId === undefined || !rec) {

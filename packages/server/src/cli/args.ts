@@ -86,6 +86,10 @@ const BOOLEAN_FLAGS = new Set([
   'ignore-cache',
   'no-extension',
   'no-background',
+  'background',
+  'no-group',
+  'verbose-errors',
+  'console',
   'no-screenshots',
   'no-snapshots',
   'no-network-bodies',
@@ -121,7 +125,7 @@ export function parseFlags(argv: string[]): { positional: string[]; flags: CliFl
       } else {
         const key = arg.slice(2)
         const next = argv[i + 1]
-        if (!BOOLEAN_FLAGS.has(key) && next && !next.startsWith('-')) {
+        if (!BOOLEAN_FLAGS.has(key) && next && (next === '-' || !next.startsWith('-'))) {
           flags[key] = next
           i++
         } else {
@@ -131,7 +135,7 @@ export function parseFlags(argv: string[]): { positional: string[]; flags: CliFl
     } else if (arg.startsWith('-') && arg.length === 2) {
       const key = arg.slice(1)
       const next = argv[i + 1]
-      if (key !== 'i' && key !== 'h' && key !== 'v' && next && !next.startsWith('-')) {
+      if (key !== 'i' && key !== 'h' && key !== 'v' && next && (next === '-' || !next.startsWith('-'))) {
         flags[key] = next
         i++
       } else {
@@ -189,7 +193,7 @@ Usage:
 Stateful Sessions, Replay, Codegen & Visual Trace:
   browserpilot session new [--tab-group <name>] [--tab-group-color <color>]
   browserpilot session list | update <id> [--tab-group <name>] [--tab-group-color <color>] | reset <id> | close <id>
-  browserpilot exec -s <id> -e '<js>' | -f <script.js> [--restricted-sandbox] [--timeout <ms>] [--trace <report.html>]
+  browserpilot exec [-s <id>] [-e '<js>' | -f <script.js|-> | -] [--verbose-errors|--console] [--restricted-sandbox] [--timeout <ms>] [--trace <report.html>]
   browserpilot run <flow.json> [--headless] [--cdp <url>] [--trace [report.html]] [--open] [--tab <id>]
   browserpilot codegen [url] [--format playwright|browserpilot|skill|batch] [-o <file>] [--duration <sec>] [--tab <id>]
   browserpilot trace <start|stop|status|open> [path] [--title <str>] [--open] [--json] [--tab <id>]
@@ -206,9 +210,10 @@ Direct Quick Commands:
   browserpilot shortcut <list|save|get|run|delete> [name] [flow.json] [--code <js>] [--desc <str>]
   browserpilot schedule <list|add|remove|run-now> [name] [--every 30m] [--flow <path>] [--shortcut <name>] [--code <js>] [--agent-prompt "<prompt>"] [--agent <id>] [--headed]
   browserpilot memory <list|get|set|delete|clear> [domain] [key] [value] [--note <str>]
-  browserpilot open <url> [--tab-group <name>]
-  browserpilot close <tabId>
-  browserpilot navigate <url> [--tab <id>]
+  browserpilot open <url> [--background] [--no-group] [--tab-group <name>] [--json]
+  browserpilot activate [<tabId>] [--tab <id>] [--url <substr>] [--json]
+  browserpilot close [<tabId>] [--tab <id>]
+  browserpilot navigate|goto <url> [--tab <id>]
   browserpilot back | forward | reload [--ignore-cache] [--tab <id>]
   browserpilot snapshot [-i|--interactive] [--viewport] [--max-chars <N>] [--wrap-untrusted] [--tab <id>] [--search <regex>] [--scope <css>] [--frame <frame>] [--full]
   browserpilot markdown [--search <regex>] [--wrap-untrusted] [--full] [--tab <id>]

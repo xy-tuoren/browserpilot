@@ -187,16 +187,38 @@ export async function runSessionCommand(
   throw new Error(`Unknown session subcommand: ${sub}`)
 }
 
+export async function readStdinText(): Promise<string> {
+  const chunks: Buffer[] = []
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk)
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
 export async function runExecCommand(
   client: DaemonClient,
   flags: CliFlags,
   opts: { sessionId?: string; tabId?: number; clientId?: string; tabGroup?: string; tabGroupColor?: TabGroupColor },
+  positional: string[] = ['exec'],
+  io?: { isStdinTTY?: boolean; readStdin?: () => Promise<string> },
 ): Promise<void> {
   let code = typeof flags.e === 'string' ? flags.e : ''
-  if (!code && typeof flags.f === 'string') {
-    code = await fs.readFile(path.resolve(flags.f), 'utf8')
+  const fileFlag = typeof flags.f === 'string' ? flags.f : typeof flags.file === 'string' ? flags.file : undefined
+  const wantsDashPositional = positional.slice(1).includes('-')
+  const isStdinTTY = io?.isStdinTTY ?? Boolean(process.stdin.isTTY)
+  const readStdin = io?.readStdin ?? readStdinText
+
+  if (!code && fileFlag === '-') {
+    code = await readStdin()
+  } else if (!code && fileFlag) {
+    code = await fs.readFile(path.resolve(fileFlag), 'utf8')
+  } else if (!code && (wantsDashPositional || !isStdinTTY)) {
+    code = await readStdin()
   }
-  if (!code) throw new Error('Provide code with -e "<js>" or -f <file>')
+
+  if (!code.trim()) {
+    throw new Error('Provide code with -e "<js>", -f <file|->, "-", or pipe via stdin')
+  }
   const res = await client.callTool('browser_exec', {
     code,
     sessionId: opts.sessionId ?? '1',
@@ -207,6 +229,7 @@ export async function runExecCommand(
     timeoutMs: typeof flags.timeout === 'string' ? Number(flags.timeout) : undefined,
     tracePath: typeof flags.trace === 'string' ? flags.trace : undefined,
     sandboxMode: flags['restricted-sandbox'] ? 'restricted' : undefined,
+    ...(flags['verbose-errors'] || flags.console ? { verboseErrors: true } : {}),
   })
   printToolOutput(res)
 }

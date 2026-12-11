@@ -270,7 +270,7 @@ function assertCurrentAttachment(record: AttachedTabRecord): void {
 
 async function resumeAttachedTab(
   record: AttachedTabRecord,
-  options?: { tabGroup?: string; tabGroupColor?: TabGroupColor },
+  options?: { tabGroup?: string; tabGroupColor?: TabGroupColor; noGroup?: boolean },
 ): Promise<AttachedTabRecord> {
   const { tabId } = record
   await assertTabAllowed(tabId)
@@ -288,7 +288,7 @@ async function resumeAttachedTab(
     record.needsChildTargetRecovery = false
   }
 
-  const requestedGroup = options?.tabGroup?.trim() || undefined
+  const requestedGroup = options?.noGroup ? undefined : options?.tabGroup?.trim() || undefined
   if (
     bgState.config.groupTabs &&
     requestedGroup &&
@@ -340,7 +340,7 @@ async function resumeAttachedTab(
 
 export async function ensureAttached(
   tabId: number,
-  options?: { tabGroup?: string; tabGroupColor?: TabGroupColor },
+  options?: { tabGroup?: string; tabGroupColor?: TabGroupColor; noGroup?: boolean },
 ): Promise<AttachedTabRecord> {
   await bgState.workerReady
   if (bgState.config.paused) {
@@ -376,10 +376,11 @@ export async function ensureAttached(
     }
 
     const alreadyInUserGroup = tab.groupId !== undefined && tab.groupId >= 0
-    const explicitGroup = options?.tabGroup?.trim() || undefined
-    const effectiveTabGroup =
-      explicitGroup ??
-      (bgState.config.groupTabs && !alreadyInUserGroup && !tab.pinned ? DEFAULT_TAB_GROUP_TITLE : undefined)
+    const explicitGroup = options?.noGroup ? undefined : options?.tabGroup?.trim() || undefined
+    const effectiveTabGroup = options?.noGroup
+      ? undefined
+      : explicitGroup ??
+        (bgState.config.groupTabs && !alreadyInUserGroup && !tab.pinned ? DEFAULT_TAB_GROUP_TITLE : undefined)
 
     const now = Date.now()
     const rec: AttachedTabRecord = {

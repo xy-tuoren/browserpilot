@@ -1,8 +1,23 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { DaemonClient } from '../client.js'
+import { getBrowserPilotHomeDir } from '../config.js'
 import { parseWorkflowPayload } from './replay.js'
 import { parseRect, printToolOutput, type CliFlags } from './args.js'
+
+function defaultCapturePath(filename: string): string {
+  return path.join(getBrowserPilotHomeDir(), 'shots', filename)
+}
+
+function parseOpenFallbackMeta(text: string): Record<string, unknown> {
+  const m = /Opened and attached tab \[(\d+)\]:\s*(\S+)(?:\s+\("(.*)"\))?/.exec(text)
+  if (!m) return { text }
+  return {
+    tabId: Number(m[1]),
+    url: m[2],
+    title: m[3] ?? '',
+  }
+}
 
 export async function runDirectToolShortcutCommand(
   client: DaemonClient,
@@ -173,19 +188,86 @@ export async function runDirectToolShortcutCommand(
     case 'frames':
       printToolOutput(await callTool('browser_frames', { tabId, sessionId, clientId }))
       return
-    case 'open':
-      printToolOutput(
-        await callTool('browser_open_tab', {
-          url: positional[1] || 'about:blank',
-          tabGroup: typeof flags['tab-group'] === 'string' ? flags['tab-group'] : undefined,
-          sessionId,
-          clientId,
-        }),
-      )
+    case 'open': {
+      const noGroup = Boolean(flags['no-group'])
+      const background = Boolean(flags.background)
+      const res = await callTool('browser_open_tab', {
+        url: positional[1] || 'about:blank',
+        ...(background ? { active: false, background: true } : {}),
+        ...(noGroup ? { noGroup: true, tabGroup: undefined, tabGroupColor: undefined } : {}),
+        ...(!noGroup && typeof flags['tab-group'] === 'string' ? { tabGroup: flags['tab-group'] } : {}),
+        sessionId,
+        clientId,
+      })
+      if (flags.json) {
+        if (res.isError) {
+          const msg = res.content.find((c) => c.type === 'text')?.text ?? 'Failed to open tab'
+          console.log(JSON.stringify({ error: msg }))
+          process.exitCode = 1
+          return
+        }
+        const payload = res.meta ?? parseOpenFallbackMeta(res.content.find((c) => c.type === 'text')?.text ?? '')
+        console.log(JSON.stringify(payload))
+        return
+      }
+      printToolOutput(res)
       return
-    case 'close':
-      printToolOutput(await callTool('browser_close_tab', { tabId: Number(positional[1]) }))
+    }
+    case 'activate':
+    case 'focus': {
+      const rawPos = positional[1]?.trim()
+      const urlFlag = typeof flags.url === 'string' ? flags.url : undefined
+      let targetTabId: number | undefined = tabId
+      let urlContains = urlFlag
+      if (rawPos !== undefined && rawPos !== '') {
+        const asNum = Number(rawPos)
+        if (Number.isInteger(asNum) && asNum >= 0) {
+          targetTabId = asNum
+        } else if (!urlContains) {
+          urlContains = rawPos
+        }
+      }
+      if (targetTabId === undefined && !urlContains) {
+        throw new Error('Usage: browserpilot activate <tabId> (or --tab <id> / --url <substr>)')
+      }
+      if (targetTabId !== undefined && (!Number.isInteger(targetTabId) || targetTabId < 0)) {
+        throw new Error(`Invalid tabId: "${String(flags.tab ?? rawPos ?? targetTabId)}"`)
+      }
+      const res = await callTool('browser_select_tab', {
+        ...(targetTabId !== undefined ? { tabId: targetTabId } : {}),
+        ...(urlContains ? { urlContains } : {}),
+        sessionId,
+        clientId,
+      })
+      if (flags.json) {
+        if (res.isError) {
+          const msg = res.content.find((c) => c.type === 'text')?.text ?? 'Failed to activate tab'
+          console.log(JSON.stringify({ error: msg }))
+          process.exitCode = 1
+          return
+        }
+        console.log(JSON.stringify(res.meta ?? { tabId: targetTabId }))
+        return
+      }
+      printToolOutput(res)
       return
+    }
+    case 'close': {
+      const rawTab = positional[1]?.trim()
+      const explicitTab = rawTab !== undefined ? Number(rawTab) : undefined
+      if (rawTab !== undefined && (rawTab === '' || !Number.isInteger(explicitTab) || explicitTab! < 0)) {
+        throw new Error(`Invalid tabId: "${positional[1]}"`)
+      }
+      const closeTabId = explicitTab !== undefined ? explicitTab : tabId
+      if (closeTabId === undefined) {
+        throw new Error('Usage: browserpilot close <tabId> (or browserpilot close --tab <id>)')
+      }
+      if (!Number.isInteger(closeTabId) || closeTabId < 0) {
+        throw new Error(`Invalid tabId: "${String(flags.tab ?? closeTabId)}"`)
+      }
+      printToolOutput(await callTool('browser_close_tab', { tabId: closeTabId }))
+      return
+    }
     case 'navigate':
     case 'goto':
       printToolOutput(await callTool('browser_navigate', { url: positional[1], tabId, sessionId }))
@@ -424,7 +506,7 @@ export async function runDirectToolShortcutCommand(
     case 'pdf':
       printToolOutput(
         await callTool('browser_pdf', {
-          path: positional[1] || `browserpilot-page-${Date.now()}.pdf`,
+          path: positional[1] || defaultCapturePath(`browserpilot-page-${Date.now()}.pdf`),
           landscape: Boolean(flags.landscape),
           printBackground: flags['no-background'] ? false : true,
           scale: typeof flags.scale === 'string' ? Number(flags.scale) : undefined,
@@ -581,7 +663,7 @@ export async function runDirectToolShortcutCommand(
       const clipRect = parseRect(flags.clip)
       printToolOutput(
         await callTool('browser_screenshot', {
-          path: positional[1] || `browserpilot-shot-${Date.now()}.png`,
+          path: positional[1] || defaultCapturePath(`browserpilot-shot-${Date.now()}.png`),
           fullPage: Boolean(flags['full-page']),
           grid: Boolean(flags.grid),
           gridStep: typeof flags['grid-step'] === 'string' ? Number(flags['grid-step']) : undefined,
@@ -599,7 +681,7 @@ export async function runDirectToolShortcutCommand(
     case 'labeled-screenshot':
       printToolOutput(
         await callTool('browser_labeled_screenshot', {
-          path: positional[1] || `browserpilot-som-${Date.now()}.png`,
+          path: positional[1] || defaultCapturePath(`browserpilot-som-${Date.now()}.png`),
           tabId,
           sessionId,
         }),

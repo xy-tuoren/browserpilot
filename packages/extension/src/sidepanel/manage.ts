@@ -14,57 +14,10 @@ interface ShortcutItem {
   code?: string
 }
 
-interface ScheduleRunRecord {
-  ranAt: number
-  status: 'ok' | 'error'
-  durationMs: number
-  output?: string
-  error?: string
-}
-
-interface ScheduleItem {
-  id: string
-  name: string
-  every: string
-  shortcut?: string
-  flowPath?: string
-  code?: string
-  agentPrompt?: string
-  agentId?: string
-  enabled: boolean
-  runCount: number
-  lastRunAt?: number
-  lastDurationMs?: number
-  lastStatus?: 'ok' | 'error'
-  lastError?: string
-  lastOutput?: string
-  recentRuns?: ScheduleRunRecord[]
-}
-
-interface MemoryItem {
-  value: string
-  note?: string
-  updatedAt: number
-}
-
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T | null
 
 function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-}
-
-function fmtShortTime(ts?: number): string {
-  if (!ts) return ''
-  try {
-    return new Date(ts).toLocaleString([], {
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    })
-  } catch {
-    return ''
-  }
 }
 
 function parseArgsInput(raw: string): string[] {
@@ -90,58 +43,39 @@ function parseArgsInput(raw: string): string[] {
 }
 
 /**
- * Side Panel visual manager for Saved Shortcuts, Daemon Recurring Schedules
- * (including scheduled local CLI Agent tasks with persisted run output history),
- * Local-First Site Memory, and Local CLI Agent adapters (with live connectivity tests).
+ * Side Panel manager for Saved Shortcuts (Flows tab) and Local/Custom CLI Agents
+ * (inside Settings -> Local & Custom Agents drawer).
  */
 export class SidePanelWorkflowsController {
   private lang: ExtensionLanguage = 'zh'
-  private subTab: 'shortcuts' | 'schedules' | 'memory' | 'agents' = 'shortcuts'
   private initialized = false
-  private currentDomain = ''
-  private getAgents: () => DetectedAgentInfo[]
   private onShortcutsChanged?: () => void
   private onAgentsChanged?: () => void
+  private onOpenRecorder?: () => void
 
   constructor(
-    getAgents: () => DetectedAgentInfo[],
     onShortcutsChanged?: () => void,
     onAgentsChanged?: () => void,
+    onOpenRecorder?: () => void,
   ) {
-    this.getAgents = getAgents
     this.onShortcutsChanged = onShortcutsChanged
     this.onAgentsChanged = onAgentsChanged
+    this.onOpenRecorder = onOpenRecorder
   }
 
   init(): void {
     if (this.initialized) return
     this.initialized = true
 
-    $('wf-sub-shortcuts').addEventListener('click', () => {
-      this.subTab = 'shortcuts'
-      void this.refresh()
-    })
-    $('wf-sub-schedules').addEventListener('click', () => {
-      this.subTab = 'schedules'
-      void this.refresh()
-    })
-    $('wf-sub-memory').addEventListener('click', () => {
-      this.subTab = 'memory'
-      void this.refresh()
-    })
-    $('wf-sub-agents').addEventListener('click', () => {
-      this.subTab = 'agents'
-      void this.refresh()
+    $('wf-agent-add')?.addEventListener('click', () => {
+      void this.handleAddAgent()
     })
 
-    $('wf-sched-add').addEventListener('click', () => {
-      void this.handleAddSchedule()
-    })
-    $('wf-mem-add').addEventListener('click', () => {
-      void this.handleAddMemory()
-    })
-    $('wf-agent-add').addEventListener('click', () => {
-      void this.handleAddAgent()
+    $('sec-agents-drawer')?.addEventListener('toggle', (ev) => {
+      const details = ev.currentTarget as HTMLDetailsElement
+      if (details.open) {
+        void this.refreshAgents()
+      }
     })
   }
 
@@ -150,8 +84,8 @@ export class SidePanelWorkflowsController {
     this.renderLabels()
   }
 
-  private setFormError(id: 'wf-sched-error' | 'wf-mem-error' | 'wf-agent-error', message: string): void {
-    const el = $(id)
+  private setFormError(message: string): void {
+    const el = $('wf-agent-error')
     if (!el) return
     if (message) {
       el.textContent = message
@@ -164,67 +98,38 @@ export class SidePanelWorkflowsController {
 
   private renderLabels(): void {
     const t = MESSAGES[this.lang]
-    $('wf-sub-shortcuts').textContent = t.wfShortcuts
-    $('wf-sub-schedules').textContent = t.wfSchedules
-    $('wf-sub-memory').textContent = t.wfMemory
-    $('wf-sub-agents').textContent = t.wfAgents
-    $('wf-sub-shortcuts').classList.toggle('active-pill', this.subTab === 'shortcuts')
-    $('wf-sub-schedules').classList.toggle('active-pill', this.subTab === 'schedules')
-    $('wf-sub-memory').classList.toggle('active-pill', this.subTab === 'memory')
-    $('wf-sub-agents').classList.toggle('active-pill', this.subTab === 'agents')
-
-    $('wf-shortcuts-pane').style.display = this.subTab === 'shortcuts' ? '' : 'none'
-    $('wf-schedules-pane').style.display = this.subTab === 'schedules' ? '' : 'none'
-    $('wf-memory-pane').style.display = this.subTab === 'memory' ? '' : 'none'
-    $('wf-agents-pane').style.display = this.subTab === 'agents' ? '' : 'none'
-
-    $('wf-sched-heading').textContent = t.wfAddSchedule
-    $<HTMLInputElement>('wf-sched-name').placeholder = t.wfSchedNamePh
-    $<HTMLInputElement>('wf-sched-every').placeholder = t.wfSchedEveryPh
-    $<HTMLInputElement>('wf-sched-prompt').placeholder = t.wfSchedPromptPh
-    $('wf-sched-add').textContent = t.addDomain
-
-    $('wf-mem-heading').textContent = `${t.wfAddMemory}${this.currentDomain ? ` (${this.currentDomain})` : ''}`
-    $<HTMLInputElement>('wf-mem-key').placeholder = t.wfMemKeyPh
-    $<HTMLInputElement>('wf-mem-val').placeholder = t.wfMemValPh
-    $('wf-mem-add').textContent = t.addDomain
-
-    $('wf-agent-heading').textContent = t.wfAddAgent
-    $<HTMLInputElement>('wf-agent-id').placeholder = t.wfAgentIdPh
-    $<HTMLInputElement>('wf-agent-name').placeholder = t.wfAgentNamePh
-    $<HTMLInputElement>('wf-agent-cmd').placeholder = t.wfAgentCmdPh
-    $<HTMLInputElement>('wf-agent-args').placeholder = t.wfAgentArgsPh
-    $('wf-agent-add').textContent = t.addDomain
+    const heading = $('wf-agent-heading')
+    if (heading) heading.textContent = t.wfAddAgent
+    const idEl = $<HTMLInputElement>('wf-agent-id')
+    if (idEl) idEl.placeholder = t.wfAgentIdPh
+    const nameEl = $<HTMLInputElement>('wf-agent-name')
+    if (nameEl) nameEl.placeholder = t.wfAgentNamePh
+    const cmdEl = $<HTMLInputElement>('wf-agent-cmd')
+    if (cmdEl) cmdEl.placeholder = t.wfAgentCmdPh
+    const argsEl = $<HTMLInputElement>('wf-agent-args')
+    if (argsEl) argsEl.placeholder = t.wfAgentArgsPh
+    const addBtn = $('wf-agent-add')
+    if (addBtn) addBtn.textContent = t.addDomain
   }
 
-  async refresh(): Promise<void> {
-    const tab = await getActiveTabContext()
-    if (tab?.url) {
-      try {
-        this.currentDomain = new URL(tab.url).hostname.toLowerCase()
-      } catch {
-        this.currentDomain = ''
-      }
-    } else {
-      this.currentDomain = ''
-    }
+  async refreshShortcuts(): Promise<void> {
     this.renderLabels()
-
-    if (this.subTab === 'shortcuts') await this.renderShortcuts()
-    else if (this.subTab === 'schedules') await this.renderSchedules()
-    else if (this.subTab === 'memory') await this.renderMemory()
-    else await this.renderAgents()
-  }
-
-  private async renderShortcuts(): Promise<void> {
     const t = MESSAGES[this.lang]
     const box = $('wf-shortcuts-list')
+    if (!box) return
     try {
       const res = await daemonFetchJson<{ shortcuts: ShortcutItem[] }>('/api/shortcuts')
       const list = res.shortcuts ?? []
       box.innerHTML = ''
       if (!list.length) {
-        box.innerHTML = `<div class="empty-box">${escapeHtml(t.wfNoShortcuts)}</div>`
+        box.innerHTML =
+          `<div class="empty-box">` +
+          `<div>${escapeHtml(t.wfNoShortcuts)}</div>` +
+          `<button type="button" class="fmt-btn primary empty-cta wf-go-record">${escapeHtml(t.wfStartRecordingCta)}</button>` +
+          `</div>`
+        box.querySelector<HTMLButtonElement>('.wf-go-record')?.addEventListener('click', () => {
+          this.onOpenRecorder?.()
+        })
         return
       }
       for (const sc of list) {
@@ -266,7 +171,7 @@ export class SidePanelWorkflowsController {
         card.querySelector<HTMLButtonElement>('.wf-del-sc')!.addEventListener('click', () => {
           void daemonFetchJson(`/api/shortcuts?name=${encodeURIComponent(sc.name)}`, { method: 'DELETE' }).then(() => {
             this.onShortcutsChanged?.()
-            void this.renderShortcuts()
+            void this.refreshShortcuts()
           })
         })
         box.appendChild(card)
@@ -276,214 +181,11 @@ export class SidePanelWorkflowsController {
     }
   }
 
-  private syncScheduleAgentOptions(): void {
-    const t = MESSAGES[this.lang]
-    const sel = $<HTMLSelectElement>('wf-sched-agent')
-    const prev = sel.value
-    const avail = this.getAgents().filter((a) => a.available)
-    sel.innerHTML = ''
-
-    const autoOpt = document.createElement('option')
-    autoOpt.value = ''
-    autoOpt.textContent = t.wfAutoAgent
-    sel.appendChild(autoOpt)
-
-    for (const a of avail) {
-      const opt = document.createElement('option')
-      opt.value = a.id
-      opt.textContent = a.name
-      if (a.id === prev) opt.selected = true
-      sel.appendChild(opt)
-    }
-  }
-
-  private async renderSchedules(): Promise<void> {
-    const t = MESSAGES[this.lang]
-    const box = $('wf-schedules-list')
-    this.syncScheduleAgentOptions()
-    try {
-      const res = await daemonFetchJson<{ schedules: ScheduleItem[] }>('/api/schedules')
-      const list = res.schedules ?? []
-      box.innerHTML = ''
-      if (!list.length) {
-        box.innerHTML = `<div class="empty-box">${escapeHtml(t.wfNoSchedules)}</div>`
-        return
-      }
-      for (const task of list) {
-        const card = document.createElement('div')
-        card.className = 'card'
-        const targetDesc = task.agentPrompt
-          ? `Agent (${task.agentId || 'auto'}): ${task.agentPrompt}`
-          : task.shortcut
-            ? `/${task.shortcut}`
-            : task.flowPath || 'script'
-        const statusCls = task.lastStatus === 'error' ? 'error' : task.enabled ? 'ok' : 'muted'
-        const metaParts = [
-          task.runCount > 0 ? `${task.runCount} ${t.wfRunsUnit}` : '',
-          task.lastRunAt ? fmtShortTime(task.lastRunAt) : '',
-          task.lastDurationMs !== undefined ? `${(task.lastDurationMs / 1000).toFixed(1)}s` : '',
-        ].filter(Boolean)
-
-        let outputBlockHtml = ''
-        const recent = Array.isArray(task.recentRuns) ? [...task.recentRuns].reverse() : []
-        if (task.lastOutput || recent.length > 0) {
-          const lines: string[] = []
-          if (task.lastOutput) {
-            lines.push(task.lastOutput)
-          }
-          if (recent.length > 1) {
-            lines.push('---')
-            for (const r of recent.slice(0, 5)) {
-              const snippet = (r.error || r.output || r.status).replace(/\s+/g, ' ').slice(0, 140)
-              lines.push(`[${fmtShortTime(r.ranAt)}] ${r.status.toUpperCase()} (${r.durationMs}ms): ${snippet}`)
-            }
-          }
-          const summaryLabel = `${t.wfLastOutput}${metaParts.length ? ` · ${metaParts.join(' · ')}` : ''}`
-          outputBlockHtml =
-            `<details class="wf-output"><summary>${escapeHtml(summaryLabel)}</summary>` +
-            `<pre>${escapeHtml(lines.join('\n'))}</pre></details>`
-        }
-
-        card.innerHTML =
-          `<div class="entry-head"><span class="${statusCls}">${escapeHtml(task.name)} · ${escapeHtml(task.every)}</span>` +
-          `<div class="head-actions">` +
-          `<button class="fmt-btn wf-tog-sched">${escapeHtml(task.enabled ? t.wfEnabled : t.wfPaused)}</button>` +
-          `<button class="fmt-btn primary wf-run-sched">${escapeHtml(t.wfRun)}</button>` +
-          `<button class="step-del wf-del-sched" title="Delete">×</button>` +
-          `</div></div>` +
-          `<div class="detail">${escapeHtml(targetDesc)}${task.lastError ? ` · ERR: ${escapeHtml(task.lastError)}` : ''}</div>` +
-          outputBlockHtml
-
-        card.querySelector<HTMLButtonElement>('.wf-tog-sched')!.addEventListener('click', () => {
-          void daemonFetchJson('/api/schedules', {
-            method: 'PATCH',
-            body: { id: task.id, enabled: !task.enabled },
-          }).then(() => this.renderSchedules())
-        })
-
-        const runBtn = card.querySelector<HTMLButtonElement>('.wf-run-sched')!
-        runBtn.addEventListener('click', () => {
-          runBtn.disabled = true
-          runBtn.textContent = t.wfRunning
-          void daemonFetchJson('/api/schedules/run', { method: 'POST', body: { id: task.id } })
-            .finally(() => {
-              runBtn.disabled = false
-              runBtn.textContent = t.wfRun
-              void this.renderSchedules()
-            })
-        })
-
-        card.querySelector<HTMLButtonElement>('.wf-del-sched')!.addEventListener('click', () => {
-          void daemonFetchJson(`/api/schedules?id=${encodeURIComponent(task.id)}`, { method: 'DELETE' }).then(() =>
-            this.renderSchedules(),
-          )
-        })
-        box.appendChild(card)
-      }
-    } catch {
-      box.innerHTML = `<div class="muted">${escapeHtml(t.chatOfflineHint)}</div>`
-    }
-  }
-
-  private async handleAddSchedule(): Promise<void> {
-    const t = MESSAGES[this.lang]
-    const nameEl = $<HTMLInputElement>('wf-sched-name')
-    const everyEl = $<HTMLInputElement>('wf-sched-every')
-    const promptEl = $<HTMLInputElement>('wf-sched-prompt')
-    const agentEl = $<HTMLSelectElement>('wf-sched-agent')
-    const name = nameEl.value.trim()
-    const every = everyEl.value.trim() || '1h'
-    const agentPrompt = promptEl.value.trim()
-    if (!name || !agentPrompt) {
-      this.setFormError('wf-sched-error', t.wfSchedMissing)
-      return
-    }
-    this.setFormError('wf-sched-error', '')
-    try {
-      await daemonFetchJson('/api/schedules', {
-        method: 'POST',
-        body: {
-          name,
-          every,
-          agentPrompt,
-          ...(agentEl.value ? { agentId: agentEl.value } : {}),
-        },
-      })
-      nameEl.value = ''
-      promptEl.value = ''
-      await this.renderSchedules()
-    } catch (err) {
-      this.setFormError('wf-sched-error', err instanceof Error ? err.message : String(err))
-    }
-  }
-
-  private async renderMemory(): Promise<void> {
-    const t = MESSAGES[this.lang]
-    const box = $('wf-memory-list')
-    try {
-      const res = await daemonFetchJson<{ memory: Record<string, Record<string, MemoryItem>> }>('/api/memory')
-      const store = res.memory ?? {}
-      const domains = Object.keys(store).sort((a, b) => {
-        if (a === this.currentDomain) return -1
-        if (b === this.currentDomain) return 1
-        return a.localeCompare(b)
-      })
-      box.innerHTML = ''
-      if (!domains.length) {
-        box.innerHTML = `<div class="empty-box">${escapeHtml(t.wfNoMemory)}</div>`
-        return
-      }
-      for (const domain of domains) {
-        const entries = store[domain]
-        for (const [key, item] of Object.entries(entries)) {
-          const card = document.createElement('div')
-          card.className = 'card'
-          const badge = domain === this.currentDomain ? ` (${t.wfCurrentSite})` : ''
-          card.innerHTML =
-            `<div class="entry-head"><span class="info">${escapeHtml(domain + badge)} · ${escapeHtml(key)}</span>` +
-            `<button class="step-del wf-del-mem" title="Delete">×</button></div>` +
-            `<div class="detail">${escapeHtml(item.value)}${item.note ? ` — ${escapeHtml(item.note)}` : ''}</div>`
-          card.querySelector<HTMLButtonElement>('.wf-del-mem')!.addEventListener('click', () => {
-            void daemonFetchJson(
-              `/api/memory?domain=${encodeURIComponent(domain)}&key=${encodeURIComponent(key)}`,
-              { method: 'DELETE' },
-            ).then(() => this.renderMemory())
-          })
-          box.appendChild(card)
-        }
-      }
-    } catch {
-      box.innerHTML = `<div class="muted">${escapeHtml(t.chatOfflineHint)}</div>`
-    }
-  }
-
-  private async handleAddMemory(): Promise<void> {
-    const t = MESSAGES[this.lang]
-    const keyEl = $<HTMLInputElement>('wf-mem-key')
-    const valEl = $<HTMLInputElement>('wf-mem-val')
-    const key = keyEl.value.trim()
-    const value = valEl.value.trim()
-    if (!key || !value || !this.currentDomain) {
-      this.setFormError('wf-mem-error', t.wfMemMissing)
-      return
-    }
-    this.setFormError('wf-mem-error', '')
-    try {
-      await daemonFetchJson('/api/memory', {
-        method: 'POST',
-        body: { domain: this.currentDomain, key, value },
-      })
-      keyEl.value = ''
-      valEl.value = ''
-      await this.renderMemory()
-    } catch (err) {
-      this.setFormError('wf-mem-error', err instanceof Error ? err.message : String(err))
-    }
-  }
-
-  private async renderAgents(): Promise<void> {
+  async refreshAgents(): Promise<void> {
+    this.renderLabels()
     const t = MESSAGES[this.lang]
     const box = $('wf-agents-list')
+    if (!box) return
     try {
       const res = await daemonFetchJson<{ agents: DetectedAgentInfo[] }>('/api/agents')
       const list = res.agents ?? []
@@ -540,7 +242,7 @@ export class SidePanelWorkflowsController {
           delBtn.addEventListener('click', () => {
             void daemonFetchJson(`/api/agents?id=${encodeURIComponent(agent.id)}`, { method: 'DELETE' }).then(() => {
               this.onAgentsChanged?.()
-              void this.renderAgents()
+              void this.refreshAgents()
             })
           })
         }
@@ -559,6 +261,7 @@ export class SidePanelWorkflowsController {
     const nameEl = $<HTMLInputElement>('wf-agent-name')
     const cmdEl = $<HTMLInputElement>('wf-agent-cmd')
     const argsEl = $<HTMLInputElement>('wf-agent-args')
+    if (!idEl || !protoEl || !nameEl || !cmdEl || !argsEl) return
 
     const id = idEl.value.trim()
     const protocol = (protoEl.value as AgentProtocol) || 'stdio'
@@ -567,10 +270,10 @@ export class SidePanelWorkflowsController {
     const args = parseArgsInput(argsEl.value)
 
     if (!id || !command) {
-      this.setFormError('wf-agent-error', t.wfAgentMissing)
+      this.setFormError(t.wfAgentMissing)
       return
     }
-    this.setFormError('wf-agent-error', '')
+    this.setFormError('')
     try {
       await daemonFetchJson('/api/agents', {
         method: 'POST',
@@ -592,9 +295,9 @@ export class SidePanelWorkflowsController {
       cmdEl.value = ''
       argsEl.value = ''
       this.onAgentsChanged?.()
-      await this.renderAgents()
+      await this.refreshAgents()
     } catch (err) {
-      this.setFormError('wf-agent-error', err instanceof Error ? err.message : String(err))
+      this.setFormError(err instanceof Error ? err.message : String(err))
     }
   }
 }

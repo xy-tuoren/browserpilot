@@ -1,0 +1,383 @@
+import type { AgentPermissionMode, AgentPermissionOption } from '@browserpilot/protocol'
+
+export interface ChatToolItem {
+  callId: string
+  name: string
+  input?: unknown
+  output?: string
+  status: 'running' | 'ok' | 'error'
+  durationMs?: number
+}
+
+export interface ChatPermissionItem {
+  requestId: string
+  title: string
+  detail?: string
+  options: AgentPermissionOption[]
+  resolvedLabel?: string
+}
+
+export interface ChatMessage {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  thinking: string
+  tools: ChatToolItem[]
+  permissions: ChatPermissionItem[]
+  error?: string
+  streaming?: boolean
+  agentName?: string
+  durationMs?: number
+}
+
+export interface PersistedConversation {
+  id: string
+  title: string
+  agentId: string
+  sessionId?: string
+  updatedAt: number
+  messages: ChatMessage[]
+}
+
+export interface PageIssuesSummary {
+  errors: Array<{ tabId: number; text: string; url?: string }>
+  failedRequests: Array<{ tabId: number; method: string; status?: number; url: string; errorText?: string }>
+}
+
+export interface ShortcutPreview {
+  name: string
+  description?: string
+}
+
+export interface StoredChatPayload {
+  activeConversationId?: string | null
+  conversations: PersistedConversation[]
+}
+
+export const STORAGE_AGENT_KEY = 'bp_sidepanel_agent_id_v1'
+export const STORAGE_CONVERSATIONS_KEY = 'bp_sidepanel_chats_v1'
+export const MAX_CONVERSATIONS = 20
+export const MAX_MESSAGES_PER_CONVERSATION = 60
+export const STICKY_BOTTOM_THRESHOLD_PX = 48
+
+export const PERM_ICONS: Record<AgentPermissionMode, string> = {
+  'browser-only':
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+  ask:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>',
+  auto:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
+}
+
+export const PERM_CHECK_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>'
+
+export function setButtonLabel(el: HTMLElement, text: string): void {
+  if (typeof el.querySelector === 'function') {
+    const span = el.querySelector('.btn-label')
+    if (span) {
+      span.textContent = text
+      return
+    }
+  }
+  el.textContent = text
+}
+
+export function syncTextareaHeight(input: HTMLTextAreaElement | null): void {
+  if (!input) return
+  if (!input.value) {
+    input.style.height = ''
+    input.style.overflowY = 'hidden'
+    return
+  }
+  input.style.height = 'auto'
+  const sh = typeof input.scrollHeight === 'number' ? input.scrollHeight : 0
+  if (sh > 0) {
+    const maxH = 112
+    input.style.height = `${Math.min(maxH, Math.max(22, sh))}px`
+    input.style.overflowY = sh > maxH ? 'auto' : 'hidden'
+  }
+}
+
+export function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+function formatInlineMarkdown(escapedLine: string): string {
+  const inlineCodes: string[] = []
+  let out = escapedLine.replace(/`([^`\n]+)`/g, (_m, code: string) => {
+    const idx = inlineCodes.length
+    inlineCodes.push(`<code class="chat-inline-code">${code}</code>`)
+    return `__BP_INLINE_${idx}__`
+  })
+  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label: string, url: string) => {
+    return `<a class="chat-link" href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`
+  })
+  out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+  inlineCodes.forEach((snippet, idx) => {
+    out = out.replace(`__BP_INLINE_${idx}__`, snippet)
+  })
+  return out
+}
+
+/**
+ * Compact, XSS-safe block + inline Markdown renderer for narrow Side Panel chat bubbles.
+ * Handles fenced code blocks, headings, horizontal rules, ordered/unordered lists,
+ * blockquotes, safe HTTP(S) links, bold text, and inline code without double-spaced breaks.
+ */
+export function renderMarkdownSafe(raw: string): string {
+  const normalized = raw.replace(/\r\n?/g, '\n')
+  const codeBlocks: string[] = []
+  const withPlaceholders = normalized.replace(/```(?:[\w-]+)?\n?([\s\S]*?)```/g, (_m, code: string) => {
+    const idx = codeBlocks.length
+    codeBlocks.push(`<pre class="chat-code"><code>${escapeHtml(code.replace(/\n$/, ''))}</code></pre>`)
+    return `\n__BP_CODE_BLOCK_${idx}__\n`
+  })
+
+  const lines = withPlaceholders.split('\n')
+  const htmlParts: string[] = []
+  let paraBuf: string[] = []
+
+  const flushParagraph = () => {
+    if (!paraBuf.length) return
+    htmlParts.push(`<p class="chat-p">${paraBuf.join('<br/>')}</p>`)
+    paraBuf = []
+  }
+
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (!trimmed) {
+      flushParagraph()
+      continue
+    }
+
+    const codeMatch = /^__BP_CODE_BLOCK_(\d+)__$/.exec(trimmed)
+    if (codeMatch) {
+      flushParagraph()
+      htmlParts.push(codeBlocks[Number(codeMatch[1])] ?? '')
+      continue
+    }
+
+    if (/^(?:---+|\*\*\*+|___+)$/.test(trimmed)) {
+      flushParagraph()
+      htmlParts.push('<hr class="chat-hr" />')
+      continue
+    }
+
+    const headingMatch = /^#{1,4}\s+(.+)$/.exec(trimmed)
+    if (headingMatch) {
+      flushParagraph()
+      htmlParts.push(`<div class="chat-h">${formatInlineMarkdown(escapeHtml(headingMatch[1]))}</div>`)
+      continue
+    }
+
+    const ulMatch = /^(?:[-*•·])\s+(.+)$/.exec(trimmed)
+    if (ulMatch) {
+      flushParagraph()
+      htmlParts.push(
+        `<div class="chat-li"><span class="chat-li-dot" aria-hidden="true">•</span><span class="chat-li-body">${formatInlineMarkdown(escapeHtml(ulMatch[1]))}</span></div>`,
+      )
+      continue
+    }
+
+    const olMatch = /^(\d+)\.\s+(.+)$/.exec(trimmed)
+    if (olMatch) {
+      flushParagraph()
+      htmlParts.push(
+        `<div class="chat-ol"><span class="chat-ol-num">${olMatch[1]}.</span><span class="chat-li-body">${formatInlineMarkdown(escapeHtml(olMatch[2]))}</span></div>`,
+      )
+      continue
+    }
+
+    const quoteMatch = /^>\s?(.*)$/.exec(trimmed)
+    if (quoteMatch) {
+      flushParagraph()
+      htmlParts.push(`<div class="chat-quote">${formatInlineMarkdown(escapeHtml(quoteMatch[1]))}</div>`)
+      continue
+    }
+
+    paraBuf.push(formatInlineMarkdown(escapeHtml(line)))
+  }
+
+  flushParagraph()
+  return htmlParts.join('')
+}
+
+/**
+ * Extracts replayable BrowserPilot workflow steps from successful tool calls inside
+ * an assistant message so users can promote a proven AI run into a reusable `/shortcut`
+ * (automatically skipping password/secret fill inputs).
+ */
+export function extractReplayStepsFromChatTools(tools: ChatToolItem[]): Array<Record<string, unknown>> {
+  const steps: Array<Record<string, unknown>> = []
+  for (const tool of tools) {
+    if (tool.status !== 'ok') continue
+    if (!tool.input || typeof tool.input !== 'object' || Array.isArray(tool.input)) continue
+    const args = tool.input as Record<string, unknown>
+    const normalizedName = tool.name.replace(/^mcp__browserpilot__/, '')
+    const target = typeof args.target === 'string' ? args.target : undefined
+
+    switch (normalizedName) {
+      case 'browser_navigate':
+        if (typeof args.url === 'string' && args.url) {
+          steps.push({ action: 'navigate', url: args.url })
+        }
+        break
+      case 'browser_click':
+        if (target) {
+          steps.push({ action: Number(args.clickCount) === 2 ? 'dblclick' : 'click', target })
+        }
+        break
+      case 'browser_fill': {
+        if (!target) break
+        if (/password|passwd|pwd|secret|token/i.test(target)) break
+        steps.push({ action: 'fill', target, value: String(args.value ?? '') })
+        break
+      }
+      case 'browser_type':
+        if (typeof args.text === 'string') {
+          steps.push({ action: 'type', ...(target ? { target } : {}), text: args.text })
+        }
+        break
+      case 'browser_press_key':
+        if (typeof args.key === 'string' && args.key) {
+          steps.push({ action: 'press_key', key: args.key })
+        }
+        break
+      case 'browser_check':
+        if (target) {
+          steps.push({ action: args.checked === false ? 'uncheck' : 'check', target })
+        }
+        break
+      case 'browser_select_option':
+        if (target) {
+          steps.push({ action: 'select_option', target, value: args.values ?? args.value ?? '' })
+        }
+        break
+      case 'browser_scroll':
+        steps.push({
+          action: 'scroll',
+          ...(target ? { target } : {}),
+          ...(args.untilTarget ? { untilTarget: String(args.untilTarget) } : {}),
+          ...(args.direction ? { direction: String(args.direction) } : {}),
+        })
+        break
+      case 'browser_drag':
+        if (args.fromTarget && args.toTarget) {
+          steps.push({
+            action: 'drag',
+            fromTarget: args.fromTarget,
+            toTarget: args.toTarget,
+            ...(args.mode ? { mode: args.mode } : {}),
+          })
+        }
+        break
+      case 'browser_touch':
+        if (args.action === 'swipe' && args.fromTarget && args.toTarget) {
+          steps.push({ action: 'swipe', fromTarget: args.fromTarget, toTarget: args.toTarget })
+        } else if (target) {
+          steps.push({ action: 'tap', target })
+        }
+        break
+      default:
+        break
+    }
+  }
+  return steps
+}
+
+export function isNearBottom(el: HTMLElement): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= STICKY_BOTTOM_THRESHOLD_PX
+}
+
+export function sanitizeConversationForStorage(conv: PersistedConversation): PersistedConversation {
+  return {
+    id: conv.id,
+    title: conv.title.slice(0, 60),
+    agentId: conv.agentId,
+    ...(conv.sessionId ? { sessionId: conv.sessionId } : {}),
+    updatedAt: conv.updatedAt,
+    messages: conv.messages.slice(-MAX_MESSAGES_PER_CONVERSATION).map((m) => ({
+      ...m,
+      streaming: false,
+      thinking: (m.thinking || '').slice(0, 4000),
+      text: (m.text || '').slice(0, 12000),
+      tools: (m.tools ?? []).map((t) => ({
+        ...t,
+        status: t.status === 'running' ? 'error' : t.status,
+        output: t.output ? t.output.slice(0, 1500) : undefined,
+      })),
+      permissions: (m.permissions ?? []).map((p) => ({
+        ...p,
+        resolvedLabel: p.resolvedLabel ?? 'expired',
+      })),
+    })),
+  }
+}
+
+export async function readStoredConversations(): Promise<StoredChatPayload | null> {
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      const res = (await chrome.storage.local.get(STORAGE_CONVERSATIONS_KEY)) as Record<string, unknown>
+      const val = res[STORAGE_CONVERSATIONS_KEY]
+      if (val && typeof val === 'object' && Array.isArray((val as StoredChatPayload).conversations)) {
+        return val as StoredChatPayload
+      }
+      return null
+    }
+  } catch {}
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(STORAGE_CONVERSATIONS_KEY)
+      if (!raw) return null
+      const parsed = JSON.parse(raw) as StoredChatPayload
+      if (parsed && Array.isArray(parsed.conversations)) return parsed
+    }
+  } catch {}
+  return null
+}
+
+export async function writeStoredConversations(payload: StoredChatPayload): Promise<void> {
+  const trimmed: StoredChatPayload = {
+    activeConversationId: payload.activeConversationId ?? null,
+    conversations: payload.conversations
+      .slice()
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, MAX_CONVERSATIONS)
+      .map(sanitizeConversationForStorage),
+  }
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      await chrome.storage.local.set({ [STORAGE_CONVERSATIONS_KEY]: trimmed })
+      return
+    }
+  } catch {}
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(STORAGE_CONVERSATIONS_KEY, JSON.stringify(trimmed))
+    }
+  } catch {}
+}
+
+export function splitAgentDisplayName(name: string, protocol?: string): { label: string; badge?: string } {
+  const m = name.match(/^(.*?)\s*\((ACP|CLI|JSONL|Stdio)\)\s*$/i)
+  if (m && m[1].trim()) {
+    return { label: m[1].trim(), badge: m[2].toUpperCase() }
+  }
+  if (protocol === 'acp') {
+    return { label: name.trim(), badge: 'ACP' }
+  }
+  return { label: name.trim() }
+}
+
+const OPTIONAL_BRIDGE_AGENT_IDS = new Set(['claude-acp', 'codex-acp'])
+
+/**
+ * Sorts installed agents first and omits uninstalled optional ACP bridge presets
+ * (claude-acp / codex-acp) so the same tool never appears twice in the dropdown.
+ */
+export function filterAgentsForPicker<T extends { id: string; available: boolean }>(agents: T[]): T[] {
+  return agents
+    .filter((a) => a.available || !OPTIONAL_BRIDGE_AGENT_IDS.has(a.id))
+    .sort((a, b) => Number(b.available) - Number(a.available))
+}

@@ -321,17 +321,25 @@ describe('@browserpilot/extension real Chrome MV3 zero-click E2E', () => {
     // 3. Trusted CDP fill + click + verify Console & Network capture via real chrome.debugger!
     await tab.page.fill(inputRef!, 'zero-click-works')
     await tab.page.click(btnRef!)
-    await new Promise((r) => setTimeout(r, 250))
 
-    expect(await tab.page.evaluate<string>('document.getElementById("result").textContent')).toBe(
-      'trusted:zero-click-works:ok-from-extension-e2e',
-    )
+    await expect
+      .poll(
+        async () => await tab.page.evaluate<string>('document.getElementById("result").textContent'),
+        { timeout: 5_000, interval: 50 },
+      )
+      .toBe('trusted:zero-click-works:ok-from-extension-e2e')
 
-    const logs = tab.console.getLogs()
-    expect(logs.some((l) => l.text.includes('ext-btn-clicked') && l.text.includes('true'))).toBe(true)
+    await expect
+      .poll(
+        () => tab.console.getLogs().some((l) => l.text.includes('ext-btn-clicked') && l.text.includes('true')),
+        { timeout: 3_000, interval: 50 },
+      )
+      .toBe(true)
 
+    await expect
+      .poll(() => tab.network.getRequests({ search: '/api/ping' }).length, { timeout: 3_000, interval: 50 })
+      .toBeGreaterThanOrEqual(1)
     const reqs = tab.network.getRequests({ search: '/api/ping' })
-    expect(reqs.length).toBeGreaterThanOrEqual(1)
     const body = await tab.network.getResponseBody(reqs[reqs.length - 1].requestId)
     expect(JSON.parse(body.body)).toEqual({ pong: 'ok-from-extension-e2e' })
 

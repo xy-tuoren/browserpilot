@@ -33,7 +33,7 @@ function fixture(options: { embedLeaf?: boolean; hiddenOuter?: boolean; leafCont
   ])
   const send = vi.fn(async (method: string, params: Record<string, unknown> = {}, route: { sessionId?: string } = {}): Promise<unknown> => {
     if (method === 'Runtime.evaluate') {
-      if (String(params.expression).includes('const raw =')) return { result: { objectId: 'scope-object' } }
+      if (String(params.expression).includes('const selectors =')) return { result: { objectId: 'scope-object' } }
       return { result: { value: { url: 'https://main.test/', title: 'Main', vw: 800, vh: 600, scrollX: 0, scrollY: 0, scrollHeight: 600 } } }
     }
     if (method === 'Accessibility.getFullAXTree') {

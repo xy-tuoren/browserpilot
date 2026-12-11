@@ -155,7 +155,7 @@ async function main(): Promise<void> {
   }
 
   if (cmd === 'exec') {
-    await runExecCommand(client, flags, target)
+    await runExecCommand(client, flags, target, positional)
     return
   }
 

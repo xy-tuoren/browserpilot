@@ -327,6 +327,11 @@ export const CONTEXT_TOOL_DEFINITIONS: ToolDefinition[] = [
           enum: ['standard', 'restricted'],
           description: 'Optional sandbox policy ("restricted" blocks fs/child_process/net require() calls)',
         },
+        verboseErrors: {
+          type: 'boolean',
+          description:
+            'Include deduplicated page console/CSP errors in successful exec output (default false: emits a compact 1-line summary when page errors occurred)',
+        },
       },
       required: ['code'],
     },
@@ -854,6 +859,7 @@ export async function executeContextTool(
     }
 
     case 'browser_exec': {
+      const verboseErrors = Boolean(args.verboseErrors)
       const res = await manager.exec(sessionId ?? 'default', String(args.code), {
         timeoutMs: args.timeoutMs as number | undefined,
         tabId: explicitTabId,
@@ -868,7 +874,10 @@ export async function executeContextTool(
         chunks.push(`=> ${typeof res.returnValue === 'string' ? res.returnValue : JSON.stringify(res.returnValue, null, 2)}`)
       }
       if (res.uncaughtBrowserErrors.length > 0) {
-        chunks.push(`Uncaught browser errors:\n${res.uncaughtBrowserErrors.join('\n')}`)
+        const formattedErrs = formatExecBrowserErrors(res.uncaughtBrowserErrors, {
+          verbose: verboseErrors || Boolean(res.error),
+        })
+        if (formattedErrs.text) chunks.push(formattedErrs.text)
       }
       if (res.tracePath) {
         chunks.push(`Saved Trace report -> ${res.tracePath}`)
@@ -882,4 +891,44 @@ export async function executeContextTool(
     default:
       return null
   }
+}
+
+export function formatExecBrowserErrors(
+  errors: string[],
+  options: { verbose?: boolean; maxLen?: number; maxEntries?: number } = {},
+): { text: string; total: number; unique: number } {
+  const maxLen = options.maxLen ?? 240
+  const maxEntries = options.maxEntries ?? 12
+  const counts = new Map<string, number>()
+  let total = 0
+
+  for (const raw of errors) {
+    const normalized = String(raw ?? '').replace(/\s+/g, ' ').trim()
+    if (!normalized) continue
+    total += 1
+    const truncated = normalized.length > maxLen ? `${normalized.slice(0, maxLen - 1)}…` : normalized
+    counts.set(truncated, (counts.get(truncated) ?? 0) + 1)
+  }
+
+  if (total === 0) return { text: '', total: 0, unique: 0 }
+  const unique = counts.size
+
+  if (!options.verbose) {
+    return {
+      text: `[Page console errors suppressed: ${total} total, ${unique} unique — pass --verbose-errors to inspect]`,
+      total,
+      unique,
+    }
+  }
+
+  const entries = Array.from(counts.entries())
+  const shown = entries.slice(0, maxEntries)
+  const lines = [
+    `Page console errors (${total} total, ${unique} unique):`,
+    ...shown.map(([msg, count]) => `- ${msg}${count > 1 ? ` (×${count})` : ''}`),
+  ]
+  if (entries.length > maxEntries) {
+    lines.push(`... (+${entries.length - maxEntries} more unique error(s))`)
+  }
+  return { text: lines.join('\n'), total, unique }
 }

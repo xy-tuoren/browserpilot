@@ -28,17 +28,19 @@ export async function executeBridgeMethod(method: string, params: Record<string,
     case 'tabs.create': {
       const url = typeof params.url === 'string' && params.url ? params.url : 'about:blank'
       const active = params.active !== false
-      const tabGroup =
-        typeof params.tabGroup === 'string' && params.tabGroup.trim()
+      const noGroup = Boolean(params.noGroup)
+      const tabGroup = noGroup
+        ? undefined
+        : typeof params.tabGroup === 'string' && params.tabGroup.trim()
           ? params.tabGroup
           : bgState.config.groupTabs
             ? DEFAULT_TAB_GROUP_TITLE
             : undefined
-      const tabGroupColor = params.tabGroupColor as TabGroupColor | undefined
+      const tabGroupColor = noGroup ? undefined : (params.tabGroupColor as TabGroupColor | undefined)
       const tab = await chrome.tabs.create({ url, active })
       if (tab.id === undefined) throw new Error('Failed to create tab')
       if (bgState.config.autoAttach && !isRestrictedUrl(url)) {
-        await ensureAttached(tab.id, { tabGroup, tabGroupColor })
+        await ensureAttached(tab.id, { tabGroup, tabGroupColor, noGroup })
       }
       return (
         (await getSingleTabInfo(tab.id)) ?? {
@@ -74,9 +76,11 @@ export async function executeBridgeMethod(method: string, params: Record<string,
 
     case 'tabs.attach': {
       const tabId = Number(params.tabId)
+      const noGroup = Boolean(params.noGroup)
       const record = await ensureAttached(tabId, {
-        tabGroup: params.tabGroup as string | undefined,
-        tabGroupColor: params.tabGroupColor as TabGroupColor | undefined,
+        tabGroup: noGroup ? undefined : (params.tabGroup as string | undefined),
+        tabGroupColor: noGroup ? undefined : (params.tabGroupColor as TabGroupColor | undefined),
+        noGroup,
       })
       const tab = await getSingleTabInfo(tabId)
       if (bgState.attachedTabs.get(tabId) !== record) throw new Error(`Tab ${tabId} detached while attaching`)

@@ -22,10 +22,12 @@ BrowserPilot controls the user's running Chrome browser (with existing logins, c
    browserpilot tabs organize --strategy domain
    browserpilot frames --tab <id>
    browserpilot open https://example.com --tab-group "Checkout QA"
+   browserpilot open https://example.com --background --no-group --json
+   browserpilot activate <tabId>   # or: browserpilot activate --url github.com
    ```
    - Always pass `--tab <id>` (or `tabId` in MCP) when multiple tabs are open so you never act on the wrong tab.
-   - **Name the Chrome Tab Group after your task**: pass a short task label via `--tab-group "<简短任务名>"` (4–10 Chinese chars or 2–4 English words, e.g. `"调试8787看板"`, `"Login Debug"`) on your first command (`snapshot`, `open`, `exec`, `find`, or `session new`), or pass `tabGroup` in MCP (`browser_snapshot`, `browser_open_tab`, `browser_exec`), so Chrome's Tab Group capsule reflects the active task (falls back to `browserpilot` when omitted).
-   - Use `browser_tabs_context` (`tabs read-all`) to synthesize multiple open tabs in parallel in a single call, or `tabs organize` / `group` / `ungroup` to organize Chrome Tab Groups by domain or topic.
+   - **Silent background queries vs visible task groups**: for read-only lookups where you don't want to steal focus or flash Chrome Tab Groups, pass `--background --no-group` (MCP: `background: true, noGroup: true`) and `--json` for strict machine-readable output (`{"tabId", "url", "title"}`). When the user should watch or take over (`handoff`), pass a short task label via `--tab-group "<简短任务名>"` (4–10 Chinese chars or 2–4 English words, e.g. `"调试8787看板"`, `"Login Debug"`) on your first command (`snapshot`, `open`, `exec`, `find`, or `session new`), or `tabGroup` in MCP.
+   - Use `browserpilot activate <tabId>` (alias `focus`) or `tabs.activate(tabOrId)` in `exec` to bring a background tab to the foreground when needed, and `browser_tabs_context` (`tabs read-all`) / `tabs organize` to synthesize or organize multiple tabs.
 2. **Perceive the page before acting**:
    ```bash
    browserpilot find "search input" --tab <id>
@@ -36,7 +38,7 @@ BrowserPilot controls the user's running Chrome browser (with existing logins, c
    ```
    - `browser_find` / `browserpilot find "<query>"` locates elements by English or Chinese natural-language description across DOM, open Shadow DOM, and iframes, returning live clickable `[eN]` refs without pulling a full snapshot.
    - `snapshot -i` (`interactiveOnly: true`) returns **only interactive controls** (`[e1]`, `[e2]`...) and their enclosing landmarks (~70% fewer tokens); add `--viewport` (`viewportOnly: true`) on massive 10k-DOM admin tables or long articles to cut snapshot tokens by **87%–98.7%**.
-   - `browser_snapshot` enforces a soft `maxChars` budget (`32000` by default; `0` disables) so huge pages never blow up context windows, and `scope` pierces open Shadow DOM Web Components automatically.
+   - `browser_snapshot` enforces a soft `maxChars` budget (`32000` by default; `0` disables) so huge pages never blow up context windows; `scope` pierces open Shadow DOM, falls back to ARIA landmarks (`main`/`nav`/`dialog`), and prints an actionable hint (`--scope "[role=dialog]"`) if a scoped snapshot is empty while a visible Portal dialog/modal is open outside the scope.
    - `snapshot` (without `-i`) includes headings and static text; repeated calls return concise diffs by default (pass `--full` / `showDiffSinceLastCall: false` to force full output).
    - Use `labeled-screenshot` (Set-of-Mark overlays) when spatial layout or icon-only buttons matter.
 3. **Interact & wait with trusted CDP input**:
@@ -81,18 +83,24 @@ BrowserPilot controls the user's running Chrome browser (with existing logins, c
 
 ```bash
 SID=$(browserpilot session new --tab-group work)
-browserpilot exec -s "$SID" --trace ./run-trace.html -e '
-  const t = await tabs.open("http://localhost:3000");
+browserpilot exec -s "$SID" --trace ./run-trace.html - <<'JS'
+  const t = await tabs.open("http://localhost:3000", { background: true, noGroup: true });
   state.tab = t;
   await waitForSelector("#email", { tab: t });
   await fill("#email", "alice@example.com");
+  const title = await evaluate((prefix) => `${prefix}: ${document.title}`, "Page", { tab: t });
   const card = await locator(".card");
-  await card.filter({ hasText: "Pro" }).locator("role=button[name=\"Sign in\"]").click();
-  console.log(await snapshot({ tab: t }));
-'
+  await card.filter({ hasText: "Pro" }).locator('role=button[name="Sign in"]').click();
+  console.log(title, await snapshot({ tab: t }));
+  await tabs.close(t);
+JS
 ```
 
-Available sandbox globals: `state`, `tabs` (`list`, `open`, `use`, `current`, `close`, `readAll`, `group`, `ungroup`, `organize`), `locator`, `frameLocator`, `find`, `click`, `dblclick`, `rightClick`, `hover`, `fill`, `type`, `pressKey`, `check`, `uncheck`, `selectOption`, `uploadFiles`, `waitForFileChooser`, `route`, `unroute`, `scroll`, `scrollUntil`, `drag`, `tap`, `swipe`, `touch`, `mouseStroke`, `mouse`, `keyboard`, `fillForm`, `handoff`, `evaluate`, `getLocatorString`, `listFrames`, `snapshot`, `screenshot` (`grid`, `zoom`), `pdf`, `screenshotWithLabels`, `cleanHTML`, `markdown`, `inspect`, `clipboard`, `addInitScript`, `removeInitScript`, `grantPermissions`, `emulate`, `getLatestLogs`, `getNetwork`, `onRequest`, `onResponse`, `getStyles`, `getReactInfo`, `waitForPageLoad`, `waitForSelector` (`state`), `waitForText` (`gone`), `waitForUrl`, `waitForResponse`, `waitForFunction`, `waitForPopup`, `getDebugger`, `getLiveEditor`, `getRecorder`, `gif`, `getPerformance`, `downloads`, `actionRecorder`, `trace`, `cdp`, `sleep`, `createDemoVideo`.
+- **Script input**: pass inline `-e "<js>"`, a file `-f script.js`, or read multi-line scripts directly from stdin via `-`, `-f -`, or a pipe/heredoc without temporary files.
+- **Clean stdout**: on successful `exec`, noisy page console/CSP errors are deduplicated and collapsed into a single summary line by default; pass `--verbose-errors` (or `--console`, MCP `verboseErrors: true`) to print the deduplicated error list (each truncated to ≤ 240 chars with `(×N)` counts).
+- **Direct JS functions**: `evaluate(fnOrExpr, ...args)` and `tab.page.evaluate(fnOrExpr, ...args)` accept direct functions as well as string expressions — no multi-layer quote escaping required. `tabs.close(tabOrId)` and `tabs.activate(tabOrId)` accept either a tab object from `tabs.open()` or a numeric `tabId`.
+
+Available sandbox globals: `state`, `tabs` (`list`, `open`, `use`, `activate`, `current`, `close`, `readAll`, `group`, `ungroup`, `organize`), `navigate`, `locator`, `frameLocator`, `find`, `click`, `dblclick`, `rightClick`, `hover`, `fill`, `type`, `pressKey`, `check`, `uncheck`, `selectOption`, `uploadFiles`, `waitForFileChooser`, `route`, `unroute`, `scroll`, `scrollUntil`, `drag`, `tap`, `swipe`, `touch`, `mouseStroke`, `mouse`, `keyboard`, `fillForm`, `handoff`, `evaluate`, `getLocatorString`, `listFrames`, `snapshot`, `screenshot` (`grid`, `zoom`), `pdf`, `screenshotWithLabels`, `cleanHTML`, `markdown`, `inspect`, `clipboard`, `addInitScript`, `removeInitScript`, `grantPermissions`, `emulate`, `getLatestLogs`, `getNetwork`, `onRequest`, `onResponse`, `getStyles`, `getReactInfo`, `waitForPageLoad`, `waitForSelector` (`state`), `waitForText` (`gone`), `waitForUrl`, `waitForResponse`, `waitForFunction`, `waitForPopup`, `getDebugger`, `getLiveEditor`, `getRecorder`, `gif`, `getPerformance`, `downloads`, `actionRecorder`, `trace`, `cdp`, `sleep`, `createDemoVideo`.
 
 ## 4. Safety & Pitfalls
 

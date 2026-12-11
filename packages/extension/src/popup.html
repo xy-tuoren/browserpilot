@@ -76,6 +76,8 @@
       -webkit-font-smoothing: antialiased;
       transition: background 140ms ease, color 140ms ease;
     }
+    :root[data-theme="light"] body { -webkit-font-smoothing: auto; }
+    button, input, select { font-family: inherit; }
     :root[lang="en"] body { width: 282px; }
 
     /* Top Block: Brand Header + Hierarchical Action Strip */
@@ -114,7 +116,7 @@
       box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.18);
     }
     .brand {
-      font-weight: 650;
+      font-weight: 600;
       font-size: 13.5px;
       line-height: 1;
       color: var(--text-strong);
@@ -146,7 +148,10 @@
       border-radius: 6px;
       background: transparent;
       color: var(--muted-strong);
-      font: 600 10.5px/1 inherit;
+      font-family: inherit;
+      font-size: 10.5px;
+      font-weight: 500;
+      line-height: 1;
       box-shadow: none;
     }
     .icon-ghost:hover {
@@ -179,7 +184,10 @@
       border: 1px solid transparent;
       background: var(--btn-bg);
       color: var(--text-strong);
-      font: 500 12px/1 inherit;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1;
       padding: 0 11px;
       border-radius: 8px;
       white-space: nowrap;
@@ -344,7 +352,7 @@
       background: var(--panel);
       color: var(--muted-strong);
       font-size: 10px;
-      font-weight: 650;
+      font-weight: 600;
       line-height: 1;
       font-variant-numeric: tabular-nums;
     }

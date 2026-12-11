@@ -77,6 +77,8 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
       properties: {
         url: { type: 'string', description: 'URL to open (default about:blank)' },
         active: { type: 'boolean', description: 'Focus the new tab (default true)' },
+        background: { type: 'boolean', description: 'Open in background without stealing window focus (alias for active: false)' },
+        noGroup: { type: 'boolean', description: 'Do not place the new tab into a Chrome Tab Group' },
         tabGroup: { type: 'string', description: 'Optional Chrome Tab Group name' },
         tabGroupColor: { type: 'string', description: 'Optional Tab Group color' },
         sessionId: { type: 'string' },
@@ -401,11 +403,14 @@ export async function executeNavigationTool(
 
     case 'browser_open_tab': {
       const targetUrl = normalizeNavigationUrl(args.url as string | undefined)
+      const noGroup = Boolean(args.noGroup)
+      const active = args.background === true ? false : (args.active as boolean | undefined)
       const tab = await manager.openTab({
         url: targetUrl,
-        active: args.active as boolean | undefined,
-        tabGroup: (args.tabGroup as string | undefined) ?? ctx.tabGroup,
-        tabGroupColor: (args.tabGroupColor as TabGroupColor | undefined) ?? ctx.tabGroupColor,
+        active,
+        noGroup,
+        tabGroup: noGroup ? undefined : ((args.tabGroup as string | undefined) ?? ctx.tabGroup),
+        tabGroupColor: noGroup ? undefined : ((args.tabGroupColor as TabGroupColor | undefined) ?? ctx.tabGroupColor),
         sessionId,
       })
       await ctx.validateTab?.(tab)
@@ -448,7 +453,10 @@ export async function executeNavigationTool(
       await ctx.validateTab?.(tab)
       if (sessionId) manager.getOrCreateSession(sessionId).activeTabId = tab.tabId
       const meta = await tab.page.getUrlAndTitle()
-      return textResult(`Selected and attached tab [${tab.tabId}]: ${meta.title} (${meta.url})`, { tabId: tab.tabId })
+      return textResult(`Selected and attached tab [${tab.tabId}]: ${meta.title} (${meta.url})`, {
+        tabId: tab.tabId,
+        ...meta,
+      })
     }
 
     case 'browser_navigate': {

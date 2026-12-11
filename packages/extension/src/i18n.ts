@@ -61,10 +61,13 @@ export interface ExtensionMessages {
   chatPermChipAsk: string
   chatPermChipAuto: string
   chatPermOptBrowser: string
+  chatPermBadgeBrowser: string
   chatPermDescBrowser: string
   chatPermOptAsk: string
+  chatPermBadgeAsk: string
   chatPermDescAsk: string
   chatPermOptAuto: string
+  chatPermBadgeAuto: string
   chatPermDescAuto: string
   chatOfflineHint: string
   chatNoAgents: string
@@ -86,11 +89,15 @@ export interface ExtensionMessages {
   chatPermDeny: string
   chatPermResolved: string
   chatRefreshAgents: string
-  // Workflows panel (Shortcuts / Schedules / Memory)
+  // Flows panel (Saved Shortcuts / Recorder)
   wfShortcuts: string
+  wfSaved: string
+  wfStartRecordingCta: string
   wfSchedules: string
   wfMemory: string
   wfAgents: string
+  localAgentsHeading: string
+  siteAccessHeading: string
   wfRun: string
   wfRunning: string
   wfRanOk: string
@@ -211,7 +218,7 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     pickElement: '选取元素',
     tabChat: '对话',
     tabActivity: '动态',
-    tabWorkflows: '工作流',
+    tabWorkflows: '快捷流',
     tabErrors: '报错',
     tabNetwork: '请求',
     tabRecord: '录制',
@@ -229,12 +236,15 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     chatPermChipBrowser: '仅浏览器',
     chatPermChipAsk: '本地 · 需确认',
     chatPermChipAuto: '完全放行',
-    chatPermOptBrowser: '仅浏览器（沙箱）',
-    chatPermDescBrowser: '只调用浏览器工具，禁止读写本地文件与命令',
-    chatPermOptAsk: '本地工具 · 需确认',
-    chatPermDescAsk: '开放本地读写，敏感操作在对话内弹卡片确认',
-    chatPermOptAuto: '完全放行（Auto）',
-    chatPermDescAuto: '自动同意本地文件与命令权限，免手动确认',
+    chatPermOptBrowser: '仅浏览器',
+    chatPermBadgeBrowser: '沙箱',
+    chatPermDescBrowser: '仅操作网页，禁止读写本地文件与命令',
+    chatPermOptAsk: '本地工具',
+    chatPermBadgeAsk: '需确认',
+    chatPermDescAsk: '允许本地读写，敏感操作在对话内确认',
+    chatPermOptAuto: '完全放行',
+    chatPermBadgeAuto: 'Auto',
+    chatPermDescAuto: '自动执行本地文件与命令，免手动确认',
     chatOfflineHint: '本地 Daemon 未连接，请先启动 BrowserPilot（browserpilot daemon start）。',
     chatNoAgents: '未检测到本地 CLI Agent（可安装 claude / agy / codex / gemini / opencode，或在 ~/.browserpilot/agents.json 自定义）。',
     chatNotInstalled: '未安装',
@@ -256,9 +266,13 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     chatPermResolved: '已处理',
     chatRefreshAgents: '刷新本地 Agent 列表',
     wfShortcuts: '快捷流',
+    wfSaved: '已保存',
+    wfStartRecordingCta: '去录制新快捷流',
     wfSchedules: '定时任务',
     wfMemory: '站点记忆',
     wfAgents: 'Agent',
+    localAgentsHeading: '本地与自定义 Agent',
+    siteAccessHeading: '站点访问控制',
     wfRun: '运行',
     wfRunning: '运行中…',
     wfRanOk: '已完成',
@@ -394,12 +408,15 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     chatPermChipBrowser: 'Browser Only',
     chatPermChipAsk: 'Local · Ask',
     chatPermChipAuto: 'Full Auto',
-    chatPermOptBrowser: 'Browser Only (Sandbox)',
-    chatPermDescBrowser: 'Web tools only; blocks local files and shell commands',
-    chatPermOptAsk: 'Local Tools · Ask',
-    chatPermDescAsk: 'Allow local tools; prompt before sensitive actions',
-    chatPermOptAuto: 'Full Auto (Bypass)',
-    chatPermDescAuto: 'Auto-approve all local file and shell permissions',
+    chatPermOptBrowser: 'Browser Only',
+    chatPermBadgeBrowser: 'Safe',
+    chatPermDescBrowser: 'Web actions only; local files & shell blocked',
+    chatPermOptAsk: 'Local Tools',
+    chatPermBadgeAsk: 'Ask',
+    chatPermDescAsk: 'Local access with in-chat approval prompts',
+    chatPermOptAuto: 'Full Access',
+    chatPermBadgeAuto: 'Auto',
+    chatPermDescAuto: 'Auto-approve local files & shell commands',
     chatOfflineHint: 'Local daemon offline. Start it with: browserpilot daemon start',
     chatNoAgents: 'No local CLI agents found in PATH. Install claude, agy, codex, gemini, opencode, or register in ~/.browserpilot/agents.json.',
     chatNotInstalled: 'not installed',
@@ -421,9 +438,13 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     chatPermResolved: 'Resolved',
     chatRefreshAgents: 'Refresh detected local agents',
     wfShortcuts: 'Shortcuts',
+    wfSaved: 'Saved',
+    wfStartRecordingCta: 'Record New Flow',
     wfSchedules: 'Schedules',
     wfMemory: 'Memory',
     wfAgents: 'Agents',
+    localAgentsHeading: 'Local & Custom Agents',
+    siteAccessHeading: 'Site Access Rules',
     wfRun: 'Run',
     wfRunning: 'Running…',
     wfRanOk: 'Done',
