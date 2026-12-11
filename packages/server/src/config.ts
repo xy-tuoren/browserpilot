@@ -77,14 +77,29 @@ export async function readDaemonConfig(): Promise<DaemonConfigFile | null> {
   }
 }
 
-export async function isDaemonReachable(cfg: DaemonConfigFile): Promise<boolean> {
+export interface DaemonHealthProbe {
+  ok: boolean
+  version?: string
+  pid?: number
+  uptimeMs?: number
+  clients?: Array<{ clientId?: string; attachedTabCount?: number }>
+}
+
+export async function probeDaemonHealth(cfg: DaemonConfigFile): Promise<DaemonHealthProbe | null> {
   try {
     const res = await fetch(`http://${cfg.host}:${cfg.port}/api/health`, {
       headers: { Authorization: `Bearer ${cfg.token}` },
       signal: AbortSignal.timeout(1200),
     })
-    return res.ok
+    if (!res.ok) return null
+    const data = (await res.json().catch(() => null)) as DaemonHealthProbe | null
+    if (!data || typeof data !== 'object') return { ok: true }
+    return data
   } catch {
-    return false
+    return null
   }
+}
+
+export async function isDaemonReachable(cfg: DaemonConfigFile): Promise<boolean> {
+  return (await probeDaemonHealth(cfg)) !== null
 }

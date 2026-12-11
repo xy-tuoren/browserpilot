@@ -54,7 +54,7 @@ describe('Review regressions: sensitive input recording and locator replay', () 
   })
 
   async function openTab(): Promise<BrowserPilotTab> {
-    const tab = await manager.openTab({ url: baseUrl })
+    const tab = await manager.openTab({ url: 'about:blank' })
     await tab.page.navigate(baseUrl, { waitUntil: 'load' })
     return tab
   }

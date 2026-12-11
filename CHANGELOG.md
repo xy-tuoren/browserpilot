@@ -6,6 +6,18 @@ All notable changes to **BrowserPilot** (`browserpilot-cdp`) are documented in t
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-10
+
+### Added
+- **Automatic Stale-Daemon Restart on Upgrade (`packages/server/src/{config,client,cli/setup-doctor,cli/daemon-browser}.ts`)**:
+  - Updated `browserpilot setup` to detect version mismatches against an already-running local Daemon, notify connected extensions to reload when synced, gracefully restart the stale Daemon, wait briefly for extension/Native Host reconnection, and display clear status (respecting `--dry-run`).
+  - Added zero-overhead idle auto-upgrade in `DaemonClient.connectOrStart()` via single-probe `probeDaemonHealth()` + `compareSemver()`: strictly older idle Daemons (zero attached tabs) restart transparently on the next CLI/MCP invocation without needing manual `browserpilot daemon restart`, while active sessions, newer Daemons, and `BROWSERPILOT_NO_AUTO_RESTART=1` are left untouched.
+  - Shared `DaemonClient.restartLocalDaemon()` across `setup`, `connectOrStart`, and `browserpilot daemon restart`, with unit and real HTTP tests in `packages/server/test/daemon-auto-restart.test.ts`.
+
+### Fixed
+- **Cross-OS CI Stability (`packages/server/src/owner-auth.ts`, `packages/*/test/*`)**:
+  - Stabilized Windows/macOS/Linux test suites (cross-platform `.mjs` mock owner-auth test scripts, `EBUSY`-resilient Chrome profile cleanup, polling approval-card waits, explicit CI timeouts, and eliminating double-navigation race in `review-replay-trace-regressions.test.ts`).
+
 ## [0.5.1] - 2026-12-10
 
 ### Added

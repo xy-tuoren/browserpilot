@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { describeRecordedStep, type RecordedStep, type TabGroupColor } from '@browserpilot/protocol'
 import { DaemonClient } from '../client.js'
-import { isDaemonReachable, readDaemonConfig } from '../config.js'
+import { isDaemonReachable, probeDaemonHealth, readDaemonConfig } from '../config.js'
 import { BrowserPilotDaemon } from '../daemon.js'
 import { getExtensionDistPath, printToolOutput, resolveCliTarget, type CliFlags } from './args.js'
 import { installDaemonService, uninstallDaemonService } from './service.js'
@@ -46,14 +46,11 @@ export async function runDaemonCommand(sub: string, flags: CliFlags, arg?: strin
   }
   if (sub === 'restart') {
     const cfg = await readDaemonConfig()
-    if (cfg && (await isDaemonReachable(cfg))) {
-      await new DaemonClient(cfg).shutdown()
-      for (let i = 0; i < 20; i++) {
-        await new Promise((r) => setTimeout(r, 100))
-        if (!(await isDaemonReachable(cfg))) break
-      }
-    }
-    const client = await DaemonClient.connectOrStart()
+    const probe = cfg ? await probeDaemonHealth(cfg) : null
+    const client =
+      cfg && probe
+        ? await DaemonClient.restartLocalDaemon(cfg, { previousClientCount: probe.clients?.length ?? 0 })
+        : await DaemonClient.connectOrStart()
     const h = await client.health()
     console.log(
       `BrowserPilot daemon restarted (v${h.version}) on http://${client.config.host}:${client.config.port} (clients: ${h.clients.length})`,

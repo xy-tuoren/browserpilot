@@ -4,7 +4,14 @@ import path from 'node:path'
 import { BROWSERPILOT_VERSION } from '@browserpilot/protocol'
 import { listDetectedAgents, resolveExecutable } from '../agent/index.js'
 import { DaemonClient } from '../client.js'
-import { isDaemonReachable, loadOrCreateDaemonConfig, readDaemonConfig } from '../config.js'
+import {
+  isDaemonReachable,
+  loadOrCreateDaemonConfig,
+  probeDaemonHealth,
+  readDaemonConfig,
+  type DaemonConfigFile,
+  type DaemonHealthProbe,
+} from '../config.js'
 import {
   computeChromeExtensionId,
   discoverInstalledExtensionIds,
@@ -232,6 +239,76 @@ export async function runDoctorCommand(flags: CliFlags): Promise<void> {
   )
 }
 
+export type SetupDaemonReconcileResult =
+  | { status: 'stopped' }
+  | { status: 'up-to-date'; currentVersion: string; clients: number }
+  | { status: 'would-restart'; previousVersion: string; targetVersion: string }
+  | { status: 'restarted'; previousVersion: string; currentVersion: string; clients: number }
+  | { status: 'restart-failed'; previousVersion: string; targetVersion: string; error: string }
+
+export async function reconcileRunningDaemonForSetup(
+  cfg: DaemonConfigFile,
+  options: {
+    dryRun?: boolean
+    synced?: boolean
+    expectedVersion?: string
+    deps?: {
+      probe?: (cfg: DaemonConfigFile) => Promise<DaemonHealthProbe | null>
+      reloadExtensions?: (cfg: DaemonConfigFile) => Promise<void>
+      restart?: (cfg: DaemonConfigFile, previousClientCount: number) => Promise<DaemonHealthProbe | null>
+    }
+  } = {},
+): Promise<SetupDaemonReconcileResult> {
+  const expectedVersion = options.expectedVersion ?? BROWSERPILOT_VERSION
+  const dryRun = Boolean(options.dryRun)
+  const probe = options.deps?.probe ?? probeDaemonHealth
+  const health = await probe(cfg)
+  if (!health) return { status: 'stopped' }
+
+  const reloadExtensions =
+    options.deps?.reloadExtensions ??
+    (async (c: DaemonConfigFile) => {
+      await new DaemonClient(c).reloadExtensions(false).catch(() => {})
+    })
+  if (!dryRun && options.synced) {
+    await reloadExtensions(cfg)
+  }
+
+  const runningVersion = health.version ?? expectedVersion
+  const previousClients = health.clients?.length ?? 0
+  if (runningVersion === expectedVersion) {
+    return { status: 'up-to-date', currentVersion: runningVersion, clients: previousClients }
+  }
+
+  if (dryRun) {
+    return { status: 'would-restart', previousVersion: runningVersion, targetVersion: expectedVersion }
+  }
+
+  const restart =
+    options.deps?.restart ??
+    (async (c: DaemonConfigFile, prevClients: number) => {
+      await DaemonClient.restartLocalDaemon(c, { previousClientCount: prevClients })
+      return await probeDaemonHealth(c)
+    })
+
+  try {
+    const nextHealth = await restart(cfg, previousClients)
+    return {
+      status: 'restarted',
+      previousVersion: runningVersion,
+      currentVersion: nextHealth?.version ?? expectedVersion,
+      clients: nextHealth?.clients?.length ?? 0,
+    }
+  } catch (err) {
+    return {
+      status: 'restart-failed',
+      previousVersion: runningVersion,
+      targetVersion: expectedVersion,
+      error: err instanceof Error ? err.message : String(err),
+    }
+  }
+}
+
 export async function runSetupCommand(flags: CliFlags): Promise<void> {
   const cfg = await loadOrCreateDaemonConfig()
   const extDist = await getExtensionDistPath()
@@ -240,9 +317,10 @@ export async function runSetupCommand(flags: CliFlags): Promise<void> {
   const skipNative = Boolean(flags['no-native-host'])
 
   const synced = await syncExtensionToHome(extDist, { dryRun })
-  if (!dryRun && synced.synced && (await isDaemonReachable(cfg))) {
-    await new DaemonClient(cfg).reloadExtensions(false).catch(() => {})
-  }
+  const daemonState = await reconcileRunningDaemonForSetup(cfg, {
+    dryRun,
+    synced: synced.synced,
+  })
   const discovered = await discoverInstalledExtensionIds()
   const bundledReal = await fs.realpath(extDist).catch(() => path.resolve(extDist))
   const bundledExtId = computeChromeExtensionId(bundledReal)
@@ -274,6 +352,23 @@ export async function runSetupCommand(flags: CliFlags): Promise<void> {
   console.log(`\n2. Local Daemon Config (~/.browserpilot/daemon.json):`)
   console.log(`   WebSocket URL : ws://${cfg.host}:${cfg.port}/extension`)
   console.log(`   Auth Token    : ${cfg.token}`)
+  if (daemonState.status === 'restarted') {
+    console.log(
+      `   Daemon Status : Restarted v${daemonState.previousVersion} -> v${daemonState.currentVersion} (clients: ${daemonState.clients})`,
+    )
+  } else if (daemonState.status === 'would-restart') {
+    console.log(
+      `   Daemon Status : [dry-run] Would restart stale daemon (v${daemonState.previousVersion} -> v${daemonState.targetVersion})`,
+    )
+  } else if (daemonState.status === 'up-to-date') {
+    console.log(`   Daemon Status : Running v${daemonState.currentVersion} (clients: ${daemonState.clients})`)
+  } else if (daemonState.status === 'restart-failed') {
+    console.log(
+      `   Daemon Status : ⚠ Stale v${daemonState.previousVersion} (auto-restart failed: ${daemonState.error} — run: browserpilot daemon restart)`,
+    )
+  } else {
+    console.log(`   Daemon Status : Stopped (starts automatically on first CLI, MCP, or Extension use)`)
+  }
 
   if (!skipNative) {
     const res = await installNativeHost({ extensionIds: allExtIds, dryRun })

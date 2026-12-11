@@ -1,18 +1,20 @@
 import { spawn } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type {
-  AgentChatRequest,
-  AgentStreamEvent,
-  AgentTestResult,
-  BrowserClientInfo,
-  DetectedAgentInfo,
-  SessionInfo,
-  TabGroupColor,
+import {
+  BROWSERPILOT_VERSION,
+  type AgentChatRequest,
+  type AgentStreamEvent,
+  type AgentTestResult,
+  type BrowserClientInfo,
+  type DetectedAgentInfo,
+  type SessionInfo,
+  type TabGroupColor,
 } from '@browserpilot/protocol'
 import {
   isDaemonReachable,
   loadOrCreateDaemonConfig,
+  probeDaemonHealth,
   type DaemonConfigFile,
 } from './config.js'
 import type { ToolExecutionResult } from './tools.js'
@@ -44,6 +46,43 @@ function failedBeforeConnecting(error: unknown, depth = 0): boolean {
   return failedBeforeConnecting(detail.cause, depth + 1)
 }
 
+export function compareSemver(a: string, b: string): number {
+  const parse = (v: string) => {
+    const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(v.trim())
+    if (!match) return null
+    return {
+      major: Number(match[1]),
+      minor: Number(match[2]),
+      patch: Number(match[3]),
+      pre: match[4] ?? '',
+    }
+  }
+  const pa = parse(a)
+  const pb = parse(b)
+  if (!pa || !pb) return 0
+  if (pa.major !== pb.major) return pa.major > pb.major ? 1 : -1
+  if (pa.minor !== pb.minor) return pa.minor > pb.minor ? 1 : -1
+  if (pa.patch !== pb.patch) return pa.patch > pb.patch ? 1 : -1
+  if (pa.pre === pb.pre) return 0
+  if (!pa.pre) return 1
+  if (!pb.pre) return -1
+  return pa.pre > pb.pre ? 1 : -1
+}
+
+function spawnDetachedDaemon(cfg: DaemonConfigFile): void {
+  const cliEntry = path.resolve(__dirname, 'cli.js')
+  const child = spawn(
+    process.execPath,
+    [cliEntry, 'daemon', 'run', '--host', cfg.host, '--port', String(cfg.port)],
+    {
+      detached: true,
+      stdio: 'ignore',
+      env: { ...process.env, BROWSERPILOT_DAEMON_TOKEN: cfg.token },
+    },
+  )
+  child.unref()
+}
+
 export class DaemonClient {
   readonly config: DaemonConfigFile
 
@@ -51,29 +90,94 @@ export class DaemonClient {
     this.config = config
   }
 
-  static async connectOrStart(overrides?: { host?: string; port?: number; token?: string }): Promise<DaemonClient> {
+  static async restartLocalDaemon(
+    cfg: DaemonConfigFile,
+    options?: {
+      previousClientCount?: number
+      reconnectTimeoutMs?: number
+      spawnFn?: (cfg: DaemonConfigFile) => void
+    },
+  ): Promise<DaemonClient> {
+    const existing = new DaemonClient(cfg)
+    await existing.shutdown()
+    for (let i = 0; i < 30; i++) {
+      await new Promise((r) => setTimeout(r, 100))
+      if (!(await isDaemonReachable(cfg))) break
+    }
+    if (await isDaemonReachable(cfg)) {
+      throw new Error(`Previous daemon on ${cfg.host}:${cfg.port} did not stop in time`)
+    }
+
+    const spawnDaemon = options?.spawnFn ?? spawnDetachedDaemon
+    spawnDaemon(cfg)
+
+    let started = false
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 120))
+      if (await isDaemonReachable(cfg)) {
+        started = true
+        break
+      }
+    }
+    if (!started) {
+      throw new Error(`BrowserPilot daemon failed to start on ${cfg.host}:${cfg.port}`)
+    }
+
+    const expectedClients = options?.previousClientCount ?? 0
+    if (expectedClients > 0) {
+      const deadline = Date.now() + (options?.reconnectTimeoutMs ?? 3_000)
+      while (Date.now() < deadline) {
+        const probe = await probeDaemonHealth(cfg)
+        if ((probe?.clients?.length ?? 0) > 0) break
+        await new Promise((r) => setTimeout(r, 150))
+      }
+    }
+
+    return new DaemonClient(cfg)
+  }
+
+  static async connectOrStart(overrides?: {
+    host?: string
+    port?: number
+    token?: string
+    autoUpgradeIdle?: boolean
+    spawnFn?: (cfg: DaemonConfigFile) => void
+  }): Promise<DaemonClient> {
     // When caller supplies explicit connection coordinates (e.g. ephemeral test daemon or env override),
     // avoid overwriting ~/.browserpilot/daemon.json with transient port/token values.
     const hasExplicitTarget = Boolean(overrides?.host && overrides?.port && overrides?.token)
     const cfg: DaemonConfigFile = hasExplicitTarget
       ? { host: overrides!.host!, port: overrides!.port!, token: overrides!.token! }
       : await loadOrCreateDaemonConfig(overrides)
-    if (await isDaemonReachable(cfg)) {
-      return new DaemonClient(cfg)
+    const health = await probeDaemonHealth(cfg)
+    if (health) {
+      const allowAutoUpgrade =
+        (overrides?.autoUpgradeIdle ?? !hasExplicitTarget) &&
+        process.env.BROWSERPILOT_NO_AUTO_RESTART !== '1'
+      const isOlderDaemon =
+        typeof health.version === 'string' && compareSemver(BROWSERPILOT_VERSION, health.version) > 0
+      const clients = Array.isArray(health.clients) ? health.clients : []
+      const isIdle = clients.every((c) => (c.attachedTabCount ?? 0) === 0)
+      if (allowAutoUpgrade && isOlderDaemon && isIdle) {
+        try {
+          return await DaemonClient.restartLocalDaemon(cfg, {
+            previousClientCount: clients.length,
+            spawnFn: overrides?.spawnFn,
+          })
+        } catch {
+          // Best-effort auto-upgrade: fall back to existing reachable daemon if restart fails
+          if (await isDaemonReachable(cfg)) {
+            return new DaemonClient(cfg)
+          }
+        }
+      } else {
+        return new DaemonClient(cfg)
+      }
     }
 
     // Auto-spawn local daemon in detached background mode
-    const cliEntry = path.resolve(__dirname, 'cli.js')
-    const child = spawn(
-      process.execPath,
-      [cliEntry, 'daemon', 'run', '--host', cfg.host, '--port', String(cfg.port)],
-      {
-        detached: true,
-        stdio: 'ignore',
-        env: { ...process.env, BROWSERPILOT_DAEMON_TOKEN: cfg.token },
-      },
-    )
-    child.unref()
+    const spawnDaemon = overrides?.spawnFn ?? spawnDetachedDaemon
+    spawnDaemon(cfg)
 
     for (let i = 0; i < 40; i++) {
       await new Promise((r) => setTimeout(r, 120))
