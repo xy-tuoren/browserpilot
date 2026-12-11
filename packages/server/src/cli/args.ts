@@ -176,8 +176,8 @@ export function printHelp(): void {
   console.log(`BrowserPilot v${BROWSERPILOT_VERSION} — Zero-Click Pure-CDP Browser Control & DevTools CLI
 
 Usage:
-  browserpilot setup [--extension-id <id>] [--dry-run]   Sync extension, auto-install Native Messaging & print MCP config
-  browserpilot doctor [--json]                           Diagnose extension, Native Messaging, Chrome, ffmpeg & daemon
+  browserpilot setup [--extension-id <id>] [--dry-run] [--lang zh|en]   Sync extension, auto-install Native Messaging & print MCP config
+  browserpilot doctor [--json] [--lang zh|en]                           Diagnose extension, Native Messaging, Chrome, ffmpeg & daemon
   browserpilot daemon start | stop | restart | status | run | use <client|browser> | install-service | uninstall-service
   browserpilot clients                                   List connected browsers/profiles (* = active default)
   browserpilot agents [test <id>] [--json]               Detect or connectivity-test local CLI agents (ACP / JSONL / custom)

@@ -3,8 +3,10 @@ import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BROWSERPILOT_VERSION } from '@browserpilot/protocol'
 import { compareSemver, DaemonClient } from '../src/client.js'
+import { detectSystemLocale } from '../src/cli/locale.js'
 import { reconcileRunningDaemonForSetup } from '../src/cli/setup-doctor.js'
 import type { DaemonConfigFile } from '../src/config.js'
+import { buildNativeHostWrapperScript } from '../src/native-install.js'
 
 const TEST_CFG: DaemonConfigFile = { host: '127.0.0.1', port: 19999, token: 'test-token' }
 
@@ -274,5 +276,69 @@ describe('stale daemon auto-restart on setup and idle connectOrStart', () => {
     } finally {
       await idleOlder.close()
     }
+  })
+
+  it('detects CLI system locale across --lang, env vars, macOS AppleLanguages, and Intl fallback', () => {
+    // Explicit --lang overrides everything
+    expect(detectSystemLocale({ flag: 'en', env: { BROWSERPILOT_LANG: 'zh', LANG: 'zh_CN.UTF-8' } })).toBe('en')
+    expect(detectSystemLocale({ flag: 'zh-CN', env: { LANG: 'en_US.UTF-8' } })).toBe('zh')
+
+    // Explicit env overrides (BROWSERPILOT_LANG, LC_ALL, LC_MESSAGES) beat macOS AppleLanguages
+    expect(
+      detectSystemLocale({
+        env: { BROWSERPILOT_LANG: 'en', LANG: 'zh_CN.UTF-8' },
+        platform: 'darwin',
+        macOsPrimaryLanguage: 'zh-Hans-CN',
+      }),
+    ).toBe('en')
+    expect(
+      detectSystemLocale({
+        env: { LC_ALL: 'en_US.UTF-8' },
+        platform: 'darwin',
+        macOsPrimaryLanguage: 'zh-Hans-US',
+      }),
+    ).toBe('en')
+
+    // macOS terminal often sets LANG=en_US.UTF-8 even when macOS system language is Chinese
+    expect(
+      detectSystemLocale({
+        env: { LANG: 'en_US.UTF-8' },
+        platform: 'darwin',
+        macOsPrimaryLanguage: 'zh-Hans-US',
+        intlLocale: 'en-US',
+      }),
+    ).toBe('zh')
+    expect(
+      detectSystemLocale({
+        env: { LANG: 'en_US.UTF-8' },
+        platform: 'darwin',
+        macOsPrimaryLanguage: 'en-US',
+        intlLocale: 'en-US',
+      }),
+    ).toBe('en')
+
+    // Linux & Windows fall back cleanly to LANG / Intl
+    expect(detectSystemLocale({ env: { LANG: 'zh_TW.UTF-8' }, platform: 'linux', intlLocale: 'en-US' })).toBe('zh')
+    expect(detectSystemLocale({ env: { LANG: 'C.UTF-8' }, platform: 'win32', intlLocale: 'zh-CN' })).toBe('zh')
+    expect(detectSystemLocale({ env: {}, platform: 'win32', intlLocale: 'en-GB' })).toBe('en')
+  })
+
+  it('generates a pure-ASCII Windows .cmd Native Messaging wrapper for non-ASCII user profile paths', () => {
+    const winAscii = buildNativeHostWrapperScript(
+      'C:\\Program Files\\nodejs\\node.exe',
+      'C:\\Users\\alice\\AppData\\Roaming\\npm\\node_modules\\browserpilot-cdp\\dist\\native-host.js',
+      true,
+    )
+    expect(winAscii).toContain('"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\alice\\')
+
+    const winCjk = buildNativeHostWrapperScript(
+      'C:\\Program Files\\nodejs\\node.exe',
+      'C:\\Users\\我\\AppData\\Roaming\\npm\\node_modules\\browserpilot-cdp\\dist\\native-host.js',
+      true,
+    )
+    expect(/[^\x00-\x7F]/.test(winCjk)).toBe(false)
+    expect(winCjk).toContain('chcp 65001 >nul 2>&1')
+    expect(winCjk).toContain('\\u6211')
+    expect(winCjk).toContain('pathToFileURL')
   })
 })

@@ -564,10 +564,15 @@ describe('@browserpilot/server full stack: Daemon, Native Host, MCP stdio, CLI &
     expect(doctor.daemonRunning).toBe(true)
     expect(doctor.connectedBrowsers).toBeGreaterThanOrEqual(1)
 
-    const setupOut = await runCli('setup', '--dry-run')
-    expect(setupOut).toContain('com.browserpilot.bridge')
-    expect(setupOut).toContain('Expected Chrome Extension ID')
-    expect(setupOut).toContain('mcpServers')
+    const setupOutEn = await runCli('setup', '--dry-run', '--lang', 'en')
+    expect(setupOutEn).toContain('com.browserpilot.bridge')
+    expect(setupOutEn).toContain('Expected Chrome Extension ID')
+    expect(setupOutEn).toContain('mcpServers')
+
+    const setupOutZh = await runCli('setup', '--dry-run', '--lang', 'zh')
+    expect(setupOutZh).toContain('com.browserpilot.bridge')
+    expect(setupOutZh).toContain('预期扩展 ID')
+    expect(setupOutZh).toContain('mcpServers')
 
     // v1.6 CLI trace + Daemon capability-URL Trace Viewer hosting verification
     const cliTraceFile = path.join(cliHome, 'cli-e2e-trace.html')

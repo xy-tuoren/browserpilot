@@ -9,13 +9,19 @@ All notable changes to **BrowserPilot** (`browserpilot-cdp`) are documented in t
 ## [0.5.2] - 2026-12-10
 
 ### Added
+- **System-Language Auto-Detection for `setup` & `doctor` (`packages/server/src/cli/{locale,setup-doctor,args}.ts`)**:
+  - Automatically detects system language (`zh` / `en`) across macOS (`AppleLanguages` even when terminals default `LANG=en_US.UTF-8`), Windows (`Intl.DateTimeFormat`), and Linux (`LANG`/`LC_ALL`), printing localized onboarding & diagnostic reminders for `browserpilot setup` and `browserpilot doctor` (overridable via `--lang zh|en` or `BROWSERPILOT_LANG`).
 - **Automatic Stale-Daemon Restart on Upgrade (`packages/server/src/{config,client,cli/setup-doctor,cli/daemon-browser}.ts`)**:
   - Updated `browserpilot setup` to detect version mismatches against an already-running local Daemon, notify connected extensions to reload when synced, gracefully restart the stale Daemon, wait briefly for extension/Native Host reconnection, and display clear status (respecting `--dry-run`).
   - Added zero-overhead idle auto-upgrade in `DaemonClient.connectOrStart()` via single-probe `probeDaemonHealth()` + `compareSemver()`: strictly older idle Daemons (zero attached tabs) restart transparently on the next CLI/MCP invocation without needing manual `browserpilot daemon restart`, while active sessions, newer Daemons, and `BROWSERPILOT_NO_AUTO_RESTART=1` are left untouched.
   - Shared `DaemonClient.restartLocalDaemon()` across `setup`, `connectOrStart`, and `browserpilot daemon restart`, with unit and real HTTP tests in `packages/server/test/daemon-auto-restart.test.ts`.
 
 ### Fixed
-- **Cross-OS CI Stability (`packages/server/src/owner-auth.ts`, `packages/*/test/*`)**:
+- **Windows Non-ASCII User Path Native Messaging & Platform-Appropriate Hints (`packages/server/src/{native-install,cli/setup-doctor}.ts`)**:
+  - Generated a pure-ASCII Unicode-escaped Windows `.cmd` Native Messaging wrapper when `native-host.js` resides under non-ASCII user profiles (e.g. `C:\Users\我\...`), preventing `cmd.exe` GBK/OEM codepage corruption under headless Chrome stdio pipes.
+  - Hid macOS-only Touch ID setup instructions on Windows and Linux.
+- **Detached OOPIF Mid-Command Hang & Cross-OS CI Stability (`packages/core/src/{transport,wait}.ts`, `packages/server/src/owner-auth.ts`, `packages/*/test/*`)**:
+  - Immediately rejected in-flight `DirectCDPTransport` CDP requests targeting a child session when Chrome emits `Target.detachedFromTarget` or `Target.targetDestroyed`, and bounded `waitForCondition` iterations by the shared deadline — eliminating 30s hangs when cross-origin iframes are removed/replaced during `waitForFunction` / `waitForSelector` / `waitForText`.
   - Stabilized Windows/macOS/Linux test suites (cross-platform `.mjs` mock owner-auth test scripts, `EBUSY`-resilient Chrome profile cleanup, polling approval-card waits, explicit CI timeouts, and eliminating double-navigation race in `review-replay-trace-regressions.test.ts`).
 
 ## [0.5.1] - 2026-12-10

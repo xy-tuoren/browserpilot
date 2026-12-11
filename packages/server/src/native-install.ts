@@ -306,6 +306,26 @@ export interface InstallNativeHostResult {
   manifestJson: Record<string, unknown>
 }
 
+export function buildNativeHostWrapperScript(
+  nodePath: string,
+  nativeHostJs: string,
+  isWin: boolean,
+): string {
+  if (!isWin) {
+    return `#!/bin/sh\nexec ${JSON.stringify(nodePath)} ${JSON.stringify(nativeHostJs)} "$@"\n`
+  }
+  const hasNonAsciiOrPercent = /[^\x20-\x7E%]|%/.test(nativeHostJs)
+  if (!hasNonAsciiOrPercent) {
+    return `@echo off\r\n"${nodePath}" "${nativeHostJs}" %*\r\n`
+  }
+  const asciiJsLiteral = nativeHostJs
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/[^\x20-\x7E]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)
+    .replace(/%/g, '%%')
+  return `@echo off\r\nchcp 65001 >nul 2>&1\r\n"${nodePath}" -e "import('node:url').then(({pathToFileURL})=>import(pathToFileURL('${asciiJsLiteral}').href))"\r\n`
+}
+
 /**
  * Installs Chrome Native Messaging host wrapper & JSON manifests (plus HKCU registry keys on Windows)
  * so the BrowserPilot extension connects automatically via chrome.runtime.connectNative() with zero
@@ -337,9 +357,7 @@ export async function installNativeHost(options: InstallNativeHostOptions): Prom
     allowed_origins: allowedOrigins,
   }
 
-  const wrapperScript = isWin
-    ? `@echo off\r\n"${process.execPath}" "${nativeHostJs}" %*\r\n`
-    : `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(nativeHostJs)} "$@"\n`
+  const wrapperScript = buildNativeHostWrapperScript(process.execPath, nativeHostJs, isWin)
 
   const targets = getNativeMessagingHostDirs(platform)
   const installedManifests: Array<{ browser: string; manifestPath: string; registryKey?: string }> = []

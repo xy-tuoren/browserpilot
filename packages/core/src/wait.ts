@@ -155,13 +155,30 @@ export async function waitForCondition<T>(
   const deadline = Date.now() + timeoutMs
   let lastError: unknown
 
+  const CHECK_TIMEOUT = Symbol('check-timeout')
+  let attempt = 0
   while (true) {
+    const beforeCheckRemaining = deadline - Date.now()
+    if (attempt > 0 && beforeCheckRemaining <= 0) break
+    attempt++
+    let checkTimer: ReturnType<typeof setTimeout> | undefined
     try {
-      const value = await check()
+      const value =
+        timeoutMs > 0
+          ? await Promise.race([
+              check(),
+              new Promise<typeof CHECK_TIMEOUT>((resolve) => {
+                checkTimer = setTimeout(() => resolve(CHECK_TIMEOUT), Math.max(beforeCheckRemaining, 50))
+              }),
+            ])
+          : await check()
+      if (value === CHECK_TIMEOUT) break
       if (value) return value
       lastError = undefined
     } catch (err) {
       lastError = err
+    } finally {
+      if (checkTimer) clearTimeout(checkTimer)
     }
     const remaining = deadline - Date.now()
     if (remaining <= 0) break

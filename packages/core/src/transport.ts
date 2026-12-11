@@ -101,6 +101,7 @@ interface PendingRequest {
   reject: (err: Error) => void
   timer: ReturnType<typeof setTimeout>
   method: string
+  sessionId?: string
 }
 
 interface DirectTargetRecord {
@@ -244,10 +245,14 @@ export class DirectCDPTransport implements CDPTransport {
         const rec = this.targetsByTabId.get(tabId)
         if (rec) {
           this.tabIdBySessionId.delete(rec.sessionId)
+          if (rec.sessionId) this.rejectSessionPending(rec.sessionId, 'target destroyed')
         }
         const children = this.childSessionsByParentTab.get(tabId)
         if (children) {
-          for (const sid of children) this.tabIdBySessionId.delete(sid)
+          for (const sid of children) {
+            this.tabIdBySessionId.delete(sid)
+            this.rejectSessionPending(sid, 'target destroyed')
+          }
           this.childSessionsByParentTab.delete(tabId)
         }
         this.targetsByTabId.delete(tabId)
@@ -267,6 +272,7 @@ export class DirectCDPTransport implements CDPTransport {
         children.add(params.sessionId)
       }
     } else if (msg.method === 'Target.detachedFromTarget' && typeof params.sessionId === 'string') {
+      this.rejectSessionPending(params.sessionId, 'target detached')
       const parentTabId = this.tabIdBySessionId.get(params.sessionId)
       if (parentTabId !== undefined) {
         const rec = this.targetsByTabId.get(parentTabId)
@@ -299,6 +305,15 @@ export class DirectCDPTransport implements CDPTransport {
     }
   }
 
+  private rejectSessionPending(sessionId: string, reason: string): void {
+    for (const [id, req] of this.pending) {
+      if (req.sessionId !== sessionId) continue
+      clearTimeout(req.timer)
+      this.pending.delete(id)
+      req.reject(new Error(`CDP ${req.method} aborted: ${reason} (${sessionId})`))
+    }
+  }
+
   private async sendRaw<T = Record<string, unknown>>(
     method: string,
     params?: Record<string, unknown>,
@@ -323,6 +338,7 @@ export class DirectCDPTransport implements CDPTransport {
         reject,
         timer,
         method,
+        sessionId,
       })
       this.ws!.send(JSON.stringify(payload), (err) => {
         if (err) {
