@@ -1,6 +1,6 @@
 import {
   compileRecordingArtifacts,
-   compressRecordedSteps,
+  compressRecordedSteps,
   computeStableDomSelector,
   type ActionRecordingResult,
   type RecordedStep,
@@ -11,16 +11,26 @@ const BINDING_NAME = '__browserpilotRecordEvent'
 
 export function buildCaptureScript(maskPasswords: boolean): string {
   return `(() => {
-    if (globalThis.__bpActionRecorderInstalled) {
-      globalThis.__bpActionRecorderEnabled = true;
-      return;
+    if (typeof globalThis.__bpStartRecording === 'function') {
+      globalThis.__bpStartRecording(${maskPasswords});
+      return true;
     }
-    globalThis.__bpActionRecorderInstalled = true;
-    globalThis.__bpActionRecorderEnabled = true;
-    globalThis.__bpAssertMode = Boolean(globalThis.__bpAssertMode);
-
     const pendingInputs = new Map();
-    const lastEmittedValue = new WeakMap();
+    let lastEmittedValue;
+    let maskInputs;
+    let lastScrollY;
+    let scrollTimer;
+    globalThis.__bpStartRecording = (mask) => {
+      for (const timer of pendingInputs.values()) clearTimeout(timer);
+      pendingInputs.clear();
+      clearTimeout(scrollTimer);
+      lastScrollY = Math.round(window.scrollY || 0);
+      lastEmittedValue = new WeakMap();
+      maskInputs = mask;
+      globalThis.__bpAssertMode = false;
+      globalThis.__bpActionRecorderEnabled = true;
+    };
+    globalThis.__bpStartRecording(${maskPasswords});
     const stableSelector = ${computeStableDomSelector.toString()};
 
     function isElem(node) {
@@ -53,7 +63,7 @@ export function buildCaptureScript(maskPasswords: boolean): string {
       if (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio')) {
         return;
       }
-      const isPassword = ${maskPasswords} && tag === 'input' && el.type === 'password';
+      const isPassword = maskInputs && tag === 'input' && el.type === 'password';
       const val = el.isContentEditable ? (el.innerText || '') : (el.value || '');
       const masked = isPassword ? '<REDACTED_PASSWORD>' : val;
       if (lastEmittedValue.get(el) === masked) return;
@@ -96,7 +106,8 @@ export function buildCaptureScript(maskPasswords: boolean): string {
           const sel = stableSelector(el);
           const tag = el.tagName.toLowerCase();
           if ((tag === 'input' || tag === 'textarea' || tag === 'select') && typeof el.value === 'string') {
-            emit({ action: 'assert_value', url: location.href, target: sel, value: el.value });
+            const masked = maskInputs && tag === 'input' && el.type === 'password';
+            emit({ action: 'assert_value', url: location.href, target: sel, value: masked ? '<REDACTED_PASSWORD>' : el.value });
           } else {
             const txt = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 120);
             if (txt) {
@@ -167,11 +178,10 @@ export function buildCaptureScript(maskPasswords: boolean): string {
         const el = isElem(rawTarget) ? rawTarget : e.target;
         if (!isElem(el)) return;
         const prev = pendingInputs.get(el);
-        if (prev) {
-          clearTimeout(prev);
-          pendingInputs.delete(el);
-        }
-        recordInputNow(el);
+        // A blur can commit a value that was typed before this recording began.
+        if (!prev && el.tagName.toLowerCase() !== 'select') return;
+        flushPendingInputs();
+        if (!prev) recordInputNow(el);
       }, true);
 
       doc.addEventListener('keydown', (e) => {
@@ -205,8 +215,6 @@ export function buildCaptureScript(maskPasswords: boolean): string {
       mo.observe(document.documentElement, { childList: true, subtree: true });
     }
 
-    let lastScrollY = Math.round(window.scrollY || 0);
-    let scrollTimer = null;
     window.addEventListener('scroll', () => {
       if (!globalThis.__bpActionRecorderEnabled) return;
       if (scrollTimer) clearTimeout(scrollTimer);
@@ -219,6 +227,7 @@ export function buildCaptureScript(maskPasswords: boolean): string {
         }
       }, 300);
     }, { passive: true });
+    return true;
   })()`
 }
 
@@ -241,6 +250,8 @@ export function buildActionRecordingResult(
 export class ActionRecorder {
   private readonly session: TabCDPSession
   private recording = false
+  private starting = false
+  private recordingId?: string
   private startedAt = 0
   private steps: RecordedStep[] = []
   private apiCalls: Array<{ timestamp: number; method: string; url: string; status?: number }> = []
@@ -254,8 +265,8 @@ export class ActionRecorder {
     this.session = session
   }
 
-  isRecording(): boolean {
-    return this.recording
+  isRecording(recordingId?: string): boolean {
+    return this.recording && (recordingId === undefined || recordingId === this.recordingId)
   }
 
   getSteps(): RecordedStep[] {
@@ -281,9 +292,12 @@ export class ActionRecorder {
   }
 
   async setAssertMode(enabled: boolean): Promise<void> {
-    await this.session
-      .send('Runtime.evaluate', { expression: `globalThis.__bpAssertMode = ${Boolean(enabled)};` })
-      .catch(() => {})
+    if (!this.recording) throw new Error('Start the action recorder before arming an assertion.')
+    const result = await this.session.send<{ result?: { value?: boolean } }>('Runtime.evaluate', {
+      expression: `globalThis.__bpActionRecorderEnabled && (globalThis.__bpAssertMode = ${Boolean(enabled)})`,
+      returnByValue: true,
+    })
+    if (result.result?.value !== enabled) throw new Error('The recorder did not confirm assertion mode.')
   }
 
   private pushStep(step: RecordedStep): void {
@@ -298,18 +312,28 @@ export class ActionRecorder {
     }
   }
 
-  async start(options: { maskPasswords?: boolean } = {}): Promise<{ startedAt: number; url: string }> {
-    if (this.recording) {
-      throw new Error('Action recorder is already running on this tab')
+  async start(options: { maskPasswords?: boolean } = {}): Promise<{ startedAt: number; url: string; recordingId: string }> {
+    if (this.recording || this.starting) throw new Error('Action recorder is already running on this tab')
+    this.starting = true
+    try {
+      const started = await this.installCapture(options.maskPasswords !== false)
+      this.recordingId = crypto.randomUUID()
+      return { ...started, recordingId: this.recordingId }
+    } catch (error) {
+      await this.disableCapture()
+      throw error
+    } finally {
+      this.starting = false
     }
+  }
+
+  private async installCapture(maskPasswords: boolean): Promise<{ startedAt: number; url: string }> {
     await this.session.ensureBaseDomains()
-    const maskPasswords = options.maskPasswords !== false
     this.steps = []
     this.apiCalls = []
     this.errors = []
     this.pendingReqMethods.clear()
     this.startedAt = Date.now()
-    this.recording = true
 
     const initialUrlRes = await this.session.send<{ result?: { value?: string } }>('Runtime.evaluate', {
       expression: 'location.href',
@@ -328,7 +352,11 @@ export class ActionRecorder {
     })
     this.scriptId = added.identifier ?? null
 
-    await this.session.send('Runtime.evaluate', { expression: scriptSource })
+    const installed = await this.session.send<{ result?: { value?: boolean } }>('Runtime.evaluate', {
+      expression: scriptSource, returnByValue: true,
+    })
+    if (installed.result?.value !== true) throw new Error('The page did not confirm recorder startup.')
+    this.recording = true
 
     this.unsubs.push(
       this.session.on('Runtime.bindingCalled', (params) => {
@@ -411,9 +439,16 @@ export class ActionRecorder {
       })
       .catch(() => {})
 
-    this.recording = false
     const durationMs = Date.now() - this.startedAt
+    await this.disableCapture()
+    return buildActionRecordingResult(this.steps, durationMs, {
+      apiCalls: this.apiCalls,
+      errors: this.errors,
+    })
+  }
 
+  private async disableCapture(): Promise<void> {
+    this.recording = false
     for (const off of this.unsubs) off()
     this.unsubs = []
 
@@ -424,11 +459,6 @@ export class ActionRecorder {
     await this.session
       .send('Runtime.evaluate', { expression: 'globalThis.__bpActionRecorderEnabled = false; globalThis.__bpAssertMode = false;' })
       .catch(() => {})
-
-    return buildActionRecordingResult(this.steps, durationMs, {
-      apiCalls: this.apiCalls,
-      errors: this.errors,
-    })
   }
 
   dispose(): void {

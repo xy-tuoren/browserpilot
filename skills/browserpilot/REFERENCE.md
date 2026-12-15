@@ -1,6 +1,8 @@
 # BrowserPilot Complete Reference
 
-## 1. All 51 MCP Tools (`browserpilot mcp`)
+## 1. All 59 MCP tools (`browserpilot mcp --full`)
+
+The default profile advertises 20 tools. Use `--caps` to request additional groups.
 
 | Category | Tools | Key Notes |
 | :--- | :--- | :--- |
@@ -9,6 +11,9 @@
 | **Trusted Interaction & Waits** | `browser_click`, `browser_check`, `browser_fill`, `browser_fill_form`, `browser_type`, `browser_press_key`, `browser_hover`, `browser_scroll`, `browser_drag`, `browser_select_option`, `browser_upload_file`, `browser_handle_dialog`, `browser_wait`, `browser_batch`, `browser_handoff` | `browser_click` & `browser_fill` run Playwright-grade auto-waiting retry loops across DOM remounts, animations, overlays, and disabled states, support `strict` mode, and never scroll already-visible popovers. `browser_upload_file` works on both `<input type="file">` AND dynamic off-DOM file-chooser buttons. `browser_check` handles `sr-only` switches wrapped in `<label>`. `browser_wait` supports `selector`+`state`, `text`+`gone`, `url`, `responseUrl`, `fn`, `popup`, and `frame`. |
 | **Context & System Control** | `browser_clipboard`, `browser_pdf`, `browser_init_script`, `browser_permissions`, `browser_emulate`, `browser_cookies`, `browser_storage` | `browser_clipboard` reads/writes plain text & rich HTML. `browser_pdf` exports PDF via CDP `Page.printToPDF`. `browser_init_script` injects scripts before page JS across navigations. `browser_permissions` grants/resets browser permissions. |
 | **DevTools Debugging** | `browser_evaluate`, `browser_console`, `browser_network`, `browser_network_intercept`, `browser_styles`, `browser_react_info`, `browser_debugger`, `browser_live_edit`, `browser_performance`, `browser_cdp` | `browser_evaluate` supports `frame` targeting. `browser_network` with `requestId` returns headers, timing, initiator stack, and body. `browser_styles` returns clean author rules with `file:line`. |
+| **Tab context and search** | `browser_tabs_context`, `browser_find` | Read a set of tabs or find targets on a specific page. Pass `clientId` with the appropriate tab IDs. |
+| **Touch and diagnostics** | `browser_touch`, `browser_gif`, `browser_trace` | Tap or swipe, record visual steps, or inspect an execution trace. |
+| **Saved tasks** | `browser_shortcuts`, `browser_schedule`, `browser_memory` | Save and replay steps, schedule a workflow, or maintain local per-site notes. |
 | **Downloads, Media & Sandbox** | `browser_downloads`, `browser_action_recorder`, `browser_record`, `browser_exec` | `browser_action_recorder` captures user steps + concurrent XHR/Fetch API calls & dialogs/errors. `browser_exec` exposes fluent `locator()`, `navigate()`, direct function `evaluate(fn, ...args)`, `onResponse`, `mouse`, `keyboard`, and DevTools handles; suppresses noisy page console/CSP errors to a 1-line summary on success unless `verboseErrors: true`. |
 
 ---
@@ -34,7 +39,10 @@ Works across `click`, `check`, `fill`, `type`, `hover`, `scroll`, `select_option
 
 ```bash
 # Diagnostics & daemon lifecycle
-browserpilot doctor [--json]
+browserpilot setup [--dry-run] [--verbose]
+browserpilot doctor [--check | --smoke] [--client <id>] [--json]
+browserpilot clients
+browserpilot skill [--path | --raw | --reference]
 browserpilot status
 browserpilot daemon start | stop | restart | status
 browserpilot browser start [--headless] [--cdp-port 9222]
@@ -43,14 +51,14 @@ browserpilot connect-cdp http://127.0.0.1:9222
 # Tabs, frames & navigation
 browserpilot tabs
 browserpilot frames [--tab <id>]
-browserpilot open <url> [--tab-group <name>] [--background] [--no-group] [--json]
+browserpilot open <url> [--snapshot] [--tab-group <name>] [--background] [--no-group] [--json]
 browserpilot activate [<tabId>] [--tab <id>] [--url <substr>] [--json]   # alias: focus
-browserpilot navigate <url> [--tab <id>]
+browserpilot navigate <url> [--snapshot] [--tab <id>] [--json]
 browserpilot back | forward | reload [--ignore-cache] [--tab <id>]
 browserpilot close [<tabId>] [--tab <id>]
 
 # Perception, locators & screenshots
-browserpilot snapshot [--tab <id>] [--search "<regex>"] [--scope "<css|ref>"] [--frame "<frame>"] [--full]
+browserpilot snapshot [--json] [--tab <id>] [--search "<regex>"] [--scope "<css|ref>"] [--frame "<frame>"] [--full]
 browserpilot markdown [--search "<regex>"] [--full] [--tab <id>]
 browserpilot html [--selector "<css>"] [--search "<regex>"] [--full] [--tab <id>]
 browserpilot locator <ref|selector> [--tab <id>]
@@ -59,10 +67,10 @@ browserpilot labeled-screenshot [outputPath] [--tab <id>]
 
 # Actions & waits
 browserpilot click <ref|locator> [--force] [--strict] [--timeout <ms>] [--double] [--button left|right|middle] [--modifiers Meta,Shift] [--tab <id>]
-browserpilot check | uncheck <ref|locator> [--force] [--tab <id>]
-browserpilot fill <ref|locator> <value> [--tab <id>]
+browserpilot check | uncheck <ref|locator> [--strict] [--timeout <ms>] [--force] [--tab <id>]
+browserpilot fill <ref|locator> <value> [--strict] [--timeout <ms>] [--tab <id>]
 browserpilot fill-form '<json-fields>' [--tab <id>]
-browserpilot select <ref|locator> <val1> [val2...] [--tab <id>]
+browserpilot select <ref|locator> <val1> [val2...] [--strict] [--timeout <ms>] [--tab <id>]
 browserpilot upload <ref|locator> <file1> [file2...] [--tab <id>]
 browserpilot type [target] <text> [--tab <id>]
 browserpilot key <Enter|Escape|Cmd+a|ArrowDown> [--down|--up] [--repeat <N>] [--tab <id>]
@@ -70,7 +78,10 @@ browserpilot hover <ref|locator> [--tab <id>]
 browserpilot drag <from> <to> [--steps <N>] | --points "x1,y1;x2,y2;..." [--tab <id>]
 browserpilot scroll [down|up|left|right] [--amount <px>] [--target <ref|sel>] [--tab <id>]
 browserpilot dialog <accept|dismiss> [--prompt <text>] [--auto] [--tab <id>]
-browserpilot wait [--selector "<loc>"] [--state visible|hidden|attached|detached] [--text "<str>"] [--gone] [--url "<pat>"] [--response "<url>"] [--fn "<js>"] [--popup] [--frame "<f>"] [--ms <N>] [--timeout <ms>]
+browserpilot batch <json|-> [--client <id>] [--tab <id>] [--operation-id <id>] [--resume-from <step>] [--recover-fields] [--json] [--snapshot]
+browserpilot batch --status <operationId> [--client <id>] [--tab <id>] [--json]
+browserpilot batch --cancel <operationId> [--client <id>] [--tab <id>] [--json]
+browserpilot wait [--selector "<ref|loc>"] [--expected-text <str> | --expected-value <str>] [--json] [--state visible|hidden|attached|detached] [--text "<str>"] [--gone] [--url "<pat>"] [--response "<url>"] [--fn "<js>"] [--popup] [--frame "<f>"] [--ms <N>] [--timeout <ms>]
 browserpilot handoff "<message>" [--timeout <ms>] [--tab <id>]
 
 # Context, clipboard, PDF & permissions
@@ -90,6 +101,11 @@ browserpilot perf [metrics|heap|trace_start|trace_stop|cpu_start|cpu_stop] [--ta
 # Downloads & action recording
 browserpilot downloads [list|wait|clear] [--dir <path>] [--pattern <regex>] [--tab <id>]
 browserpilot record-actions [start|stop|status] [--format all|skill|script|batch] [--tab <id>]
+
+# Record and replay on the same browser
+browserpilot codegen --client <id> --tab <tabId> --format batch -o flow.json
+browserpilot run flow.json --client <id> --tab <tabId> --trace report.html
+browserpilot run flow.json --headless --trace report.html
 
 # Stateful JS sessions
 browserpilot session new [--tab-group <name>] [--tab-group-color <color>]
@@ -129,7 +145,53 @@ Inside `browserpilot exec -s <id> -e '...'` (or MCP `browser_exec`):
 
 ---
 
-## 5. Troubleshooting
+## 5. Batches and workflow replay
+
+### Agent receipts
+
+The browser-only MCP profile includes `browser_batch`. For other profiles, check `tools/list` or start with `--caps=interaction`. A batch takes a `steps` array. Supply operation controls as top-level MCP arguments or CLI flags. A `batch_controls` error means one of these was misplaced or used the wrong spelling. Use the CLI's `batch -` to stream that array or a versioned workflow object over stdin. A nonzero exit may mean earlier steps ran. Read the JSON line even then.
+
+| Status | Meaning | Next action |
+| --- | --- | --- |
+| `observed` | A snapshot or find returned. | Pin `clientId` and `tabId`. Inspect `truncated`, `isDiff` and matching refs. |
+| `ready` | The ID has no claim at the time of lookup. | Use it for a new plan. A request in transit can still arrive. |
+| `running` | A batch is executing. | Check `currentStep` and poll again without steps. |
+| `cancelled` | No more steps will run with this ID. | Inspect `completed` and the page for effects. |
+| `completed` | The commands ran. A batch lacked a final assertion. | Confirm the result on the page. |
+| `verified` | A scoped check passed, or the last batch step was a successful assertion. | Confirm the check corresponds to the user's requested outcome. |
+| `rejected` | A request or continuation was refused. | Check the reason and any earlier progress before deciding what to do. |
+| `failed` | A step or check failed. | Read the one-based `failedStep` and `reason`. Earlier writes remain in effect. |
+| `unknown` | An action may have reached the page. | Inspect current state. A lost reply may leave no known step count. |
+
+### Tracked batches
+
+1. Obtain an `operationId` from `browser_snapshot`, `browser_find`, or an open/navigation with `returnSnapshot: true`. Use the issuing connection, access policy, `clientId`, `tabId` and optional `sessionId`. Each new plan needs a fresh ID. Omit the ID for legacy untracked execution.
+2. Send `browser_batch` with the ID and steps. A duplicate returns the running or finished receipt without repeating actions. A different plan with that ID returns `operation_conflict`. A competing tracked batch on the same connection and tab returns `tab_busy`. Wait for it to finish and observe again.
+3. For an interrupted request, send the same ID and routing fields without steps. A `cached` receipt refers to the earlier run and contains no saved page. A lost response can trigger a read-only lookup. A new connection, expired operation or evicted receipt can leave the outcome unknown. Inspect the actual page before any further action.
+4. Only use `resumeFrom` when provided by the receipt. Send the ID, that step number, the same field recovery setting and `steps.slice(resumeFrom - 1)` from the original plan. The server also accepts the full original list. You may change assertion timeouts. Dropping, adding or changing any remaining step causes a conflict. The CLI uses `--resume-from N` with the remaining steps or original plan. `resumedFrom` records where the current attempt started. Counts and failure positions always refer to the complete plan.
+
+To stop pending steps, pass the routing fields, `operationId` and `cancel: true`. Omit steps and `resumeFrom`. An acknowledgement with `cancelRequested` is provisional. Poll until the status settles. A dispatched write may finish or leave an `unknown` outcome. A cancelled ID also rejects late requests and continuations. Cancelling an already finished operation returns its receipt.
+
+Receipts live in memory on the original connection. Up to 512 IDs are retained per manager. Idle records expire 30 minutes after observation or the last execution. No page content, field values or executable plans are stored in this history. Completed effects are never rolled back.
+
+Set `recoverFields: true` or `--recover-fields` for a batch whose native text fields or selects can remount. Only observed refs used for `fill`, `select_option` and `assert_value` are eligible. The original field must still be attached at the start. Its unique ID, parent, form, type, role and accessible name must agree. Passwords, known sensitive fields, buttons and arbitrary clicks are excluded. On resume, a previously recovered node must still be present and verifiable. `recoveredFields` counts distinct remapped refs. Outside the batch, request a new snapshot for current refs.
+
+### Interpreting results
+
+- Use `returnSnapshot: true` on open or navigation for up to 8,000 characters of page content. MCP batches include a final snapshot after success by default. Explicit `returnSnapshot: true` also includes up to 6,000 characters of the current viewport when a check fails and can be rechecked. This page data appears only in the immediate output. For compact output set `returnSnapshot: false`. CLI batches omit page content unless given `--snapshot`. Snapshot text can include page data. Keep it separate from the compact receipt in logs. A `snapshotUnavailable` result calls for a fresh observation.
+- `completed` counts the confirmed prefix of a batch, and `checksPassed` counts passed assertions. A `next` of `observe` calls for new refs or a more precise target. For `recheck`, run just the missing check. For `inspect`, determine whether the page already applied the write. No rollback occurs.
+- Use `strict: true` with `click`, `dblclick`, `fill`, `check`, `uncheck` and `select_option` to stop on multiple matches. A `scroll` with `untilTarget` stops the batch if the target cannot be found within `maxScrolls`.
+- An element ref such as `e12` or `[e12]` works as the `selector` for `browser_wait`. Use `expectedText` for a visible substring or `expectedValue` for the exact field value. For a remount, locate the new element by role and name. Use a fresh snapshot after a document change.
+
+### Replay files
+
+Use a JSON array or a file with `{"version":1,"steps":[...]}`. Older objects with a `steps` array are also accepted. `browser_batch` takes the array. Choose one browser and tab at the start. Reconfirm both after a disconnect. Standalone `run --cdp <url>` requires one page and cannot reuse tab numbers from another connection.
+
+- `check` and `uncheck` set the desired state. `dblclick` keeps both clicks.
+- `assert_visible`, `assert_text` and `assert_value` verify a visible element specified by `target`. Use `value` for a text substring or the exact form value. Use chained selectors such as `iframe >> #sku` for frames.
+- Inspect the failed step in the output or trace. If the result is unknown, check the page before repeating a write. Re-record old exports that lost assertions or gestures.
+
+## 6. Troubleshooting
 
 | Symptom | Cause | Action |
 | :--- | :--- | :--- |

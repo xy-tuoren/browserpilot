@@ -12,5 +12,7 @@ coverage/
 .env.*
 packages/server/extension/
 packages/server/README.md
+packages/server/README.zh-CN.md
+packages/server/CHANGELOG.md
 packages/server/LICENSE
 *.tgz

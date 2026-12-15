@@ -482,7 +482,8 @@ export function renderTraceViewerHtml(trace: TraceData): string {
 
       let lang = 'zh';
       let theme = 'dark';
-      let selectedIdx = TRACE.steps.length ? 0 : -1;
+      const firstFailedAction = TRACE.steps.findIndex((step) => step.status === 'error');
+      let selectedIdx = firstFailedAction >= 0 ? firstFailedAction : TRACE.steps.length ? 0 : -1;
       let leftTab = 'steps';
       let codeFmt = 'playwright';
       let viewMode = 'after';
@@ -641,7 +642,13 @@ export function renderTraceViewerHtml(trace: TraceData): string {
         } else if (rightTab === 'call' && step) {
           let html = '';
           if (step.error) {
-            html += '<div class="kv"><div class="kv-label">' + esc(t.lblError) + '</div><div class="kv-val err">' + esc(step.error) + '</div></div>';
+            const [message, ...stack] = step.error.split('\\n');
+            html += '<div class="kv"><div class="kv-label">' + esc(t.lblError) + '</div><div class="kv-val err">' + esc(message) + '</div>';
+            if (stack.length) {
+              html += '<details><summary>' + (lang === 'zh' ? '错误详情' : 'Error details') +
+                '</summary><div class="kv-val">' + esc(stack.join('\\n')) + '</div></details>';
+            }
+            html += '</div>';
           }
           html += '<div class="kv"><div class="kv-label">' + esc(t.lblAction) + '</div><div class="kv-val">' + esc(step.action) + ' (#' + (step.index + 1) + ')</div></div>';
           if (step.target) {
@@ -686,14 +693,23 @@ export function renderTraceViewerHtml(trace: TraceData): string {
         }
       }
 
+      function revealSelection() {
+        for (const selector of ['.step-item.selected', '.thumb.selected']) {
+          document.querySelector(selector)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+      }
       $('hdr-status').style.cursor = 'pointer';
       $('hdr-status').onclick = () => {
-        const errStepIdx = TRACE.steps.findIndex((s) => s.status === 'error' || s.consoleEntries.some((c) => c.level === 'error' || c.level === 'exception'));
+        const errStepIdx = firstFailedAction >= 0 ? firstFailedAction :
+          TRACE.steps.findIndex((s) => s.consoleEntries.some((c) => c.level === 'error' || c.level === 'exception'));
         if (errStepIdx >= 0) {
           selectedIdx = errStepIdx;
-          if (TRACE.steps[errStepIdx].status !== 'error') rightTab = 'console';
-          else rightTab = 'call';
+          leftTab = 'steps';
+          filterText = '';
+          $('step-filter').value = '';
+          rightTab = firstFailedAction >= 0 ? 'call' : 'console';
           renderAll();
+          revealSelection();
         }
       };
       $('btn-lang').onclick = () => { lang = lang === 'zh' ? 'en' : 'zh'; renderAll(); };
@@ -730,6 +746,7 @@ export function renderTraceViewerHtml(trace: TraceData): string {
       });
 
       renderAll();
+      if (firstFailedAction >= 0) revealSelection();
     })();
   </script>
 </body>

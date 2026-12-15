@@ -1,3 +1,4 @@
+import { BROWSER_ONLY_GUIDANCE } from './guidance.js'
 import { execFile, spawn } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
@@ -26,6 +27,7 @@ import {
   buildAcpMcpServers as buildAcpMcpServersConfig,
   buildAgentBaseEnv,
   buildJsonlSpawnArgs,
+  resolveCrossPlatformSpawn,
   resolveTaskTabGroup as resolveRequestTaskTabGroup,
   restrictCodexMcpServers,
   terminateProcessCleanly,
@@ -157,7 +159,8 @@ export class AgentRunner {
     let version: string | undefined
     if (spec.builtin) {
       try {
-        const { stdout } = await execFileAsync(resolvedPath, ['--version'], {
+        const probe = resolveCrossPlatformSpawn(resolvedPath, ['--version'])
+        const { stdout } = await execFileAsync(probe.command, probe.args, {
           env,
           timeout: Math.min(timeoutMs, 4_000),
           windowsHide: true,
@@ -230,7 +233,7 @@ export class AgentRunner {
       ac.signal.throwIfAborted()
       const mode = resolveAgentPermissionMode(req)
       if (mode === 'browser-only') {
-        enrichedPrompt = '[BrowserPilot browser-only access]\nUse individual BrowserPilot browser tools such as browser_snapshot, browser_find, browser_click, and browser_evaluate. Arbitrary host JavaScript (browser_exec), raw CDP, local file access, and stored workflow execution are unavailable. Ask the user to enable Allow Local Tools if local access is needed.\n\n' + enrichedPrompt
+        enrichedPrompt = BROWSER_ONLY_GUIDANCE + '\n\n' + enrichedPrompt
       }
 
       if (spec.protocol === 'acp') {
@@ -286,8 +289,17 @@ export class AgentRunner {
     return resolveRequestTaskTabGroup(req)
   }
 
+  private daemonForTurn(req: AgentChatRequest, allowLocalTools?: boolean): AgentRunnerDaemonInfo {
+    const info = this.getDaemonInfo(allowLocalTools)
+    if (!req.clientId) return info
+    const url = new URL(info.mcpHttpUrl)
+    url.searchParams.set('clientId', req.clientId)
+    if (req.activeTab?.tabId !== undefined) url.searchParams.set('tabId', String(req.activeTab.tabId))
+    return { ...info, mcpHttpUrl: url.toString() }
+  }
+
   private buildAcpMcpServers(client: AcpAgentClient, spec: AgentAdapterSpec, req: AgentChatRequest): AcpMcpServerConfig[] {
-    return buildAcpMcpServersConfig(client, spec, req, this.getDaemonInfo)
+    return buildAcpMcpServersConfig(client, spec, req, (local) => this.daemonForTurn(req, local))
   }
 
   private buildBaseEnv(
@@ -295,7 +307,7 @@ export class AgentRunner {
     req: AgentChatRequest,
     resolvedPath?: string,
   ): Promise<NodeJS.ProcessEnv> {
-    return buildAgentBaseEnv(spec, req, this.getDaemonInfo, resolvedPath)
+    return buildAgentBaseEnv(spec, req, (local) => this.daemonForTurn(req, local), resolvedPath)
   }
 
   private awaitPermissionDecision(
@@ -348,7 +360,8 @@ export class AgentRunner {
     const mode = resolveAgentPermissionMode(req)
     const allowLocal = mode !== 'browser-only'
     const policy = allowLocal ? 'full' : 'browser-only'
-    const poolKey = req.sessionId ? `${spec.id}:${req.sessionId}:${policy}` : null
+    const sessionKey = (id: string) => JSON.stringify([spec.id, id, policy, req.clientId, req.activeTab?.tabId])
+    const poolKey = req.sessionId ? sessionKey(req.sessionId) : null
     let pooled = poolKey ? this.acpPool.get(poolKey) : undefined
     let model: string | undefined
 
@@ -385,7 +398,7 @@ export class AgentRunner {
         signal.removeEventListener('abort', onStartupAbort)
       }
       model = created.model
-      const key = `${spec.id}:${created.sessionId}:${policy}`
+      const key = sessionKey(created.sessionId)
       pooled = {
         key,
         agentId: spec.id,
@@ -462,7 +475,7 @@ export class AgentRunner {
     const startedAt = Date.now()
     const mode = resolveAgentPermissionMode(req)
     const allowLocal = mode !== 'browser-only'
-    const info = this.getDaemonInfo(allowLocal)
+    const info = this.daemonForTurn(req, allowLocal)
     const cwd = req.cwd || spec.cwd || process.cwd()
     let tempMcpPath: string | null = null
 
@@ -506,7 +519,8 @@ export class AgentRunner {
         args = await restrictCodexMcpServers({ command: resolvedPath, args, cwd, env, signal })
       }
       signal.throwIfAborted()
-      const proc = spawn(resolvedPath, args, {
+      const launch = resolveCrossPlatformSpawn(resolvedPath, args)
+      const proc = spawn(launch.command, launch.args, {
         cwd,
         env,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -600,7 +614,7 @@ export class AgentRunner {
     const startedAt = Date.now()
     const mode = resolveAgentPermissionMode(req)
     const allowLocal = mode !== 'browser-only'
-    const info = this.getDaemonInfo(allowLocal)
+    const info = this.daemonForTurn(req, allowLocal)
     const cwd = req.cwd || spec.cwd || process.cwd()
     const sessionId = req.sessionId || `stdio_${crypto.randomBytes(4).toString('hex')}`
 
@@ -628,7 +642,8 @@ export class AgentRunner {
 
     const env = await this.buildBaseEnv(spec, req, resolvedPath)
     signal.throwIfAborted()
-    const proc = spawn(resolvedPath, args, {
+    const launch = resolveCrossPlatformSpawn(resolvedPath, args)
+    const proc = spawn(launch.command, launch.args, {
       cwd,
       env,
       stdio: [spec.stdinPrompt ? 'pipe' : 'ignore', 'pipe', 'pipe'],

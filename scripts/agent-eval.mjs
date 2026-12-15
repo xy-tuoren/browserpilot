@@ -138,7 +138,14 @@ async function main() {
     const fullSchemaBytes = Buffer.byteLength(JSON.stringify(fullList.tools), 'utf8')
 
     const recorder = createMeasurementRecorder()
-    const measuredCall = (client, name, args = {}) => recorder.call(name, () => client.callTool({ name, arguments: args }))
+    const advertised = new Map([
+      [coreClient, new Set(coreList.tools.map((tool) => tool.name))],
+      [fullClient, new Set(fullList.tools.map((tool) => tool.name))],
+    ])
+    const measuredCall = (client, name, args = {}) => {
+      if (!advertised.get(client)?.has(name)) throw new Error(`Tool not advertised by this MCP profile: ${name}`)
+      return recorder.call(name, () => client.callTool({ name, arguments: args }))
+    }
     const call = async (client, name, args = {}) => {
       const res = await measuredCall(client, name, args)
       const text = res.content.map((c) => c.text || '').join('\n')
@@ -188,14 +195,13 @@ async function main() {
       if (!snap.includes('Panel') || !snap.includes('Save')) throw new Error('Shadow scope failed')
       await call(coreClient, 'browser_fill', { target: '#app >> #pnl >> #fld >> #f', value: 'shadow-win' })
       await call(coreClient, 'browser_click', { target: '#app >> #pnl >> #save' })
-      const out = await call(coreClient, 'browser_evaluate', { expression: 'document.getElementById("out").textContent' })
-      if (out.trim() !== 'saved:shadow-win') throw new Error(`Expected saved:shadow-win, got ${out}`)
+      await call(coreClient, 'browser_wait', { selector: '#out', expectedText: 'saved:shadow-win' })
     })
 
     // 4. 2-Level Nested Cross-Origin Iframes (same-site + OOPIF)
     await runTask('eval-frames', '2-Level Cross-Origin + OOPIF Frames', async () => {
       await call(fullClient, 'browser_navigate', { url: `${baseUrl}/`, waitUntil: 'load' })
-      await call(fullClient, 'browser_wait', { ms: 250 })
+      await call(fullClient, 'browser_wait', { selector: '#pay >> #inner >> #otp' })
       const frames = await call(fullClient, 'browser_frames')
       await call(fullClient, 'browser_fill', { target: '#pay >> #card', value: '4242' })
       await call(fullClient, 'browser_fill', { target: '#pay >> #inner >> #otp', value: '123456' })
@@ -209,8 +215,7 @@ async function main() {
       await call(coreClient, 'browser_navigate', { url: `${baseUrl}/infinite`, waitUntil: 'load' })
       await call(coreClient, 'browser_scroll', { untilTarget: '#item-44', maxScrolls: 25, amount: 520 })
       await call(coreClient, 'browser_click', { target: '#item-44 button' })
-      const out = await call(coreClient, 'browser_evaluate', { expression: 'document.getElementById("picked").textContent' })
-      if (out.trim() !== 'picked:44') throw new Error(`Expected picked:44, got ${out}`)
+      await call(coreClient, 'browser_wait', { selector: '#picked', expectedText: 'picked:44' })
     })
 
     // 6. Strict CSP + Security Guardrails (Untrusted Boundary + Restricted Sandbox)
@@ -242,8 +247,7 @@ async function main() {
       await call(coreClient, 'browser_click', { target: btnRef[1] })
       const clickMs = Date.now() - tClick
 
-      const st = await call(coreClient, 'browser_evaluate', { expression: 'document.getElementById("st").textContent' })
-      if (st.trim() !== 'q:fast-find') throw new Error(`Expected q:fast-find, got ${st}`)
+      await call(coreClient, 'browser_wait', { selector: '#st', expectedText: 'q:fast-find' })
 
       const multiCtx = await call(fullClient, 'browser_tabs_context', { action: 'read_all', mode: 'summary' })
       if (!multiCtx.includes('11k-DOM Admin')) throw new Error('browser_tabs_context did not synthesize open tab')

@@ -2,10 +2,11 @@ import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { DirectCDPTransport, SessionManager } from '@browserpilot/core'
+import { validateWorkflowSteps, type BrowserTarget } from '@browserpilot/protocol'
 import { ensureBrowserPilotHome, getBrowserPilotHomeDir } from './config.js'
 import { withFileLock, writeFileAtomic } from './file-store.js'
 import { launchManagedBrowser } from './cli/launch.js'
-import { parseWorkflowPayload, runSingleReplayStep, type ReplayFlowStep, type ReplayToolCaller } from './cli/replay.js'
+import { parseWorkflowPayload, runWorkflowSteps, type ReplayFlowStep, type ReplayToolCaller } from './workflow.js'
 import { getShortcut } from './shortcuts-memory.js'
 import { executeTool, type ToolRuntimeContext } from './tools.js'
 
@@ -173,6 +174,7 @@ export async function executeScheduledTask(
   task: ScheduledTask,
   daemonToolContext?: () => ToolRuntimeContext,
   runAgentPrompt?: ScheduledAgentExecutor,
+  target: BrowserTarget = {},
 ): Promise<ScheduleRunReport> {
   const startedAt = Date.now()
 
@@ -204,30 +206,6 @@ export async function executeScheduledTask(
   let manager: SessionManager | null = null
 
   try {
-    let caller: ReplayToolCaller
-    if (task.headless || !daemonToolContext) {
-      launched = await launchManagedBrowser({ headless: true, ephemeral: true })
-      transport = await DirectCDPTransport.connect(launched.endpoint)
-      manager = new SessionManager(transport)
-      const runtimeCtx: ToolRuntimeContext = {
-        getManager: () => manager!,
-        listClients: () => [
-          {
-            clientId: `sched-${task.id}`,
-            transport: 'direct-cdp',
-            browser: `Chromium (${launched!.endpoint})`,
-            connectedAt: Date.now(),
-            lastSeenAt: Date.now(),
-            attachedTabCount: manager!.getAttachedTabCount(),
-          },
-        ],
-      }
-      caller = { callTool: (tool, args) => executeTool(runtimeCtx, tool, args) }
-    } else {
-      const ctx = daemonToolContext()
-      caller = { callTool: (tool, args) => executeTool(ctx, tool, args) }
-    }
-
     let steps: ReplayFlowStep[] | undefined
     let code = task.code
 
@@ -237,18 +215,33 @@ export async function executeScheduledTask(
     } else if (task.shortcut) {
       const sc = await getShortcut(task.shortcut)
       if (!sc) throw new Error(`Shortcut "${task.shortcut}" not found`)
-      steps = sc.steps
+      steps = sc.steps?.length ? validateWorkflowSteps(sc.steps) : undefined
       if (!steps?.length && sc.code) code = sc.code
     }
 
+    let runtime: ToolRuntimeContext
+    if (task.headless) {
+      launched = await launchManagedBrowser({ headless: true, ephemeral: true })
+      transport = await DirectCDPTransport.connect(launched.endpoint)
+      manager = new SessionManager(transport)
+      const browser = manager
+      runtime = { getManager: () => browser, listClients: () => [] }
+    } else {
+      if (!daemonToolContext) throw new Error('This schedule requires a connected browser.')
+      runtime = daemonToolContext()
+    }
+    const requested = task.headless ? {} : target
+    const browser = runtime.getManager(requested.clientId)
+    if (!browser) throw new Error('The selected browser is disconnected. Reconnect it and confirm the target.')
+    const tab = await browser.resolveActiveTab({ ...requested, requireUnambiguous: true })
+    const pinned = { ...runtime, getManager: () => browser }
+    const caller: ReplayToolCaller = { callTool: (tool, args) => executeTool(pinned, tool, args) }
     let output = ''
     if (steps?.length) {
-      for (const step of steps) {
-        await runSingleReplayStep(caller, step, {})
-      }
+      await runWorkflowSteps(caller, steps, { tabId: tab.tabId, sessionId: requested.sessionId })
       output = `Completed ${steps.length} step(s)`
     } else if (code) {
-      const res = await caller.callTool('browser_exec', { code, sessionId: `sched-${task.id}` })
+      const res = await caller.callTool('browser_exec', { code, tabId: tab.tabId, sessionId: requested.sessionId ?? `sched-${task.id}` })
       output = res.content.map((c) => c.text ?? '').join('\n')
       if (res.isError) throw new Error(output || 'Scheduled script failed')
     } else {

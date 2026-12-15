@@ -1,7 +1,9 @@
+import { setTimeout as delay } from 'node:timers/promises'
+import { BATCH_ACTIONS, validateWorkflowSteps } from '@browserpilot/protocol'
 import {
+  FieldRecovery,
   waitForFunction,
   waitForPageLoad,
-  waitForSelector,
   waitForText,
   waitForUrl,
   type DragOptions,
@@ -10,6 +12,9 @@ import {
   type MouseButton,
   type WaitSelectorState,
 } from '@browserpilot/core'
+import { actionResult, observePage } from './observation.js'
+import { batchReceipt } from './receipts.js'
+import { runWorkflowOnTab, WorkflowStepError } from '../workflow.js'
 import { appendPostActionDiff, enforceActionApproval } from './guardrails.js'
 import {
   formatFeedbackSuffix,
@@ -50,6 +55,8 @@ export const INTERACTION_TOOL_DEFINITIONS: ToolDefinition[] = [
       properties: {
         target: { type: 'string', description: 'Ref, CSS, or rich/chained locator' },
         checked: { type: 'boolean', description: 'Desired checked state (default true)' },
+        strict: { type: 'boolean' },
+        timeoutMs: { type: 'number' },
         force: { type: 'boolean' },
         returnDiff: { type: 'boolean' },
         tabId: { type: 'number' },
@@ -239,6 +246,8 @@ export const INTERACTION_TOOL_DEFINITIONS: ToolDefinition[] = [
         target: { type: 'string' },
         value: { type: 'string', description: 'Single option value or label' },
         values: { type: 'array', items: { type: 'string' }, description: 'Multiple option values/labels for <select multiple>' },
+        strict: { type: 'boolean' },
+        timeoutMs: { type: 'number' },
         returnDiff: { type: 'boolean' },
         tabId: { type: 'number' },
         sessionId: { type: 'string' },
@@ -283,8 +292,10 @@ export const INTERACTION_TOOL_DEFINITIONS: ToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        selector: { type: 'string', description: 'CSS, rich, or chained locator (e.g. .spinner, role=dialog, iframe#pay >> button)' },
+        selector: { type: 'string', description: 'Snapshot ref or locator (e.g. e3, .spinner, role=dialog, iframe#pay >> button)' },
         state: { type: 'string', enum: ['visible', 'hidden', 'attached', 'detached'], description: 'Desired selector state (default visible)' },
+        expectedText: { type: 'string', description: 'Wait for the visible selector to contain this text' },
+        expectedValue: { type: 'string', description: 'Wait for the visible selector to have this exact form value' },
         text: { type: 'string' },
         gone: { type: 'boolean', description: 'When waiting for text, wait until text disappears' },
         url: { type: 'string', description: 'Wait until location.href matches substring, glob (*), or regex' },
@@ -305,10 +316,14 @@ export const INTERACTION_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: 'browser_batch',
     description:
-      'Execute a sequence of browser actions (navigate, click, fill, type, press_key, select_option, hover, scroll, wait) in a single round-trip and optionally return the post-batch snapshot and error feedback.',
+      'Run steps on one tab. Use the operationId from a fresh observation to prevent duplicate writes. Pass operationId without steps to check progress. Finish with assert_text, assert_value or assert_visible.',
     inputSchema: {
       type: 'object',
       properties: {
+        cancel: { type: 'boolean', description: 'With operationId and no steps, request a stop before the next action. Poll until terminal. A dispatched action may finish.' },
+        recoverFields: { type: 'boolean', description: 'Opt in to matching remounted native fields for fill, select_option and assert_value in this batch. Requires a stable unique ID, parent, form and label.' },
+        operationId: { type: 'string', description: 'Copy from a snapshot or find. Reusing it returns the existing receipt.' },
+        resumeFrom: { type: 'number', description: 'Only when returned. Send all remaining steps starting at this failed assertion, or the original plan. Completed steps are skipped.' },
         steps: {
           type: 'array',
           items: {
@@ -316,7 +331,7 @@ export const INTERACTION_TOOL_DEFINITIONS: ToolDefinition[] = [
             properties: {
               action: {
                 type: 'string',
-                enum: ['navigate', 'click', 'fill', 'type', 'press_key', 'select_option', 'hover', 'scroll', 'wait'],
+                enum: BATCH_ACTIONS,
               },
               target: { type: 'string' },
               value: { type: 'string' },
@@ -324,18 +339,24 @@ export const INTERACTION_TOOL_DEFINITIONS: ToolDefinition[] = [
               key: { type: 'string' },
               text: { type: 'string' },
               selector: { type: 'string' },
-              direction: { type: 'string' },
+              direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
+              untilTarget: { type: 'string', description: 'Scroll until this locator is found. Stop the batch on a miss.' },
+              maxScrolls: { type: 'number' },
+              frame: { type: 'string', description: 'Frame for a wait step' },
               amount: { type: 'number' },
               ms: { type: 'number' },
+              strict: { type: 'boolean', description: 'Reject ambiguous click, dblclick, fill, check, uncheck or select_option targets' },
+              timeoutMs: { type: 'number' },
+              state: { type: 'string', enum: ['visible', 'hidden', 'attached', 'detached'] },
+              gone: { type: 'boolean' },
             },
             required: ['action'],
           },
         },
-        returnSnapshot: { type: 'boolean', description: 'Include post-batch AXTree snapshot (default true)' },
+        returnSnapshot: { type: 'boolean', description: 'Include final snapshot (default on success). Explicit true also observes a failed check. False keeps receipts compact.' },
         tabId: { type: 'number' },
         sessionId: { type: 'string' },
       },
-      required: ['steps'],
     },
   },
   {
@@ -397,10 +418,11 @@ export async function executeInteractionTool(
     case 'browser_check': {
       const tab = await resolveTab()
       const desired = args.checked !== false
+      const options = { force: Boolean(args.force), strict: Boolean(args.strict), timeoutMs: args.timeoutMs as number | undefined }
       const { result: changed, feedback } = await tab.runWithFeedback(() =>
         desired
-          ? tab.page.check(String(args.target), { force: Boolean(args.force) })
-          : tab.page.uncheck(String(args.target), { force: Boolean(args.force) }),
+          ? tab.page.check(String(args.target), options)
+          : tab.page.uncheck(String(args.target), options),
       )
       const msg = await appendPostActionDiff(
         tab,
@@ -501,7 +523,14 @@ export async function executeInteractionTool(
           ? `Found "${args.untilTarget}" after ${untilRes.attempts} scroll step(s)`
           : `Target "${args.untilTarget}" not found after ${untilRes.attempts} scroll step(s)`
         const msg = await appendPostActionDiff(tab, base, args.returnDiff)
-        return textResult(msg, { ...untilRes })
+        const { found, attempts } = untilRes
+        return {
+          ...textResult(msg, { ...untilRes }),
+          ...(!found && { isError: true }),
+          structuredContent: found
+            ? { status: 'completed', found, attempts }
+            : { status: 'failed', found, attempts, reason: 'not_found', next: 'observe' },
+        }
       }
       const res = await tab.page.scroll({
         target: args.target as string | undefined,
@@ -577,13 +606,16 @@ export async function executeInteractionTool(
     }
 
     case 'browser_select_option': {
+      if ((args.values === undefined) === (args.value === undefined)) throw new Error('Provide either value or values for the select control.')
       const tab = await resolveTab()
       const vals = Array.isArray(args.values)
         ? (args.values as unknown[]).map(String)
         : Array.isArray(args.value)
           ? (args.value as unknown[]).map(String)
           : String(args.value ?? '')
-      const selected = await tab.page.selectOption(String(args.target), vals)
+      const selected = await tab.page.selectOption(String(args.target), vals, {
+        strict: Boolean(args.strict), timeoutMs: args.timeoutMs as number | undefined,
+      })
       const msg = await appendPostActionDiff(
         tab,
         `Selected option(s) ${JSON.stringify(selected)} in ${args.target}`,
@@ -613,10 +645,27 @@ export async function executeInteractionTool(
 
     case 'browser_wait': {
       const tab = await resolveTab()
+      const signal = ctx.batchSignal
       const timeoutMs = (args.timeoutMs as number | undefined) ?? 10_000
       const frame = args.frame as string | undefined
+      if (args.expectedText !== undefined || args.expectedValue !== undefined) {
+        if (typeof args.selector !== 'string' || !args.selector.trim() || frame ||
+            ['text', 'gone', 'url', 'fn', 'ms', 'popup', 'responseUrl', 'pageLoad'].some((key) => args[key] !== undefined) ||
+            (args.expectedText !== undefined && args.expectedValue !== undefined) ||
+            (args.state !== undefined && args.state !== 'visible')) {
+          throw new Error('Use one visible selector (including chained frame locators) with either expectedText or expectedValue.')
+        }
+        const kind = args.expectedValue !== undefined ? 'value' : 'text'
+        const expected = String(args.expectedValue ?? args.expectedText)
+        if (kind === 'text' && !expected.trim()) throw new Error('expectedText cannot be empty')
+        await tab.page.assertLocator(args.selector, kind, expected, timeoutMs, ctx.noteAssertion, signal)
+        return {
+          ...textResult(`Verified ${kind} of ${args.selector}`, { assertion: kind }),
+          structuredContent: { status: 'verified' },
+        }
+      }
       if (typeof args.ms === 'number') {
-        await new Promise((r) => setTimeout(r, args.ms as number))
+        await delay(args.ms, undefined, { signal: signal ?? ctx.shortcutRun?.delaySignal })
         return textResult(`Waited ${args.ms}ms`)
       }
       if (args.popup === true) {
@@ -628,7 +677,7 @@ export async function executeInteractionTool(
         })
       }
       if (typeof args.url === 'string') {
-        const matchedUrl = await waitForUrl(tab.session, args.url, { timeoutMs })
+        const matchedUrl = await waitForUrl(tab.session, args.url, { timeoutMs, signal })
         return textResult(`URL matched: ${matchedUrl}`, { url: matchedUrl })
       }
       if (typeof args.responseUrl === 'string') {
@@ -654,101 +703,70 @@ export async function executeInteractionTool(
         )
       }
       if (typeof args.fn === 'string') {
-        const val = await waitForFunction(tab.session, args.fn, { timeoutMs, frame })
+        const val = await waitForFunction(tab.session, args.fn, { timeoutMs, frame, signal })
         return textResult(`Condition truthy: ${typeof val === 'string' ? val : JSON.stringify(val)}`, { value: val })
       }
       if (typeof args.selector === 'string') {
         const state = (args.state as WaitSelectorState | undefined) ?? 'visible'
-        await waitForSelector(tab.session, args.selector, { state, timeoutMs, frame })
-        return textResult(`Selector ${state}: ${args.selector}`)
+        try {
+          await tab.page.waitForLocator(args.selector, { state, timeoutMs, frame, signal })
+        } catch (error) {
+          if (state === 'visible') ctx.noteAssertion?.({ kind: 'visible', problem: 'not-visible' })
+          throw error
+        }
+        return { ...textResult(`Selector ${state}: ${args.selector}`), structuredContent: { status: 'verified' } }
       }
       if (typeof args.text === 'string') {
         const gone = Boolean(args.gone)
-        await waitForText(tab.session, args.text, { timeoutMs, frame, gone })
+        await waitForText(tab.session, args.text, { timeoutMs, frame, gone, signal })
         return textResult(`Text ${gone ? 'disappeared' : 'appeared'}: ${args.text}`)
       }
-      const res = await waitForPageLoad(tab.session, { timeoutMs })
+      const res = await waitForPageLoad(tab.session, { timeoutMs, signal })
       return textResult(JSON.stringify(res))
     }
 
     case 'browser_batch': {
+      const steps = ctx.batchRun?.steps ?? validateWorkflowSteps(args.steps)
+      const offset = ctx.batchRun?.offset ?? 0
       const tab = await resolveTab()
-      const steps = (args.steps as Array<Record<string, unknown>>) ?? []
-      const completed: string[] = []
-      const { feedback } = await tab.runWithFeedback(async () => {
-        for (let i = 0; i < steps.length; i++) {
-          const s = steps[i]
-          const act = String(s.action)
-          switch (act) {
-            case 'navigate':
-              await tab.page.navigate(String(s.url))
-              completed.push(`${i + 1}. navigate(${s.url})`)
-              break
-            case 'click':
-              await tab.page.click(String(s.target))
-              completed.push(`${i + 1}. click(${s.target})`)
-              break
-            case 'fill':
-              await tab.page.fill(String(s.target), String(s.value ?? ''))
-              completed.push(`${i + 1}. fill(${s.target})`)
-              break
-            case 'type':
-              await tab.page.type((s.target as string | undefined) ?? null, String(s.text ?? s.value ?? ''))
-              completed.push(`${i + 1}. type(${s.target ?? 'focused'})`)
-              break
-            case 'press_key':
-              await tab.page.pressKey(String(s.key))
-              completed.push(`${i + 1}. press_key(${s.key})`)
-              break
-            case 'check':
-              await tab.page.check(String(s.target))
-              completed.push(`${i + 1}. check(${s.target})`)
-              break
-            case 'uncheck':
-              await tab.page.uncheck(String(s.target))
-              completed.push(`${i + 1}. uncheck(${s.target})`)
-              break
-            case 'select_option':
-              await tab.page.selectOption(
-                String(s.target),
-                Array.isArray(s.value) ? (s.value as unknown[]).map(String) : String(s.value),
-              )
-              completed.push(`${i + 1}. select_option(${s.target}, ${JSON.stringify(s.value)})`)
-              break
-            case 'hover':
-              await tab.page.hover(String(s.target))
-              completed.push(`${i + 1}. hover(${s.target})`)
-              break
-            case 'scroll':
-              await tab.page.scroll({
-                target: s.target as string | undefined,
-                direction: s.direction as 'up' | 'down' | 'left' | 'right' | undefined,
-                amount: s.amount as number | undefined,
-              })
-              completed.push(`${i + 1}. scroll`)
-              break
-            case 'wait':
-              if (typeof s.ms === 'number') await new Promise((r) => setTimeout(r, s.ms as number))
-              else if (typeof s.url === 'string') await waitForUrl(tab.session, s.url)
-              else if (typeof s.fn === 'string') await waitForFunction(tab.session, s.fn)
-              else if (typeof s.selector === 'string')
-                await waitForSelector(tab.session, s.selector, { state: s.state as WaitSelectorState | undefined })
-              else if (typeof s.text === 'string') await waitForText(tab.session, s.text, { gone: Boolean(s.gone) })
-              else await waitForPageLoad(tab.session)
-              completed.push(`${i + 1}. wait`)
-              break
-            default:
-              throw new Error(`Unsupported batch step action: ${act}`)
+      const fields = args.recoverFields === true ? new FieldRecovery(tab, ctx.batchRun?.fieldRefs) : undefined
+      const recoveryInfo = () => fields?.count ? { recoveredFields: fields.count } : {}
+      let done = false
+      const outParts: string[] = []
+      try {
+        const { feedback } = await tab.runWithFeedback(async () => {
+          await runWorkflowOnTab(ctx, tab.tabId, steps, fields)
+          done = true
+        })
+        outParts.push(formatFeedbackSuffix(feedback))
+      } catch (error) {
+        if (error instanceof WorkflowStepError) {
+          const receipt = { ...batchReceipt(steps, error, offset), ...recoveryInfo() }
+          let text = `Error executing browser_batch: ${error.message}\nInspect the page. Do not repeat completed actions.`
+          // Only an explicit request can add page data to an error. Never cache that page.
+          if (args.returnSnapshot === true && receipt.next === 'recheck') {
+            try {
+              ctx.batchRun?.beforeStep()
+              const observed = await observePage(tab, { showDiffSinceLastCall: false, viewportOnly: true, maxChars: 6_000 }, true)
+              ctx.batchRun?.beforeStep()
+              text += '\n\n' + observed.text
+              Object.assign(receipt, observed.scope)
+            } catch {
+              receipt.snapshotUnavailable = true
+            }
           }
+          return { ...textResult(text), isError: true, structuredContent: receipt }
         }
-      })
-
-      const outParts = [`Completed ${completed.length} batch steps:\n${completed.join('\n')}`, formatFeedbackSuffix(feedback)]
-      if (args.returnSnapshot !== false) {
-        const snap = await tab.snapshots.capture(tab.session)
-        outParts.push(`\n${snap.text}`)
+        if (!done) throw error
+        outParts.push('Page feedback unavailable. Inspect the page without repeating the batch.')
+      } finally {
+        await fields?.dispose()
       }
-      return textResult(outParts.join('\n'))
+      const receipt = { ...batchReceipt(steps, undefined, offset), ...recoveryInfo() }
+      const summary = receipt.status === 'verified' ? 'Final assertion passed.' : 'Verify the outcome before reporting success.'
+      const resumed = offset ? `Resumed at step ${offset + 1}. ` : ''
+      outParts.unshift(`${resumed}Completed ${offset + steps.length} batch steps. ${summary}`)
+      return actionResult(tab, outParts.join('\n'), args.returnSnapshot !== false, receipt)
     }
 
     case 'browser_handoff': {

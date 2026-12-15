@@ -465,7 +465,34 @@ describe('v1.7 Architecture, Schema Validation, Lifecycle GC, Windows Host & Typ
     try {
       await fs.mkdir(path.join(tmpConsumer, 'node_modules', '@types'), { recursive: true })
       const linkType = process.platform === 'win32' ? 'junction' : 'dir'
-      await fs.symlink(serverRoot, path.join(tmpConsumer, 'node_modules', 'browserpilot-cdp'), linkType)
+      // Mirror the npm file list. Linking the entire workspace hides omissions from package.json#files.
+      const packArgs = ['pack', '--json', '--offline', '--dry-run', '--ignore-scripts']
+      const pack = process.platform === 'win32'
+        ? await execFileAsync('cmd.exe', ['/d', '/c', 'npm', ...packArgs], { cwd: serverRoot })
+        : await execFileAsync('npm', packArgs, { cwd: serverRoot })
+      const [manifest] = JSON.parse(pack.stdout) as Array<{ files: Array<{ path: string }> }>
+      const modules = path.join(tmpConsumer, 'node_modules')
+      const installed = path.join(modules, 'browserpilot-cdp')
+      for (const file of manifest.files) {
+        const dest = path.join(installed, file.path)
+        await fs.mkdir(path.dirname(dest), { recursive: true })
+        await fs.copyFile(path.join(serverRoot, file.path), dest)
+      }
+      const metadata = JSON.parse(await fs.readFile(path.join(installed, 'package.json'), 'utf8'))
+      for (const dependency of Object.keys(metadata.dependencies)) {
+        const dest = path.join(modules, dependency)
+        await fs.mkdir(path.dirname(dest), { recursive: true })
+        await fs.symlink(await fs.realpath(path.join(serverRoot, 'node_modules', dependency)), dest, linkType)
+      }
+      const entry = path.join(installed, metadata.bin.browserpilot)
+      const cli = async (...args: string[]) =>
+        (await execFileAsync(process.execPath, [entry, ...args], { cwd: tmpConsumer })).stdout.trim()
+      expect(await cli('version')).toBe(metadata.version)
+      const skill = await cli('skill', '--path')
+      expect(skill).toBe(path.join(installed, 'dist', 'skills', 'browserpilot'))
+      expect(await cli('skill', '--raw')).toMatch(/^---\r?\nname: browserpilot/)
+      expect(await cli('skill', '--reference')).toContain('browser_action_recorder')
+      expect(JSON.parse(await fs.readFile(path.join(installed, 'extension', 'manifest.json'), 'utf8')).version).toBe(metadata.version)
       await fs.symlink(
         await fs.realpath(path.join(repoRoot, 'node_modules', '@types', 'node')),
         path.join(tmpConsumer, 'node_modules', '@types', 'node'),
@@ -502,6 +529,10 @@ describe('v1.7 Architecture, Schema Validation, Lifecycle GC, Windows Host & Typ
           SessionManager,
           computeStableDomSelector,
           validateAndNormalizeToolArgs,
+          parseWorkflowPayload,
+          runSingleReplayStep,
+          type BrowserTarget,
+          type ReplayFlowFile,
           type Locator,
           type PageController,
           type TraceData,
@@ -516,6 +547,11 @@ describe('v1.7 Architecture, Schema Validation, Lifecycle GC, Windows Host & Typ
           void SessionManager
           void computeStableDomSelector
           void validateAndNormalizeToolArgs
+          const target: BrowserTarget = {clientId:'test',tabId:42}
+          const flow: ReplayFlowFile = parseWorkflowPayload('[{"action":"click","target":"#item"}]')
+          void target
+          void flow
+          void runSingleReplayStep
           const trace: Partial<TraceData> = {}
           void trace
           return page.locator('role=button[name="Save"]')

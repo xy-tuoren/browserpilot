@@ -1,4 +1,5 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { execFileSync, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
@@ -11,22 +12,9 @@ import {
   type ExtensionChannel,
 } from '@browserpilot/core'
 import type { BridgeMessage } from '@browserpilot/protocol'
+import { BrowserCDP, poll } from './helpers/mv3-worker-harness.js'
 
-const CHROME_FOR_TESTING =
-  process.env.BROWSERPILOT_CHROME_BIN ||
-  path.join(
-    os.homedir(),
-    'Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
-  )
-
-async function hasChromeForTesting(): Promise<boolean> {
-  try {
-    await fs.access(CHROME_FOR_TESTING)
-    return true
-  } catch {
-    return false
-  }
-}
+const chromeBin = findTestChrome(true)
 
 async function getFreePort(): Promise<number> {
   return await new Promise((resolve, reject) => {
@@ -69,7 +57,7 @@ const EXISTING_PAGE_HTML = `<!doctype html>
 </body>
 </html>`
 
-describe('@browserpilot/extension real Chrome MV3 zero-click E2E', () => {
+describe.skipIf(!chromeBin)('@browserpilot/extension real Chrome MV3 zero-click E2E', () => {
   let httpServer: http.Server
   let wss: WebSocketServer
   let chromeProc: ChildProcess | null = null
@@ -78,7 +66,6 @@ describe('@browserpilot/extension real Chrome MV3 zero-click E2E', () => {
   let baseUrl = ''
   let transport: ExtensionBridgeTransport | null = null
   let manager: SessionManager | null = null
-  let available = false
   let helloPayload: Record<string, unknown> | null = null
   let cdpPort = 0
 
@@ -178,8 +165,6 @@ describe('@browserpilot/extension real Chrome MV3 zero-click E2E', () => {
   }
 
   beforeAll(async () => {
-    available = await hasChromeForTesting()
-    if (!available) return
 
     const httpPort = await getFreePort()
     httpServer = http.createServer((req, res) => {
@@ -238,12 +223,9 @@ describe('@browserpilot/extension real Chrome MV3 zero-click E2E', () => {
     // Launch real Google Chrome for Testing with the compiled MV3 extension loaded and an already-open tab!
     cdpPort = await getFreePort()
     userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'browserpilot-ext-profile-'))
-    chromeProc = spawn(
-      CHROME_FOR_TESTING,
+    chromeProc = spawnTestChrome(
+      chromeBin,
       [
-        '--headless=new',
-        '--no-first-run',
-        '--no-default-browser-check',
         '--disable-gpu',
         '--enable-features=ExtensionsMenuAccessControl',
         ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
@@ -290,14 +272,14 @@ describe('@browserpilot/extension real Chrome MV3 zero-click E2E', () => {
     manager?.dispose()
     await transport?.close()
     wss?.close()
-    if (chromeProc) chromeProc.kill('SIGTERM')
+    await stopTestChrome(chromeProc)
     if (httpServer) await new Promise<void>((r) => httpServer.close(() => r()))
     if (userDataDir) await fs.rm(userDataDir, { recursive: true, force: true }).catch(() => {})
     if (tempExtDir) await fs.rm(tempExtDir, { recursive: true, force: true }).catch(() => {})
   })
 
   it('auto-attaches to an already-open tab with ZERO user clicks and executes full CDP automation & DevTools debugging', async () => {
-    if (!available || !transport || !manager) return
+    if (!transport || !manager) throw new Error('Browser fixture failed to initialize')
 
     expect(helloPayload?.type).toBe('hello')
     expect(helloPayload?.extensionId).toBeTruthy()
@@ -368,9 +350,9 @@ describe('@browserpilot/extension real Chrome MV3 zero-click E2E', () => {
     expect(await popupTab.page.evaluate<string>('document.body.innerText')).toContain('Popup Ready')
     await manager.closeTab(popupInfo.tabId)
 
-    // 7. Theme & language persistence toggle (dark <-> light, default zh <-> en) + in-page overlay mount
+    // 7. Theme & language persistence toggle (dark <-> light, auto-detected zh/en <-> explicit en/zh) + in-page overlay mount
     const initState = (await transport.rpc('extension.getState')) as { config: { theme: string; language?: string } }
-    expect(initState.config.language).toBe('zh')
+    expect(['zh', 'en']).toContain(initState.config.language)
     expect(
       await tab.page.evaluate<number>('document.querySelectorAll("#__browserpilot_ui_host").length'),
     ).toBe(1)
@@ -394,12 +376,17 @@ describe('@browserpilot/extension real Chrome MV3 zero-click E2E', () => {
     await tab.page.click('#action-btn')
     await transport.rpc('extension.codegen', { action: 'assert', enabled: true })
     await tab.page.click('#result')
+    await tab.page.evaluate(`document.body.insertAdjacentHTML('beforeend', '<input type="password" id="pin" value="LOCAL_FIXTURE_PASSWORD">')`)
+    await transport.rpc('extension.codegen', { action: 'assert', enabled: true })
+    await tab.page.click('#pin')
     const cgStop = (await transport.rpc('extension.codegen', { action: 'stop' })) as {
       steps: Array<{ action: string; target?: string; value?: string }>
     }
     expect(cgStop.steps.some((s) => s.action === 'fill' && s.value === 'recorded-in-extension')).toBe(true)
     expect(cgStop.steps.some((s) => s.action === 'click' && s.target === '#action-btn')).toBe(true)
     expect(cgStop.steps.some((s) => s.action === 'assert_text' && s.target === '#result')).toBe(true)
+    expect(cgStop.steps.some((s) => s.action === 'assert_value' && s.value === '<REDACTED_PASSWORD>')).toBe(true)
+    expect(JSON.stringify(cgStop).includes('LOCAL_FIXTURE_PASSWORD')).toBe(false)
 
     // 10. Security panel config (approvalMode, profileLabel, domainRules), AI activity logging & real Side Panel UI smoke test
     await transport.rpc('extension.logActivity', {
@@ -444,9 +431,23 @@ describe('@browserpilot/extension real Chrome MV3 zero-click E2E', () => {
     // Open real Side Panel extension HTML page and verify Chat + Workflows + Security UI mount with ZERO console errors
     const spTab = (await transport.rpc('tabs.create', {
       url: `chrome-extension://${String(helloPayload?.extensionId)}/sidepanel.html`,
-      active: false,
+      active: true,
     })) as { tabId: number }
-    await new Promise((r) => setTimeout(r, 450))
+    const browser = await BrowserCDP.connect(cdpPort)
+    try {
+      const panel = await poll(async () => (await browser.targets()).find((t) => t.url.endsWith('/sidepanel.html')), 'panel tab')
+      const { sessionId } = await browser.send<{ sessionId: string }>('Target.attachToTarget', { targetId: panel.targetId, flatten: true })
+      const response = await browser.send<{ result: { value: unknown[] } }>('Runtime.evaluate', {
+        expression: `Promise.all(['get-active-tab-context','codegen-start'].map(type =>
+          chrome.runtime.sendMessage({type: 'browserpilot:' + type})))`,
+        awaitPromise: true, returnByValue: true,
+      }, sessionId)
+      // A restricted active page must never redirect recording to an unrelated background page.
+      expect(response.result.value).toMatchObject([null, { ok: false }])
+      expect(await transport.rpc('extension.codegen', { action: 'status' })).toMatchObject({ active: false })
+    } finally {
+      browser.close()
+    }
     await transport.rpc('tabs.close', { tabId: spTab.tabId })
 
     // Reset security rules so subsequent steps remain clean

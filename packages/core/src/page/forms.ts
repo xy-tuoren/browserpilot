@@ -1,7 +1,7 @@
 import path from 'node:path'
 import type { TabCDPSession } from '../cdp-client.js'
-import { sleep } from '../wait.js'
-import { releaseResolvedElement } from './actionability.js'
+import { sleep, waitForCondition } from '../wait.js'
+import { ActionabilityError, releaseResolvedElement } from './actionability.js'
 import type {
   ClickOptions,
   FileChooserHandle,
@@ -30,7 +30,7 @@ export interface PageFormsDeps {
     target: string,
     options?: { timeoutMs?: number; force?: boolean; strict?: boolean },
   ) => Promise<{ el: ResolvedElement; underOwnPill: boolean; isContentEditable: boolean }>
-  mouseClick: (x: number, y: number) => Promise<void>
+  mouseClick: (x: number, y: number, underOwnPill?: boolean) => Promise<void>
   pressKey: (combo: string) => Promise<void>
   click: (target: string, options?: ClickOptions) => Promise<void>
 }
@@ -384,30 +384,62 @@ export async function setCheckboxState(
   deps: PageFormsDeps,
   target: string,
   desiredChecked: boolean,
-  options: { timeoutMs?: number; force?: boolean },
+  options: Pick<ClickOptions, 'timeoutMs' | 'strict' | 'force'>,
   markReady: (meta?: PageActionReadyMeta) => Promise<void>,
 ): Promise<boolean> {
-  const el = await deps.resolveElement(target, options.timeoutMs)
-  let currentChecked: boolean | undefined
+  const readState = async (el: ResolvedElement): Promise<boolean> => {
+    const result = await deps.session.send<{ result?: { value?: boolean | null } }>(
+      'Runtime.callFunctionOn',
+      {
+        objectId: el.objectId,
+        arguments: [{ value: desiredChecked }],
+        functionDeclaration: `function(desired) {
+          const control = this.control || this;
+          if (!control.isConnected) return null;
+          if (control.matches('input[type="checkbox"],input[type="radio"]')) {
+            if (control.type === 'radio' && control.checked && !desired) return null;
+            return control.checked;
+          }
+          const role = control.getAttribute('role');
+          if (!['checkbox','switch','radio','menuitemcheckbox','menuitemradio'].includes(role)) return null;
+          const checked = control.getAttribute('aria-checked');
+          return checked === 'true' || checked === 'false' ? checked === 'true' : null;
+        }`,
+        returnByValue: true,
+      },
+      { sessionId: el.sessionId },
+    )
+    if (typeof result.result?.value !== 'boolean') {
+      throw new ActionabilityError('not_checkable', `Cannot set "${target}" to the requested checked state. Observe the checkbox, switch or radio before continuing.`)
+    }
+    return result.result.value
+  }
+  const current = async (timeoutMs?: number) => {
+    const el = await deps.resolveElement(target, timeoutMs, { strict: options.strict })
+    try {
+      return await readState(el)
+    } finally {
+      releaseResolvedElement(deps.session, el)
+    }
+  }
+  // Preserve an idempotent no-op on an already checked, disabled field.
+  if (await current(options.timeoutMs) === desiredChecked) return false
+  const { el, underOwnPill } = await deps.resolveActionableForClick(target, options)
   try {
     await markReady({ box: el.box, point: el.center })
-    const res = await deps.session
-      .send<{ result?: { value?: boolean } }>(
-        'Runtime.callFunctionOn',
-        {
-          objectId: el.objectId,
-          functionDeclaration: `function() { return Boolean(this.checked || this.getAttribute?.('aria-checked') === 'true'); }`,
-          returnByValue: true,
-        },
-        { sessionId: el.sessionId },
-      )
-      .catch(() => null)
-    currentChecked = res?.result?.value
+    // A remount while waiting can change both the type and the state of this target.
+    if (await readState(el) === desiredChecked) return false
+    await deps.mouseClick(el.center.x, el.center.y, underOwnPill)
   } finally {
     releaseResolvedElement(deps.session, el)
   }
-  if (currentChecked === desiredChecked) return false
-  await deps.click(target, { timeoutMs: options.timeoutMs, force: options.force })
+  try {
+    await waitForCondition(async () => (await current(0)) === desiredChecked, {
+      timeoutMs: options.timeoutMs ?? 1_500, description: 'checked state',
+    })
+  } catch (cause) {
+    throw new Error('The click was dispatched once but the checked state could not be confirmed. Inspect the page.', { cause })
+  }
   return true
 }
 
@@ -455,43 +487,58 @@ export async function selectDropdownOption(
   target: string,
   wanted: string[],
   markReady: (meta?: PageActionReadyMeta) => Promise<void>,
+  options: Pick<ClickOptions, 'strict' | 'timeoutMs'> = {},
 ): Promise<string[]> {
-  const el = await deps.resolveElement(target)
+  const el = await deps.resolveElement(target, options.timeoutMs, { strict: options.strict })
   try {
     await markReady({ box: el.box, point: el.center })
-    const res = await deps.session.send<{
-      result?: { value?: string[] }
-      exceptionDetails?: { exception?: { description?: string }; text?: string }
-    }>(
+    type Selection = { values: string[] } | { reason: 'not_found' | 'disabled' | 'ambiguous' | 'not_selectable' }
+    const res = await deps.session.send<{ result?: { value?: Selection } }>(
       'Runtime.callFunctionOn',
       {
         objectId: el.objectId,
-        arguments: [{ value: wanted }],
+        arguments: [{ value: wanted }, { value: Boolean(options.strict) }],
         returnByValue: true,
-        functionDeclaration: `function(vals) {
-          const opts = Array.from(this.options || []);
-          const selected = [];
-          if (this.multiple) {
-            for (const o of opts) o.selected = false;
+        functionDeclaration: `function(vals, strict) {
+          if (!this.isConnected || !this.matches('select') || (!this.multiple && vals.length !== 1)) {
+            return { reason: 'not_selectable' };
           }
+          if (this.matches(':disabled')) return { reason: 'disabled' };
+          const opts = Array.from(this.options);
+          const chosen = new Set();
           for (const val of vals) {
-            const match = opts.find((o) => o.value === val || o.text.trim() === val);
-            if (!match) throw new Error('Option not found: ' + val);
-            match.selected = true;
-            if (!this.multiple) this.value = match.value;
-            selected.push(match.value);
+            const matches = opts.filter(o => o.value === val || o.label.trim() === val || o.text.trim() === val);
+            if (matches.length === 0) return { reason: 'not_found' };
+            if (strict && matches.length > 1) return { reason: 'ambiguous' };
+            if (matches[0].matches(':disabled')) return { reason: 'disabled' };
+            chosen.add(matches[0]);
           }
+          // Commit only after every option has passed validation.
+          if (this.multiple) {
+            for (const option of opts) option.selected = chosen.has(option);
+          } else {
+            this.selectedIndex = chosen.values().next().value.index;
+          }
+          const values = Array.from(chosen, option => option.value);
           this.dispatchEvent(new Event('input', { bubbles: true }));
           this.dispatchEvent(new Event('change', { bubbles: true }));
-          return selected;
+          return { values };
         }`,
       },
       { sessionId: el.sessionId },
     )
-    if (res.exceptionDetails) {
-      throw new Error(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text ?? 'selectOption failed')
+    const result = res.result?.value
+    if (!result) throw new Error('Cannot confirm option selection. Inspect the page before retrying.')
+    if ('reason' in result) {
+      const messages = {
+        disabled: 'The select control or an option is disabled.',
+        not_found: 'Option not found. Check available values or labels.',
+        ambiguous: 'Multiple options matched. Choose a unique value or label.',
+        not_selectable: 'Expected a select control and a valid number of choices.',
+      }
+      throw new ActionabilityError(result.reason, messages[result.reason])
     }
-    return res.result?.value ?? wanted
+    return result.values
   } finally {
     releaseResolvedElement(deps.session, el)
   }

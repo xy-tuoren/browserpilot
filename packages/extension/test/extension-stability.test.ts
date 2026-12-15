@@ -1,4 +1,5 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { execFileSync, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
@@ -13,21 +14,7 @@ import {
 } from '@browserpilot/core'
 import type { BridgeMessage } from '@browserpilot/protocol'
 
-const CHROME_FOR_TESTING =
-  process.env.BROWSERPILOT_CHROME_BIN ||
-  path.join(
-    os.homedir(),
-    'Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
-  )
-
-async function hasChromeForTesting(): Promise<boolean> {
-  try {
-    await fs.access(CHROME_FOR_TESTING)
-    return true
-  } catch {
-    return false
-  }
-}
+const chromeBin = findTestChrome(true)
 
 async function getFreePort(): Promise<number> {
   return await new Promise((resolve, reject) => {
@@ -117,7 +104,7 @@ function createChannelFromSocket(socket: WebSocket): ExtensionChannel {
   }
 }
 
-describe('@browserpilot/extension long-stability: multi-tab concurrency, large payloads & reconnect recovery', () => {
+describe.skipIf(!chromeBin)('@browserpilot/extension long-stability: multi-tab concurrency, large payloads & reconnect recovery', () => {
   let httpServer: http.Server
   let wss: WebSocketServer
   let chromeProc: ChildProcess | null = null
@@ -127,13 +114,10 @@ describe('@browserpilot/extension long-stability: multi-tab concurrency, large p
   let activeSocket: WebSocket | null = null
   let transport: ExtensionBridgeTransport | null = null
   let manager: SessionManager | null = null
-  let available = false
   let reconnectWaiter: ((socket: WebSocket) => void) | null = null
   let helloCount = 0
 
   beforeAll(async () => {
-    available = await hasChromeForTesting()
-    if (!available) return
 
     const httpPort = await getFreePort()
     httpServer = http.createServer((req, res) => {
@@ -191,12 +175,9 @@ describe('@browserpilot/extension long-stability: multi-tab concurrency, large p
     })
 
     userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'browserpilot-stab-profile-'))
-    chromeProc = spawn(
-      CHROME_FOR_TESTING,
+    chromeProc = spawnTestChrome(
+      chromeBin,
       [
-        '--headless=new',
-        '--no-first-run',
-        '--no-default-browser-check',
         '--disable-gpu',
         ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
         `--disable-extensions-except=${tempExtDir}`,
@@ -216,14 +197,14 @@ describe('@browserpilot/extension long-stability: multi-tab concurrency, large p
     manager?.dispose()
     await transport?.close()
     wss?.close()
-    if (chromeProc) chromeProc.kill('SIGTERM')
+    await stopTestChrome(chromeProc)
     if (httpServer) await new Promise<void>((r) => httpServer.close(() => r()))
     if (userDataDir) await fs.rm(userDataDir, { recursive: true, force: true }).catch(() => {})
     if (tempExtDir) await fs.rm(tempExtDir, { recursive: true, force: true }).catch(() => {})
   })
 
   it('controls 3 concurrent tabs across 2 separate Tab Groups with zero leakage and clean auto-ungrouping', async () => {
-    if (!available || !transport || !manager) return
+    if (!transport || !manager) throw new Error('Browser fixture failed to initialize')
 
     const tab1 = await manager.openTab({ url: `${baseUrl}/worker?id=w1`, tabGroup: 'alpha', tabGroupColor: 'blue' })
     const tab2 = await manager.openTab({ url: `${baseUrl}/worker?id=w2`, tabGroup: 'alpha', tabGroupColor: 'blue' })
@@ -282,7 +263,7 @@ describe('@browserpilot/extension long-stability: multi-tab concurrency, large p
   }, 30_000)
 
   it('transfers >2MB UTF-8 CDP results and large full-page PNG screenshots cleanly over the real MV3 bridge', async () => {
-    if (!available || !transport || !manager) return
+    if (!transport || !manager) throw new Error('Browser fixture failed to initialize')
 
     const heavy = await manager.openTab({ url: `${baseUrl}/heavy`, tabGroup: 'heavy', tabGroupColor: 'orange' })
     await heavy.page.waitForLocator('#noise')
@@ -304,7 +285,7 @@ describe('@browserpilot/extension long-stability: multi-tab concurrency, large p
   }, 30_000)
 
   it('recovers cleanly from abrupt bridge disconnect while preserving attached tab continuity', async () => {
-    if (!available || !transport || !manager || !activeSocket) return
+    if (!transport || !manager || !activeSocket) throw new Error('Browser fixture failed to initialize')
 
     const tab = await manager.openTab({ url: `${baseUrl}/worker?id=reconnect`, tabGroup: 'resilient', tabGroupColor: 'green' })
     await tab.page.fill('#inp', 'before-drop')

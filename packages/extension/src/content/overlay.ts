@@ -25,7 +25,10 @@ let toastEl: HTMLDivElement | null = null
 let toastTimer: ReturnType<typeof setTimeout> | null = null
 
 let pickerHoverBox: HTMLDivElement | null = null
-let currentLanguage: 'zh' | 'en' = 'zh'
+let currentLanguage: 'zh' | 'en' =
+  typeof navigator !== 'undefined' && typeof navigator.language === 'string' && navigator.language.toLowerCase().startsWith('zh')
+    ? 'zh'
+    : 'en'
 
 export function getContentLanguage(): 'zh' | 'en' {
   return currentLanguage
@@ -51,6 +54,8 @@ function localizeBannerStatus(status: string | undefined, isEn: boolean): string
     return status
   }
   if (status === 'Active') return '运行中'
+  if (status === 'Connected') return '已连接'
+  if (status.startsWith('Flow ')) return `快捷流 ${status.slice('Flow '.length)}`
   if (status === 'Paused') return '已暂停'
   if (status === 'Waiting for you...') return '等待你操作…'
   if (status.startsWith('Clicking ')) return `正在点击 ${status.slice('Clicking '.length)}`

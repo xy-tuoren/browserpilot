@@ -142,6 +142,17 @@ export class DirectCDPTransport implements CDPTransport {
     return transport
   }
 
+  /** Used by long-lived owners to retire a browser as soon as its CDP socket closes. */
+  onDisconnect(listener: () => void): () => void {
+    const ws = this.ws
+    if (!ws || ws.readyState === WebSocket.CLOSED) {
+      listener()
+      return () => {}
+    }
+    ws.once('close', listener)
+    return () => { ws.off('close', listener) }
+  }
+
   private async open(): Promise<void> {
     await new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(this.wsUrl, { perMessageDeflate: false })
@@ -152,6 +163,8 @@ export class DirectCDPTransport implements CDPTransport {
       }
       const onOpen = () => {
         ws.off('error', onError)
+        // Connection failures after the handshake invalidate all pending requests on close.
+        ws.on('error', () => ws.terminate())
         resolve()
       }
       ws.once('error', onError)
@@ -366,7 +379,6 @@ export class DirectCDPTransport implements CDPTransport {
           url: info.url,
           title: info.title,
         })
-        if (this.activeTabId === undefined) this.activeTabId = tabId
       } else {
         const tabId = this.tabIdByTargetId.get(info.targetId)!
         const rec = this.targetsByTabId.get(tabId)
@@ -512,8 +524,8 @@ export class DirectCDPTransport implements CDPTransport {
   async activateTab(tabId: number): Promise<void> {
     const rec = this.targetsByTabId.get(tabId)
     if (!rec) throw new Error(`Tab ${tabId} not found`)
-    this.activeTabId = tabId
     await this.sendRaw('Target.activateTarget', { targetId: rec.targetId })
+    this.activeTabId = tabId
   }
 
   async attachTab(tabId: number): Promise<TabInfo> {

@@ -5,14 +5,8 @@ import type {
   ExtensionLanguage,
 } from '@browserpilot/protocol'
 import { MESSAGES } from '../i18n.js'
-import { daemonFetchJson, getActiveTabContext } from './api.js'
-
-interface ShortcutItem {
-  name: string
-  description?: string
-  steps?: unknown[]
-  code?: string
-}
+import { daemonFetchJson } from './api.js'
+import { PanelFlows } from './flows.js'
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T | null
 
@@ -49,23 +43,22 @@ function parseArgsInput(raw: string): string[] {
 export class SidePanelWorkflowsController {
   private lang: ExtensionLanguage = 'zh'
   private initialized = false
-  private onShortcutsChanged?: () => void
+  readonly flows: PanelFlows
   private onAgentsChanged?: () => void
-  private onOpenRecorder?: () => void
 
   constructor(
     onShortcutsChanged?: () => void,
     onAgentsChanged?: () => void,
     onOpenRecorder?: () => void,
   ) {
-    this.onShortcutsChanged = onShortcutsChanged
+    this.flows = new PanelFlows(onOpenRecorder, onShortcutsChanged)
     this.onAgentsChanged = onAgentsChanged
-    this.onOpenRecorder = onOpenRecorder
   }
 
   init(): void {
     if (this.initialized) return
     this.initialized = true
+    this.flows.watchTarget()
 
     $('wf-agent-add')?.addEventListener('click', () => {
       void this.handleAddAgent()
@@ -81,6 +74,7 @@ export class SidePanelWorkflowsController {
 
   setLanguage(lang: ExtensionLanguage): void {
     this.lang = lang
+    this.flows.setLanguage(lang)
     this.renderLabels()
   }
 
@@ -113,72 +107,7 @@ export class SidePanelWorkflowsController {
   }
 
   async refreshShortcuts(): Promise<void> {
-    this.renderLabels()
-    const t = MESSAGES[this.lang]
-    const box = $('wf-shortcuts-list')
-    if (!box) return
-    try {
-      const res = await daemonFetchJson<{ shortcuts: ShortcutItem[] }>('/api/shortcuts')
-      const list = res.shortcuts ?? []
-      box.innerHTML = ''
-      if (!list.length) {
-        box.innerHTML =
-          `<div class="empty-box">` +
-          `<div>${escapeHtml(t.wfNoShortcuts)}</div>` +
-          `<button type="button" class="fmt-btn primary empty-cta wf-go-record">${escapeHtml(t.wfStartRecordingCta)}</button>` +
-          `</div>`
-        box.querySelector<HTMLButtonElement>('.wf-go-record')?.addEventListener('click', () => {
-          this.onOpenRecorder?.()
-        })
-        return
-      }
-      for (const sc of list) {
-        const card = document.createElement('div')
-        card.className = 'card'
-        const meta = sc.steps?.length ? `${sc.steps.length} steps` : 'script'
-        card.innerHTML =
-          `<div class="entry-head"><span class="ok">/${escapeHtml(sc.name)}</span>` +
-          `<div class="head-actions">` +
-          `<button class="fmt-btn primary wf-run-sc">${escapeHtml(t.wfRun)}</button>` +
-          `<button class="step-del wf-del-sc" title="Delete">×</button>` +
-          `</div></div>` +
-          `<div class="detail">${escapeHtml(sc.description || meta)}</div>`
-
-        const runBtn = card.querySelector<HTMLButtonElement>('.wf-run-sc')!
-        runBtn.addEventListener('click', () => {
-          runBtn.disabled = true
-          runBtn.textContent = t.wfRunning
-          void getActiveTabContext()
-            .then((tab) =>
-              daemonFetchJson('/api/shortcuts/run', {
-                method: 'POST',
-                body: { name: sc.name, ...(tab?.tabId !== undefined ? { tabId: tab.tabId } : {}) },
-              }),
-            )
-            .then(() => {
-              runBtn.textContent = t.wfRanOk
-              setTimeout(() => {
-                runBtn.textContent = t.wfRun
-                runBtn.disabled = false
-              }, 1100)
-            })
-            .catch(() => {
-              runBtn.textContent = t.wfRun
-              runBtn.disabled = false
-            })
-        })
-
-        card.querySelector<HTMLButtonElement>('.wf-del-sc')!.addEventListener('click', () => {
-          void daemonFetchJson(`/api/shortcuts?name=${encodeURIComponent(sc.name)}`, { method: 'DELETE' }).then(() => {
-            this.onShortcutsChanged?.()
-            void this.refreshShortcuts()
-          })
-        })
-        box.appendChild(card)
-      }
-    } catch {
-      box.innerHTML = `<div class="muted">${escapeHtml(t.chatOfflineHint)}</div>`
-    }
+    await this.flows.refresh()
   }
 
   async refreshAgents(): Promise<void> {

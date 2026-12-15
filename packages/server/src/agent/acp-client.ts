@@ -6,6 +6,7 @@ import {
   type AgentPermissionOption,
   type AgentStreamEvent,
 } from '@browserpilot/protocol'
+import { resolveCrossPlatformSpawn } from './spawn-args.js'
 
 export interface AcpMcpServerStdio {
   name: string
@@ -105,7 +106,8 @@ export class AcpAgentClient {
     if (this.initialized && this.isAlive) return this.initialized
 
     this.closed = false
-    const proc = spawn(this.command, this.args, {
+    const launch = resolveCrossPlatformSpawn(this.command, this.args)
+    const proc = spawn(launch.command, launch.args, {
       cwd: this.options.cwd || process.cwd(),
       env: { ...process.env, ...this.options.env },
       stdio: ['pipe', 'pipe', 'pipe'],

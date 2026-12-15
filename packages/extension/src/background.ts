@@ -6,6 +6,7 @@ import {
 } from '@browserpilot/protocol'
 import {
   connectBridge,
+  detectBrowserBrand,
   disconnectTransport,
   forwardDebuggerEvent,
   resetBridgeBackoff,
@@ -14,7 +15,7 @@ import {
   sendToBridge,
   setBridgeRpcExecutor,
 } from './bg/bridge.js'
-import { executeBridgeMethod } from './bg/rpc.js'
+import { executeBridgeMethod, sendTabMessageEnsureInjected } from './bg/rpc.js'
 import {
   bgState,
   broadcastBannerToAttachedTabs,
@@ -51,32 +52,11 @@ registerStateHooks({
 })
 setBridgeRpcExecutor(executeBridgeMethod)
 
-/**
- * Resolves the best target content tab (preferring the active tab in the last focused window,
- * skipping chrome:// or chrome-extension:// pages when Side Panel is open in its own tab/pane).
- */
+/** A restricted or inaccessible active tab never authorizes using a different page. */
 async function resolveTargetContentTab(): Promise<chrome.tabs.Tab | undefined> {
-  const focused = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => [])
-  const primary = focused.find((t) => t.id !== undefined && !isRestrictedUrl(t.url))
-  if (primary) return primary
-  const all = await chrome.tabs.query({}).catch(() => [])
-  return (
-    all.find((t) => t.active && t.id !== undefined && !isRestrictedUrl(t.url)) ??
-    all.find((t) => t.id !== undefined && !isRestrictedUrl(t.url))
-  )
-}
-
-/**
- * Sends a message to a tab's content script, automatically injecting `content-script.js`
- * on the fly if the tab was already open before the extension was installed or reloaded.
- */
-async function sendTabMessageEnsureInjected(tabId: number, payload: Record<string, unknown>): Promise<void> {
-  try {
-    await chrome.tabs.sendMessage(tabId, payload)
-  } catch {
-    await chrome.scripting.executeScript({ target: { tabId }, files: ['content-script.js'] }).catch(() => {})
-    await chrome.tabs.sendMessage(tabId, payload).catch(() => {})
-  }
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => [])
+  if (tab?.id === undefined || !tab.url || isRestrictedUrl(tab.url) || isRestrictedUrl(tab.pendingUrl)) return undefined
+  return tab
 }
 
 // ============================================================================
@@ -423,9 +403,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     const lang = bgState.config.language === 'en' ? 'en' : 'zh'
     void resolveTargetContentTab()
       .then((tab) => {
-        if (tab?.id !== undefined) {
-          return sendTabMessageEnsureInjected(tab.id, { type: 'browserpilot:start-picker', language: lang })
-        }
+        if (tab?.id === undefined) throw new Error('No accessible active tab')
+        return sendTabMessageEnsureInjected(tab.id, { type: 'browserpilot:start-picker', language: lang })
       })
       .then(() => safeRespond({ ok: true }))
       .catch(() => safeRespond({ ok: false }))
@@ -452,7 +431,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       return false
     }
     if (bgState.runtimeDaemon) {
-      safeRespond(bgState.runtimeDaemon)
+      safeRespond({ ...bgState.runtimeDaemon, browser: detectBrowserBrand(), profile: bgState.config.profileLabel })
       return false
     }
     try {
@@ -485,59 +464,17 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       .catch(() => safeRespond(null))
     return true
   }
-  if (msg.type === 'browserpilot:codegen-start') {
-    void resolveTargetContentTab()
-      .then(async (tab) => {
-        if (!tab?.id || isRestrictedUrl(tab.url)) {
-          safeRespond({ ok: false, error: 'Cannot record on restricted page' })
-          return
-        }
-        bgState.codegen.active = true
-        bgState.codegen.tabId = tab.id
-        bgState.codegen.assertMode = false
-        bgState.codegen.steps =
-          tab.url && tab.url !== 'about:blank'
-            ? [{ timestamp: Date.now(), action: 'navigate', url: tab.url }]
-            : []
-        await sendTabMessageEnsureInjected(tab.id, { type: 'browserpilot:set-codegen', active: true, assertMode: false })
-        logActivity('codegen.start', 'info', tab.title || tab.url, tab.id)
-        broadcastUiUpdate()
-        safeRespond({ ok: true, tabId: tab.id })
-      })
-      .catch(() => safeRespond({ ok: false }))
-    return true
-  }
-  if (msg.type === 'browserpilot:codegen-stop') {
-    const prevTabId = bgState.codegen.tabId
+  if (msg.type === 'browserpilot:codegen-start' || msg.type === 'browserpilot:codegen-stop' ||
+      msg.type === 'browserpilot:codegen-assert') {
+    const action = msg.type.slice('browserpilot:codegen-'.length)
     void (async () => {
-      if (prevTabId !== undefined) {
-        await chrome.tabs
-          .sendMessage(prevTabId, { type: 'browserpilot:set-codegen', active: false, assertMode: false })
-          .catch(() => {})
-        await new Promise((r) => setTimeout(r, 25))
-      }
-      bgState.codegen.active = false
-      bgState.codegen.assertMode = false
-      logActivity('codegen.stop', 'ok', `${compressRecordedSteps(bgState.codegen.steps).length} steps`, prevTabId)
-      broadcastUiUpdate()
-      safeRespond({ ok: true })
+      const tab = action === 'start' ? await resolveTargetContentTab() : undefined
+      if (action === 'start' && tab?.id === undefined) throw new Error('No accessible active tab')
+      return executeBridgeMethod('extension.codegen', { action, tabId: tab?.id })
     })()
+      .then((result) => safeRespond({ ok: true, ...(result as Record<string, unknown>) }))
+      .catch((err) => safeRespond({ ok: false, error: err instanceof Error ? err.message : String(err) }))
     return true
-  }
-  if (msg.type === 'browserpilot:codegen-assert') {
-    if (bgState.codegen.active && bgState.codegen.tabId !== undefined) {
-      bgState.codegen.assertMode = !bgState.codegen.assertMode
-      void chrome.tabs
-        .sendMessage(bgState.codegen.tabId, {
-          type: 'browserpilot:set-codegen',
-          active: true,
-          assertMode: bgState.codegen.assertMode,
-        })
-        .catch(() => {})
-      broadcastUiUpdate()
-    }
-    safeRespond({ ok: true, assertMode: bgState.codegen.assertMode })
-    return false
   }
   if (msg.type === 'browserpilot:codegen-delete-step') {
     const idx = Number(msg.index)

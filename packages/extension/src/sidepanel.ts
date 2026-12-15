@@ -1,4 +1,6 @@
 import {
+  buildBatchSteps,
+  WORKFLOW_VERSION,
   formatStepsAsCode,
   type ApprovalMode,
   type CodegenFormat,
@@ -8,6 +10,8 @@ import {
 import { MESSAGES, resolveLang } from './i18n.js'
 import { daemonFetchJson, safeSendMessage } from './sidepanel/api.js'
 import { SidePanelChatController } from './sidepanel/chat.js'
+import { displayLabel, pageLabel } from './page-label.js'
+import { actionLabel } from './sidepanel/flow-copy.js'
 import { closeAllCustomSelects, enhanceCustomSelect } from './sidepanel/components/CustomSelect.js'
 import { SidePanelWorkflowsController } from './sidepanel/manage.js'
 
@@ -31,20 +35,33 @@ enhanceCustomSelect(document.getElementById('wf-agent-proto') as HTMLSelectEleme
   minMenuWidth: 132,
 })
 
-const chatCtrl = new SidePanelChatController()
 const workflowsCtrl = new SidePanelWorkflowsController(
   () => void chatCtrl.refreshShortcuts(),
   () => void chatCtrl.loadAgentsAndShortcuts(true),
   () => {
+    activeTab = 'workflows'
     flowsSubTab = 'record'
     if (state) render(state)
   },
 )
+const chatCtrl = new SidePanelChatController(workflowsCtrl.flows, () => {
+  $('tab-security').click()
+  const drawer = $<HTMLDetailsElement>('sec-agents-drawer')
+  drawer.open = true
+  drawer.querySelector('summary')?.focus({ preventScroll: true })
+  drawer.scrollIntoView({ block: 'start' })
+})
+workflowsCtrl.flows.show = () => {
+  activeTab = 'workflows'
+  flowsSubTab = 'shortcuts'
+  if (state) render(state)
+  $('sp-main').scrollTop = 0
+}
 chatCtrl.init()
 workflowsCtrl.init()
 
 function downloadFlowJson(name: string, steps: Array<Record<string, unknown>>): void {
-  const payload = JSON.stringify({ name, steps }, null, 2) + '\n'
+  const payload = JSON.stringify({ version: WORKFLOW_VERSION, name, steps }, null, 2) + '\n'
   const blob = new Blob([payload], { type: 'application/json' })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
@@ -270,7 +287,8 @@ function render(next: ExtensionState): void {
   document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN'
   document.title = t.companionTitle
 
-  $('sp-title').textContent = t.companionTitle
+  $('sp-title').textContent = 'BrowserPilot'
+  $('sp-title').title = t.companionTitle
   $('sp-lang').textContent = lang === 'zh' ? 'EN' : '中文'
   $('sp-lang').title = t.langToggleTitle
   const themeBtn = $('sp-theme')
@@ -316,6 +334,7 @@ function render(next: ExtensionState): void {
   const nets = next.recentFailedRequests ?? []
   chatCtrl.onStateChanged(lang, next.connected, { errors: errs, failedRequests: nets })
   workflowsCtrl.setLanguage(lang)
+  workflowsCtrl.flows.setPaused(next.config.paused)
 
   const dotEl = document.getElementById('sp-dot')
   const statusEl = $('sp-status')
@@ -361,6 +380,9 @@ function render(next: ExtensionState): void {
   $('wf-sub-record').classList.toggle('active-pill', flowsSubTab === 'record')
   $('wf-shortcuts-pane').style.display = flowsSubTab === 'shortcuts' ? '' : 'none'
   $('wf-record-pane').style.display = flowsSubTab === 'record' ? '' : 'none'
+  const viewingFlows = isWorkflowsTab && flowsSubTab === 'shortcuts'
+  $('wf-run-strip').hidden = viewingFlows
+  workflowsCtrl.flows.setVisible(viewingFlows)
 
   $('sp-main').classList.toggle('chat-mode', isChatTab)
   $('chat-section').style.display = isChatTab ? 'flex' : 'none'
@@ -393,7 +415,8 @@ function render(next: ExtensionState): void {
     for (const tab of next.attachedTabs) {
       const card = document.createElement('div')
       card.className = 'card'
-      card.innerHTML = `<div class="entry-head"><span>${escapeHtml(tab.title || t.untitled)}</span><span class="ok">CDP</span></div><div class="detail">${escapeHtml(tab.url)}</div>`
+      const title = tab.title === tab.url ? t.untitled : displayLabel(tab.title) || t.untitled
+      card.innerHTML = `<div class="entry-head"><span>${escapeHtml(title)}</span><span class="ok">CDP</span></div><div class="detail">${escapeHtml(pageLabel(tab.url))}</div>`
       tabsEl.appendChild(card)
     }
   }
@@ -413,9 +436,11 @@ function render(next: ExtensionState): void {
     const card = document.createElement('div')
     card.className = 'card'
     const dur = item.durationMs !== undefined ? ` (${item.durationMs}ms)` : ''
+    const action = actionLabel(item.action, lang)
+    const detail = item.detail
     card.innerHTML =
-      `<div class="entry-head"><span class="${item.status}">${escapeHtml(item.action)}${dur}</span><span class="time">${fmtTime(item.timestamp)}</span></div>` +
-      (item.detail ? `<div class="detail">${escapeHtml(item.detail)}</div>` : '')
+      `<div class="entry-head"><span class="${item.status}">${escapeHtml(action)}${dur}</span><span class="time">${fmtTime(item.timestamp)}</span></div>` +
+      (detail ? `<div class="detail">${escapeHtml(detail)}</div>` : '')
     feedEl.appendChild(card)
   }
 }
@@ -459,15 +484,18 @@ $('tab-security').addEventListener('click', () => {
   if (drawer?.open) void workflowsCtrl.refreshAgents()
 })
 
+async function sendRecordingCommand(action: 'start' | 'stop' | 'assert'): Promise<void> {
+  const result = await safeSendMessage<{ ok: boolean }>({ type: `browserpilot:codegen-${action}` })
+  const error = $('rec-error')
+  error.textContent = result?.ok ? '' : MESSAGES[resolveLang(state?.config.language)].recordFailed
+  error.style.display = result?.ok ? 'none' : 'block'
+  await refresh()
+}
+
 $('rec-toggle').addEventListener('click', () => {
-  const active = Boolean(state?.codegen?.active)
-  void safeSendMessage({ type: active ? 'browserpilot:codegen-stop' : 'browserpilot:codegen-start' }).then(() =>
-    refresh(),
-  )
+  void sendRecordingCommand(state?.codegen?.active ? 'stop' : 'start')
 })
-$('rec-assert').addEventListener('click', () => {
-  void safeSendMessage({ type: 'browserpilot:codegen-assert' }).then(() => refresh())
-})
+$('rec-assert').addEventListener('click', () => void sendRecordingCommand('assert'))
 $('rec-clear').addEventListener('click', () => {
   void safeSendMessage({ type: 'browserpilot:codegen-clear' }).then(() => refresh())
 })
@@ -509,14 +537,7 @@ $('rec-export').addEventListener('click', () => {
     }, 1200)
     return
   }
-  const replaySteps = steps.map((s) => ({
-    action: s.action,
-    ...(s.action === 'navigate' ? { url: s.url } : {}),
-    ...(s.target ? { target: s.target } : {}),
-    ...(s.value !== undefined ? { value: s.value } : {}),
-    ...(s.key ? { key: s.key } : {}),
-  }))
-  downloadFlowJson('BrowserPilot Recorded Workflow', replaySteps)
+  downloadFlowJson('BrowserPilot Recorded Workflow', buildBatchSteps(steps))
   $('rec-export').textContent = MESSAGES[lang].exported
   setTimeout(() => {
     if (state) $('rec-export').textContent = MESSAGES[resolveLang(state.config.language)].exportFlow
@@ -608,14 +629,7 @@ wireInlineSaveShortcut({
   cancelBtnId: 'rec-sc-cancel',
   errorId: 'rec-sc-error',
   description: 'Saved from Side Panel Recorder',
-  getSteps: () =>
-    (state?.codegen?.steps ?? []).map((s) => ({
-      action: s.action,
-      ...(s.action === 'navigate' ? { url: s.url } : {}),
-      ...(s.target ? { target: s.target } : {}),
-      ...(s.value !== undefined ? { value: s.value } : {}),
-      ...(s.key ? { key: s.key } : {}),
-    })),
+  getSteps: () => buildBatchSteps(state?.codegen?.steps ?? []),
 })
 
 $('act-clear').addEventListener('click', () => {

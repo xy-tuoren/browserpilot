@@ -19,6 +19,16 @@ import {
 } from './state.js'
 import { assertUrlAllowed, detachTab, ensureAttached, ungroupTabIfManaged } from './tabs.js'
 
+/** Only commit UI state after the content script confirms that it is listening. */
+export async function sendTabMessageEnsureInjected(tabId: number, payload: Record<string, unknown>): Promise<void> {
+  const send = () => chrome.tabs.sendMessage(tabId, payload)
+  const response = await send().catch(async () => {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['content-script.js'] })
+    return send()
+  }) as { ok?: boolean } | undefined
+  if (!response?.ok) throw new Error('The content script did not confirm the request.')
+}
+
 export async function executeBridgeMethod(method: string, params: Record<string, unknown>): Promise<unknown> {
   switch (method) {
     case 'tabs.list': {
@@ -341,9 +351,11 @@ export async function executeBridgeMethod(method: string, params: Record<string,
       if (action === 'start') {
         const tabId = Number(params.tabId)
         const tab = await chrome.tabs.get(tabId)
-        if (!tab.id || isRestrictedUrl(tab.url)) {
-          throw new Error('Cannot start codegen on restricted tab')
-        }
+        if (!tab.id || !tab.url) throw new Error('Cannot record on this tab')
+        if (bgState.codegen.active) throw new Error('A recording is already in progress')
+        assertUrlAllowed(tab.url)
+        if (tab.pendingUrl) assertUrlAllowed(tab.pendingUrl)
+        await sendTabMessageEnsureInjected(tab.id, { type: 'browserpilot:set-codegen', active: true, assertMode: false })
         bgState.codegen.active = true
         bgState.codegen.tabId = tab.id
         bgState.codegen.assertMode = false
@@ -351,27 +363,17 @@ export async function executeBridgeMethod(method: string, params: Record<string,
           tab.url && tab.url !== 'about:blank'
             ? [{ timestamp: Date.now(), action: 'navigate', url: tab.url }]
             : []
-        try {
-          await chrome.tabs.sendMessage(tab.id, { type: 'browserpilot:set-codegen', active: true, assertMode: false })
-        } catch {
-          await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content-script.js'] }).catch(() => {})
-          await chrome.tabs
-            .sendMessage(tab.id, { type: 'browserpilot:set-codegen', active: true, assertMode: false })
-            .catch(() => {})
-        }
+        logActivity('codegen.start', 'info', tab.title || tab.url, tab.id)
         broadcastUiUpdate()
         return { active: true, tabId: tab.id }
       }
       if (action === 'assert') {
         if (bgState.codegen.active && bgState.codegen.tabId !== undefined) {
-          bgState.codegen.assertMode = Boolean(params.enabled ?? !bgState.codegen.assertMode)
-          await chrome.tabs
-            .sendMessage(bgState.codegen.tabId, {
-              type: 'browserpilot:set-codegen',
-              active: true,
-              assertMode: bgState.codegen.assertMode,
-            })
-            .catch(() => {})
+          const assertMode = Boolean(params.enabled ?? !bgState.codegen.assertMode)
+          await sendTabMessageEnsureInjected(bgState.codegen.tabId, {
+            type: 'browserpilot:set-codegen', active: true, assertMode,
+          })
+          bgState.codegen.assertMode = assertMode
           broadcastUiUpdate()
         }
         return { assertMode: bgState.codegen.assertMode }
@@ -388,8 +390,10 @@ export async function executeBridgeMethod(method: string, params: Record<string,
         }
         bgState.codegen.active = false
         bgState.codegen.assertMode = false
+        const steps = compressRecordedSteps(bgState.codegen.steps)
+        logActivity('codegen.stop', 'ok', `${steps.length} steps`, prevTab)
         broadcastUiUpdate()
-        return { active: false, steps: compressRecordedSteps(bgState.codegen.steps) }
+        return { active: false, steps }
       }
       return {
         active: bgState.codegen.active,

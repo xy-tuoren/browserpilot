@@ -455,6 +455,7 @@ async function runFindInTarget(
   childSession?: { sessionId: string; url: string; targetId: string },
 ): Promise<Array<FindElementMatch & { _rawScore: number }>> {
   const sessionId = childSession?.sessionId
+  const checkDocument = deps.snapshotEngine.observeDocument(deps.session.tabId)
   const evalRes = await deps.session
     .send<{ result?: { objectId?: string } }>(
       'Runtime.evaluate',
@@ -517,6 +518,7 @@ async function runFindInTarget(
         const backendNodeId = desc?.node?.backendNodeId
         if (!backendNodeId) return
 
+        checkDocument()
         const ref = deps.snapshotEngine.registerRef(deps.session.tabId, {
           backendDOMNodeId: backendNodeId,
           frameId: childSession?.targetId,
@@ -572,12 +574,14 @@ export async function findElementsByQuery(
   const viewportOnly = options.viewportOnly === true
   const queryInfo = expandQueryTokens(trimmed)
 
+  const checkDocument = deps.snapshotEngine.observeDocument(deps.session.tabId)
   const childSessions = options.includeIframes !== false ? deps.session.getChildSessions() : []
   const allGroups = await Promise.all([
     runFindInTarget(deps, queryInfo, limit, viewportOnly),
     ...childSessions.map((c) => runFindInTarget(deps, queryInfo, Math.min(limit, 5), viewportOnly, c)),
   ])
 
+  checkDocument()
   // Rank across ALL frames by unnormalized rawScore first, then normalize once globally
   const merged = allGroups.flat()
   merged.sort((a, b) => b._rawScore - a._rawScore || Number(b.inViewport) - Number(a.inViewport))

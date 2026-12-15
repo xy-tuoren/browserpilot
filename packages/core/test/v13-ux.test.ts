@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
@@ -6,26 +7,7 @@ import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { DirectCDPTransport, SessionManager } from '../src/index.js'
 
-const CHROME_CANDIDATES = [
-  process.env.BROWSERPILOT_CHROME_BIN,
-  path.join(
-    os.homedir(),
-    'Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
-  ),
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-].filter(Boolean) as string[]
-
-async function findChrome(): Promise<string | null> {
-  for (const bin of CHROME_CANDIDATES) {
-    try {
-      await fs.access(bin)
-      return bin
-    } catch {}
-  }
-  return null
-}
+const chromeBin = findTestChrome()
 
 async function getFreePort(): Promise<number> {
   return await new Promise((resolve, reject) => {
@@ -108,18 +90,15 @@ const UX_TEST_HTML = `<!doctype html>
 </body>
 </html>`
 
-describe('@browserpilot/core v1.3.0 UX & interaction capabilities (real Chromium)', () => {
+describe.skipIf(!chromeBin)('@browserpilot/core v1.3.0 UX & interaction capabilities (real Chromium)', () => {
   let server: http.Server
   let baseUrl = ''
   let chromeProc: ChildProcess | null = null
   let userDataDir = ''
   let transport: DirectCDPTransport | null = null
   let manager: SessionManager | null = null
-  let chromeBin: string | null = null
 
   beforeAll(async () => {
-    chromeBin = await findChrome()
-    if (!chromeBin) return
 
     const httpPort = await getFreePort()
     server = http.createServer((_req, res) => {
@@ -131,12 +110,9 @@ describe('@browserpilot/core v1.3.0 UX & interaction capabilities (real Chromium
 
     const cdpPort = await getFreePort()
     userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'browserpilot-v13-'))
-    chromeProc = spawn(
+    chromeProc = spawnTestChrome(
       chromeBin,
       [
-        '--headless=new',
-        '--no-first-run',
-        '--no-default-browser-check',
         '--disable-gpu',
         '--window-size=1280,800',
         ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
@@ -162,13 +138,13 @@ describe('@browserpilot/core v1.3.0 UX & interaction capabilities (real Chromium
   afterAll(async () => {
     manager?.dispose()
     await transport?.close()
-    if (chromeProc) chromeProc.kill('SIGTERM')
+    await stopTestChrome(chromeProc)
     if (server) await new Promise<void>((r) => server.close(() => r()))
     if (userDataDir) await fs.rm(userDataDir, { recursive: true, force: true }).catch(() => {})
   })
 
   it('verifies pre-click occlusion & disabled checks, editor commands, smart inner scroll, zoom+grid shot, fillForm & handoff', async () => {
-    if (!manager) return
+    if (!manager) throw new Error('Browser fixture failed to initialize')
     const tab = await manager.openTab({ url: baseUrl })
     await tab.page.navigate(baseUrl, { waitUntil: 'load' })
 

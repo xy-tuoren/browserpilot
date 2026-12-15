@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
@@ -14,30 +15,7 @@ import {
   waitForPageLoad,
 } from '../src/index.js'
 
-const CHROME_CANDIDATES = [
-  process.env.BROWSERPILOT_CHROME_BIN,
-  path.join(
-    os.homedir(),
-    'Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
-  ),
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium-browser',
-  '/usr/bin/chromium',
-].filter(Boolean) as string[]
-
-async function findChromeBinary(): Promise<string | null> {
-  for (const bin of CHROME_CANDIDATES) {
-    try {
-      await fs.access(bin)
-      return bin
-    } catch {
-      // try next
-    }
-  }
-  return null
-}
+const chromeBin = findTestChrome()
 
 async function getFreePort(): Promise<number> {
   return await new Promise((resolve, reject) => {
@@ -125,18 +103,14 @@ const TEST_HTML = `<!doctype html>
 
 const FRAME_HTML = `<!doctype html><html><body><button id="frame-btn" onclick="this.textContent='Frame Clicked'">Inside Iframe</button></body></html>`
 
-describe('@browserpilot/core real Chromium E2E', () => {
+describe.skipIf(!chromeBin)('@browserpilot/core real Chromium E2E', () => {
   let server: http.Server
   let baseUrl: string
   let chromeProc: ChildProcess | null = null
   let userDataDir: string
   let transport: DirectCDPTransport | null = null
-  let chromeAvailable = false
 
   beforeAll(async () => {
-    const chromeBin = await findChromeBinary()
-    if (!chromeBin) return
-    chromeAvailable = true
 
     const httpPort = await getFreePort()
     server = http.createServer((req, res) => {
@@ -153,12 +127,9 @@ describe('@browserpilot/core real Chromium E2E', () => {
 
     const debugPort = await getFreePort()
     userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'browserpilot-core-e2e-'))
-    chromeProc = spawn(
+    chromeProc = spawnTestChrome(
       chromeBin,
       [
-        '--headless=new',
-        '--no-first-run',
-        '--no-default-browser-check',
         '--disable-gpu',
         ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
         `--remote-debugging-port=${debugPort}`,
@@ -185,9 +156,7 @@ describe('@browserpilot/core real Chromium E2E', () => {
 
   afterAll(async () => {
     await transport?.close()
-    if (chromeProc) {
-      chromeProc.kill('SIGTERM')
-    }
+    await stopTestChrome(chromeProc)
     if (server) {
       await new Promise<void>((r) => server.close(() => r()))
     }
@@ -197,7 +166,7 @@ describe('@browserpilot/core real Chromium E2E', () => {
   })
 
   it('drives navigation, AXTree snapshot/diff, trusted input, Shadow DOM, dialogs, uploads, screenshots, DOM extraction, and safe cookies', async () => {
-    if (!chromeAvailable || !transport) return
+    if (!transport) throw new Error('Browser fixture failed to initialize')
 
     const tab = await transport.createTab({ url: 'about:blank' })
     const session = new TabCDPSession(transport, tab.tabId)

@@ -1,3 +1,4 @@
+import { observePage } from './observation.js'
 import type { BrowserPilotTab } from '@browserpilot/core'
 import { classifyActionRisk, matchesDomainPattern, type ApprovalMode, type ExtensionConfig } from '@browserpilot/protocol'
 import { addTrustedDomain, isUrlTrustedForApproval, normalizeMemoryDomain } from '../shortcuts-memory.js'
@@ -164,8 +165,7 @@ export async function appendPostActionDiff(
   returnDiff: unknown,
 ): Promise<string> {
   if (!returnDiff) return baseText
-  const snap = await tab.snapshots
-    .capture(tab.session, { viewportOnly: true, showDiffSinceLastCall: true, maxChars: 6_000 })
+  const snap = await observePage(tab, { viewportOnly: true, showDiffSinceLastCall: true, maxChars: 6_000 })
     .catch(() => null)
   if (!snap?.text) return baseText
   return `${baseText}\n\n--- Page Diff ---\n${snap.text}`

@@ -1,12 +1,16 @@
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   BROWSERPILOT_VERSION,
+  readAgentEventStream,
   type AgentChatRequest,
   type AgentStreamEvent,
   type AgentTestResult,
   type BrowserClientInfo,
+  type BrowserTarget,
+  type ResolvedBrowserTarget,
   type DetectedAgentInfo,
   type SessionInfo,
   type TabGroupColor,
@@ -18,6 +22,7 @@ import {
   type DaemonConfigFile,
 } from './config.js'
 import type { ToolExecutionResult } from './tools.js'
+import { invalidBatchControls } from './tools/batch-controls.js'
 
 const rawDir = path.dirname(fileURLToPath(import.meta.url))
 const __dirname = path.basename(rawDir) === 'chunks' ? path.dirname(rawDir) : rawDir
@@ -77,6 +82,7 @@ function spawnDetachedDaemon(cfg: DaemonConfigFile): void {
     {
       detached: true,
       stdio: 'ignore',
+      windowsHide: true,
       env: { ...process.env, BROWSERPILOT_DAEMON_TOKEN: cfg.token },
     },
   )
@@ -189,8 +195,14 @@ export class DaemonClient {
     throw new Error(`BrowserPilot daemon failed to start on ${cfg.host}:${cfg.port}`)
   }
 
-  private async request<T>(method: string, route: string, body?: unknown): Promise<T> {
+  private async request<T>(
+    method: string,
+    route: string,
+    body?: unknown,
+    options?: { timeoutMs?: number },
+  ): Promise<T> {
     const serializedBody = body !== undefined ? JSON.stringify(body) : undefined
+    const timeoutMs = options?.timeoutMs ?? 30_000
     let res: Response
     try {
       res = await fetch(`http://${this.config.host}:${this.config.port}${route}`, {
@@ -202,11 +214,20 @@ export class DaemonClient {
           ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         },
         body: serializedBody,
+        ...(timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
       })
     } catch (error) {
+      const isTimeout =
+        error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
       throw new DaemonRequestError(
-        error instanceof Error ? error.message : String(error),
-        failedBeforeConnecting(error) ? 'not-sent' : 'unknown', undefined, error,
+        isTimeout
+          ? `Daemon request ${method} ${route} timed out after ${timeoutMs}ms (check that Chrome & BrowserPilot extension are responsive, or run "browserpilot doctor")`
+          : error instanceof Error
+            ? error.message
+            : String(error),
+        failedBeforeConnecting(error) ? 'not-sent' : 'unknown',
+        undefined,
+        error,
       )
     }
     // These statuses are rejected by the daemon before dispatching /api/tool.
@@ -229,20 +250,31 @@ export class DaemonClient {
     return data
   }
 
-  async health(): Promise<{
+  async health(timeoutMs = 5_000): Promise<{
     ok: boolean
     version: string
     pid?: number
     uptimeMs: number
     primaryClientId?: string | null
+    pinnedClientId?: string | null
     clients: BrowserClientInfo[]
   }> {
-    return await this.request('GET', '/api/health')
+    return await this.request('GET', '/api/health', undefined, { timeoutMs })
   }
 
   async selectClient(client: string): Promise<BrowserClientInfo> {
     const res = await this.request<{ client: BrowserClientInfo }>('POST', '/api/clients/select', { client })
     return res.client
+  }
+
+  /** Resolve once at the start of a multi-step operation, without changing the pinned default. */
+  async resolveTarget(target: BrowserTarget): Promise<ResolvedBrowserTarget> {
+    const resolved = await this.request<ResolvedBrowserTarget>('POST', '/api/targets/resolve', target)
+    if (!resolved?.clientId || !Number.isSafeInteger(resolved.tabId) ||
+        (target.tabId !== undefined && resolved.tabId !== target.tabId)) {
+      throw new Error('Could not confirm the target browser and tab. Reconnect BrowserPilot and try again.')
+    }
+    return resolved
   }
 
   async connectDirectCDP(endpoint: string): Promise<BrowserClientInfo> {
@@ -277,15 +309,56 @@ export class DaemonClient {
   }
 
   async callTool(name: string, args: Record<string, unknown> = {}): Promise<ToolExecutionResult> {
-    const result = await this.request<ToolExecutionResult | null>('POST', '/api/tool', { name, args })
-    if (!result || !Array.isArray(result.content) || result.content.some((part) => !part || typeof part.type !== 'string')) {
-      throw new DaemonRequestError(`Invalid tool result in daemon response for ${name}`, 'unknown')
+    if (name === 'browser_batch') {
+      const invalid = invalidBatchControls(args)
+      if (invalid) return invalid
     }
-    return result
+    const requestedTimeout =
+      typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs) && args.timeoutMs > 0
+        ? args.timeoutMs
+        : undefined
+    const timeoutMs =
+      requestedTimeout !== undefined
+        ? Math.max(requestedTimeout + 15_000, 30_000)
+        : name === 'browser_handoff'
+          ? 330_000
+          : name === 'browser_exec' || name === 'browser_record' || name === 'browser_batch' || name === 'browser_downloads'
+            ? 90_000
+            : 60_000
+    // An old daemon must reject a tracked write instead of silently ignoring its operation ID.
+    const tracked = name === 'browser_batch' && (args.operationId !== undefined || args.resumeFrom !== undefined ||
+      (args.cancel !== undefined && args.cancel !== false && args.cancel !== 'false'))
+    const route = tracked ? '/api/tool/batch' : '/api/tool'
+    const batchAttempt = tracked && Array.isArray(args.steps) ? randomUUID() : undefined
+    const send = async (input: Record<string, unknown>, timeout: number, attempt?: string) => {
+      const result = await this.request<ToolExecutionResult | null>(
+        'POST', route, { name, args: input, batchAttempt: attempt }, { timeoutMs: timeout },
+      )
+      if (!result || !Array.isArray(result.content) || result.content.some((part) => !part || typeof part.type !== 'string')) {
+        throw new DaemonRequestError(`Invalid tool result in daemon response for ${name}`, 'unknown')
+      }
+      return result
+    }
+    try {
+      return await send(args, timeoutMs, batchAttempt)
+    } catch (error) {
+      if (batchAttempt && error instanceof DaemonRequestError && error.delivery === 'unknown') {
+        // A lost response warrants one receipt lookup, never another copy of the steps.
+        // A response from another request with this ID cannot confirm our own delivery.
+        const { operationId, clientId, tabId, sessionId } = args
+        const result = await send({ operationId, clientId, tabId, sessionId }, 3_000).catch(() => null)
+        if (result?.meta?.batchAttempt === batchAttempt && result.structuredContent?.operationId === operationId &&
+            result.structuredContent?.cached === true) {
+          // This lookup stands in for the execution request, which did not finish when cancelled.
+          return result.structuredContent.status === 'cancelled' ? { ...result, isError: true } : result
+        }
+      }
+      throw error
+    }
   }
 
   async shutdown(): Promise<void> {
-    await this.request('POST', '/api/shutdown').catch(() => {})
+    await this.request('POST', '/api/shutdown', undefined, { timeoutMs: 5_000 }).catch(() => {})
   }
 
   async reloadExtensions(force = false): Promise<Array<{ clientId: string; reloaded: boolean; reason?: string }>> {
@@ -293,6 +366,7 @@ export class DaemonClient {
       'POST',
       '/api/reload-extensions',
       { force },
+      { timeoutMs: 10_000 },
     )
     return res.results ?? []
   }
@@ -356,26 +430,9 @@ export class DaemonClient {
       signal,
     })
     if (!res.ok || !res.body) {
-      throw new Error(`Agent chat failed with HTTP ${res.status}`)
+      const data = await res.json().catch(() => null) as { error?: string } | null
+      throw new Error(data?.error || `Agent chat failed with HTTP ${res.status}`)
     }
-    const reader = res.body.getReader()
-    const decoder = new TextDecoder()
-    let buffer = ''
-    while (true) {
-      const { value, done } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const chunks = buffer.split('\n\n')
-      buffer = chunks.pop() ?? ''
-      for (const chunk of chunks) {
-        const line = chunk
-          .split('\n')
-          .find((l) => l.startsWith('data:'))
-        if (!line) continue
-        try {
-          onEvent(JSON.parse(line.slice(5).trim()) as AgentStreamEvent)
-        } catch {}
-      }
-    }
+    await readAgentEventStream(res.body.getReader(), onEvent)
   }
 }

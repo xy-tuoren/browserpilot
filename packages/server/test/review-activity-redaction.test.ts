@@ -1,3 +1,4 @@
+import { findTestChrome } from '../../../scripts/test-chrome.js'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
@@ -7,7 +8,7 @@ import { DirectCDPTransport, SessionManager, type BrowserPilotTab } from '@brows
 import { launchManagedBrowser, type LaunchedBrowserHandle } from '../src/cli/launch.js'
 import { executeTool } from '../src/tools.js'
 
-describe('Review regressions: extension activity input redaction without Trace/GIF', () => {
+describe.skipIf(!findTestChrome())('Review regressions: extension activity input redaction without Trace/GIF', () => {
   let browser: LaunchedBrowserHandle
   let transport: DirectCDPTransport
   let manager: SessionManager

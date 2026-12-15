@@ -1,7 +1,7 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../../scripts/test-chrome.js'
+import { execFileSync, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import net from 'node:net'
 import os from 'node:os'
@@ -9,95 +9,14 @@ import path from 'node:path'
 import { ExtensionBridgeTransport, SessionManager, type ExtensionChannel } from '@browserpilot/core'
 import type { BridgeMessage } from '@browserpilot/protocol'
 import { WebSocket, WebSocketServer } from 'ws'
+import { BrowserCDP, poll, type TargetInfo } from './browser-cdp.js'
 
-export const chromeBinary = process.env.BROWSERPILOT_CHROME_BIN || path.join(
-  os.homedir(),
-  'Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
-)
-export const chromeAvailable = existsSync(chromeBinary)
+const chromeBinary = findTestChrome(true)
+export const chromeAvailable = Boolean(chromeBinary)
 
-const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+export { BrowserCDP, poll }
 
-export async function poll<T>(read: () => Promise<T | undefined>, description: string, timeoutMs = 15_000): Promise<T> {
-  const deadline = Date.now() + timeoutMs
-  do {
-    const value = await read()
-    if (value !== undefined) return value
-    await delay(100)
-  } while (Date.now() < deadline)
-  throw new Error(`Timed out waiting for ${description}`)
-}
-
-interface CdpEvent {
-  method: string
-  params: Record<string, unknown>
-  sessionId?: string
-}
-
-interface TargetInfo { targetId: string; type: string; url: string }
 interface WorkerVersion { versionId: string; scriptURL: string; runningStatus: string }
-
-class BrowserCDP {
-  readonly events: CdpEvent[] = []
-  private nextId = 1
-  private pending = new Map<number, {
-    resolve: (result: unknown) => void
-    reject: (error: Error) => void
-    timer: ReturnType<typeof setTimeout>
-  }>()
-
-  private constructor(private socket: WebSocket) {
-    socket.on('message', (raw) => {
-      const message = JSON.parse(String(raw))
-      if (message.id) {
-        const pending = this.pending.get(message.id)
-        if (!pending) return
-        this.pending.delete(message.id)
-        clearTimeout(pending.timer)
-        if (message.error) pending.reject(new Error(message.error.message))
-        else pending.resolve(message.result)
-      } else this.events.push(message as CdpEvent)
-    })
-  }
-
-  static async connect(port: number): Promise<BrowserCDP> {
-    const endpoint = await poll(async () => {
-      try {
-        const response = await fetch(`http://127.0.0.1:${port}/json/version`)
-        return (await response.json() as { webSocketDebuggerUrl: string }).webSocketDebuggerUrl
-      } catch { return undefined }
-    }, 'isolated Chrome CDP endpoint')
-    const socket = new WebSocket(endpoint)
-    await once(socket, 'open')
-    return new BrowserCDP(socket)
-  }
-
-  send<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<T> {
-    const id = this.nextId++
-    return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id)
-        reject(new Error(`CDP timeout: ${method}`))
-      }, 10_000)
-      this.pending.set(id, { resolve: resolve as (result: unknown) => void, reject, timer })
-      this.socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }))
-    })
-  }
-
-  async targets(): Promise<TargetInfo[]> {
-    return (await this.send<{ targetInfos: TargetInfo[] }>('Target.getTargets')).targetInfos
-  }
-
-  close(): void {
-    for (const pending of this.pending.values()) {
-      clearTimeout(pending.timer)
-      pending.reject(new Error('Test CDP connection closed'))
-    }
-    this.pending.clear()
-    this.socket.terminate()
-  }
-}
-
 interface BridgeConnection { socket: WebSocket; extensionId: string }
 
 /** Owns only a fresh Chrome profile and a private, authenticated extension WebSocket. */
@@ -113,9 +32,6 @@ export class WorkerRestartHarness {
   cleanedUp = false
 
   async start(): Promise<void> {
-    await fs.access(chromeBinary).catch(() => {
-      throw new Error('Real MV3 test requires Chrome for Testing; set BROWSERPILOT_CHROME_BIN to its executable')
-    })
     this.root = await fs.mkdtemp(path.join(os.tmpdir(), 'browserpilot-worker-restart-'))
     const token = randomBytes(24).toString('hex')
     this.wss = new WebSocketServer({ host: '127.0.0.1', port: 0 })
@@ -148,8 +64,8 @@ export class WorkerRestartHarness {
     await once(portServer, 'listening')
     const cdpPort = (portServer.address() as net.AddressInfo).port
     await new Promise<void>((resolve) => portServer.close(() => resolve()))
-    this.chrome = spawn(chromeBinary, [
-      '--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--site-per-process',
+    this.chrome = spawnTestChrome(chromeBinary, [
+      '--disable-gpu', '--site-per-process',
       '--window-size=1280,900',
       ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
       `--remote-debugging-port=${cdpPort}`, `--disable-extensions-except=${extensionDir}`,
@@ -231,12 +147,7 @@ export class WorkerRestartHarness {
     this.cdp?.close()
     for (const socket of this.wss?.clients ?? []) socket.terminate()
     if (this.wss) await new Promise<void>((resolve) => this.wss!.close(() => resolve()))
-    if (this.chrome && this.chrome.exitCode === null) {
-      const exited = once(this.chrome, 'exit').catch(() => undefined)
-      this.chrome.kill('SIGTERM')
-      await Promise.race([exited, delay(3_000)])
-      if (this.chrome.exitCode === null) { this.chrome.kill('SIGKILL'); await exited }
-    }
+    await stopTestChrome(this.chrome)
     if (this.root) {
       await fs.rm(this.root, { recursive: true, force: true, maxRetries: 15, retryDelay: 150 }).catch(() => {})
     }

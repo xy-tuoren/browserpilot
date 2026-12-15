@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
@@ -6,26 +7,7 @@ import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { DirectCDPTransport, encodeAnimatedGif, expandQueryTokens, SessionManager } from '../src/index.js'
 
-const CHROME_CANDIDATES = [
-  process.env.BROWSERPILOT_CHROME_BIN,
-  path.join(
-    os.homedir(),
-    'Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
-  ),
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-].filter(Boolean) as string[]
-
-async function findChrome(): Promise<string | null> {
-  for (const bin of CHROME_CANDIDATES) {
-    try {
-      await fs.access(bin)
-      return bin
-    } catch {}
-  }
-  return null
-}
+const chromeBin = findTestChrome()
 
 async function getFreePort(): Promise<number> {
   return await new Promise((resolve, reject) => {
@@ -53,7 +35,6 @@ describe('@browserpilot/core parity & performance suite (fuzzy find, GIF creator
 
   beforeAll(async () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bp-parity-out-'))
-    const chromeBin = await findChrome()
     if (!chromeBin) return
 
     const oopifPort = await getFreePort()
@@ -125,12 +106,9 @@ describe('@browserpilot/core parity & performance suite (fuzzy find, GIF creator
 
     const cdpPort = await getFreePort()
     userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bp-parity-chrome-'))
-    chromeProc = spawn(
+    chromeProc = spawnTestChrome(
       chromeBin,
       [
-        '--headless=new',
-        '--no-first-run',
-        '--no-default-browser-check',
         '--disable-gpu',
         '--window-size=1280,800',
         ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
@@ -154,7 +132,7 @@ describe('@browserpilot/core parity & performance suite (fuzzy find, GIF creator
   afterAll(async () => {
     manager?.dispose()
     await transport?.close()
-    if (chromeProc) chromeProc.kill('SIGTERM')
+    await stopTestChrome(chromeProc)
     if (mainServer) await new Promise<void>((r) => mainServer.close(() => r()))
     if (oopifServer) await new Promise<void>((r) => oopifServer.close(() => r()))
     if (userDataDir) await fs.rm(userDataDir, { recursive: true, force: true }).catch(() => {})
@@ -190,8 +168,8 @@ describe('@browserpilot/core parity & performance suite (fuzzy find, GIF creator
     expect(gif.readUInt16LE(8)).toBe(h)
   })
 
-  it('finds elements by natural-language EN/ZH queries across DOM, Shadow DOM & OOPIF and interacts via live refs', async () => {
-    if (!manager) return
+  it.skipIf(!chromeBin)('finds elements by natural-language EN/ZH queries across DOM, Shadow DOM & OOPIF and interacts via live refs', async () => {
+    if (!manager) throw new Error('Browser fixture failed to initialize')
     const tab = await manager.openTab({ url: baseUrl })
     await tab.page.navigate(baseUrl, { waitUntil: 'load' })
     await new Promise((r) => setTimeout(r, 250))
@@ -247,8 +225,8 @@ describe('@browserpilot/core parity & performance suite (fuzzy find, GIF creator
     expect(await tab.page.evaluate<string>('document.getElementById("oopif-out").textContent', { frame: 'localhost' })).toBe('paid')
   }, 25_000)
 
-  it('records step-by-step actions into a valid animated GIF with click overlays, scales strict-CSP screenshots natively, synthesizes multi-tab context in parallel & supports Trust This Site approval', async () => {
-    if (!manager) return
+  it.skipIf(!chromeBin)('records step-by-step actions into a valid animated GIF with click overlays, scales strict-CSP screenshots natively, synthesizes multi-tab context in parallel & supports Trust This Site approval', async () => {
+    if (!manager) throw new Error('Browser fixture failed to initialize')
     const tab = await manager.openTab({ url: baseUrl })
     await tab.page.navigate(baseUrl, { waitUntil: 'load' })
 

@@ -127,11 +127,17 @@ async function main(): Promise<void> {
     }
   })
 
-  process.stdin.on('end', () => {
+  const exitCleanly = () => {
+    if (closing) return
     closing = true
-    ws?.close()
+    try {
+      ws?.close()
+    } catch {}
     process.exit(0)
-  })
+  }
+  process.stdin.on('end', exitCleanly)
+  process.stdin.on('close', exitCleanly)
+  process.stdin.on('error', exitCleanly)
 }
 
 void main().catch(() => {

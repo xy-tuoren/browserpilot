@@ -1,10 +1,12 @@
 import type http from 'node:http'
 import {
   resolveAgentPermissionMode,
+  shortcutPreview,
   type AgentAdapterSpec,
   type AgentChatRequest,
   type AgentPermissionDecision,
-  type AgentStreamEvent,
+  type BrowserTarget,
+  type ResolvedBrowserTarget,
 } from '@browserpilot/protocol'
 import {
   listDetectedAgents,
@@ -13,7 +15,9 @@ import {
   type AgentRunner,
 } from './agent/index.js'
 import { HttpRequestError } from './http-utils.js'
+import type { DemoSessions } from './demo-sessions.js'
 import { isOwnerAuthRequired, OwnerAuthError, requireDeviceOwnerIfEnabled } from './owner-auth.js'
+import { ShortcutRun, shortcutRevision } from './shortcut-run.js'
 import { toggleSchedule } from './scheduler.js'
 import {
   addTrustedDomain,
@@ -33,6 +37,9 @@ import { executeTool, type ToolRuntimeContext } from './tools.js'
 
 export interface ExtendedRouteHelpers {
   agentRunner: AgentRunner
+  demos: DemoSessions
+  shortcutRuns: Map<string, ShortcutRun>
+  resolveExecutionTarget: (target: BrowserTarget) => Promise<ResolvedBrowserTarget>
   createToolContext: () => ToolRuntimeContext
   endTurn?: (options?: {
     clientId?: string
@@ -43,6 +50,19 @@ export interface ExtendedRouteHelpers {
   readJsonBody: (req: http.IncomingMessage) => Promise<Record<string, unknown>>
   sendJson: (res: http.ServerResponse, status: number, payload: unknown) => void
   applyCorsHeaders: (req: http.IncomingMessage, res: http.ServerResponse) => void
+}
+
+function beginEventStream(req: http.IncomingMessage, res: http.ServerResponse, helpers: ExtendedRouteHelpers) {
+  helpers.applyCorsHeaders(req, res)
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  })
+  return (event: unknown) => {
+    if (!res.writableEnded && !res.destroyed) res.write('data: ' + JSON.stringify(event) + '\n\n')
+  }
 }
 
 /**
@@ -57,7 +77,7 @@ export async function handleExtendedDaemonRoutes(
   url: URL,
   helpers: ExtendedRouteHelpers,
 ): Promise<boolean> {
-  const { agentRunner, createToolContext, endTurn, readJsonBody, sendJson, applyCorsHeaders } = helpers
+  const { agentRunner, createToolContext, endTurn, readJsonBody, sendJson } = helpers
 
   // --------------------------------------------------------------------------
   // Host Stop-Hook Turn-Ended Cleanup & Owner-Verified Trust Rules
@@ -229,26 +249,22 @@ export async function handleExtendedDaemonRoutes(
       tabGroup: typeof body.tabGroup === 'string' && body.tabGroup.trim() ? body.tabGroup.trim() : undefined,
     }
 
-    applyCorsHeaders(req, res)
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no',
-    })
+    // Context-only agents can still work offline. Explicit selections must be live
+    // before starting a process, and a chat never follows a later default change.
+    if (body.clientId !== undefined || createToolContext().listClients().length) {
+      const target = await helpers.resolveExecutionTarget({
+        clientId: body.clientId as string | undefined, tabId: chatReq.activeTab?.tabId,
+      })
+      chatReq.clientId = target.clientId
+      chatReq.activeTab = { ...chatReq.activeTab, tabId: target.tabId }
+    }
 
+    const writeEvent = beginEventStream(req, res, helpers)
     const ac = new AbortController()
     let finished = false
     res.on('close', () => {
       if (!finished) ac.abort()
     })
-
-    const writeEvent = (ev: AgentStreamEvent): void => {
-      if (res.writableEnded || res.destroyed) return
-      try {
-        res.write(`data: ${JSON.stringify(ev)}\n\n`)
-      } catch {}
-    }
 
     try {
       await agentRunner.runChat(chatReq, writeEvent, ac.signal)
@@ -265,8 +281,22 @@ export async function handleExtendedDaemonRoutes(
   // Shortcuts, Schedules & Site Memory Management APIs (for Chrome Side Panel)
   // --------------------------------------------------------------------------
 
+  if (method === 'POST' && url.pathname === '/api/demo/open') {
+    const { clientId, language } = await readJsonBody(req)
+    if (typeof clientId !== 'string' || !clientId || (language !== 'zh' && language !== 'en')) {
+      throw new HttpRequestError(400, 'Choose a connected browser and demo language.')
+    }
+    sendJson(res, 200, await helpers.demos.open(createToolContext(), clientId, language))
+    return true
+  }
+
   if (method === 'GET' && url.pathname === '/api/shortcuts') {
-    sendJson(res, 200, { ok: true, shortcuts: await listShortcuts() })
+    const preview = url.searchParams.get('view') === 'preview'
+    const shortcuts = (await listShortcuts()).map((sc) => {
+      const revision = shortcutRevision(sc)
+      return { ...(preview ? shortcutPreview(sc) : sc), revision }
+    })
+    sendJson(res, 200, { ok: true, shortcuts })
     return true
   }
 
@@ -282,13 +312,95 @@ export async function handleExtendedDaemonRoutes(
     return true
   }
 
-  if (method === 'POST' && url.pathname === '/api/shortcuts/run') {
+  if (method === 'POST' && url.pathname === '/api/shortcuts/control') {
+    const { runId, clientId, tabId, action, pageDigest } = await readJsonBody(req)
+    const run = typeof runId === 'string' && helpers.shortcutRuns.get(runId)
+    if (!run || run.target.clientId !== clientId || run.target.tabId !== tabId) {
+      throw new HttpRequestError(404, 'No active shortcut run on this target.')
+    }
+    if (action !== 'pause' && action !== 'resume' && action !== 'next' && action !== 'stop') {
+      throw new HttpRequestError(400, 'Invalid shortcut control.')
+    }
+    if (pageDigest !== undefined && typeof pageDigest !== 'string') throw new HttpRequestError(400, 'Invalid page digest.')
+    if (!run.control(action, pageDigest)) throw new HttpRequestError(409, 'The run is no longer in that state.')
+    sendJson(res, 200, { ok: true })
+    return true
+  }
+
+  const workflow = /^\/api\/(shortcuts|demo)\/(run|step|recheck)$/.exec(url.pathname)
+  if (method === 'POST' && workflow) {
+    const demo = workflow[1] === 'demo'
+    const singleStep = workflow[2] === 'step'
+    const recheck = workflow[2] === 'recheck'
     const body = await readJsonBody(req)
-    const result = await executeTool(createToolContext(), 'browser_shortcuts', {
+    const streaming = req.headers.accept?.includes('text/event-stream')
+    // A dedicated route prevents a previous daemon from treating a check as a full replay.
+    if ((demo || recheck || singleStep) && (!streaming || !body.revision || !body.pageDigest)) {
+      throw new HttpRequestError(400, 'Step controls require the reviewed flow revision and page digest.')
+    }
+    const index = recheck ? body.index : undefined
+    if (recheck && (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0)) {
+      throw new HttpRequestError(400, 'Rechecking requires a valid step index.')
+    }
+    const ctx = createToolContext()
+    const clients = ctx.listClients()
+    // An extension connection ID is an identity, not a browser/profile search
+    // term. Older panels without an ID are unambiguous only with one client.
+    const clientId = body.clientId === undefined && clients.length === 1 ? clients[0].clientId : body.clientId
+    if (!clients.some((client) => client.clientId === clientId)) {
+      sendJson(res, 409, { ok: false, error: 'Browser connection changed or is ambiguous. Reconnect and select the target tab again.' })
+      return true
+    }
+    if ((body.clientId !== undefined || body.tabId !== undefined) &&
+        (typeof body.tabId !== 'number' || !Number.isSafeInteger(body.tabId) || body.tabId < 0)) {
+      sendJson(res, 400, { ok: false, error: 'Missing or invalid tabId. Select the target tab again.' })
+      return true
+    }
+    for (const { target } of helpers.shortcutRuns.values()) {
+      if (target.clientId === clientId && (body.tabId === undefined || target.tabId === body.tabId)) {
+        sendJson(res, 409, { ok: false, error: 'A shortcut is already running on this tab.', reason: 'busy' })
+        return true
+      }
+    }
+    const args = {
       action: 'run',
       name: String(body.name ?? ''),
-      ...(typeof body.tabId === 'number' ? { tabId: body.tabId } : {}),
-    })
+      clientId,
+      tabId: body.tabId,
+    }
+    if (streaming) {
+      if (typeof body.clientId !== 'string' || typeof body.tabId !== 'number') {
+        throw new HttpRequestError(400, 'Streaming requires an explicit browser and tab.')
+      }
+      const target = { clientId: body.clientId, tabId: body.tabId }
+      const { revision, pageDigest } = body
+      if ((revision !== undefined && typeof revision !== 'string') ||
+          (pageDigest !== undefined && typeof pageDigest !== 'string')) {
+        throw new HttpRequestError(400, 'Invalid shortcut revision or page digest.')
+      }
+      const example = demo ? helpers.demos.resolve(target.clientId, target.tabId, pageDigest, revision, body.name) : undefined
+      const transport = ctx.getManager(target.clientId).getTransport()
+      const shortcutRun = new ShortcutRun(target, beginEventStream(req, res, helpers), {
+        revision, pageDigest, singleStep, index: typeof index === 'number' ? index : undefined,
+      }, example)
+      helpers.shortcutRuns.set(shortcutRun.runId, shortcutRun)
+      const unsubscribe = transport.onTabDetached?.((tabId) => {
+        if (tabId === target.tabId) shortcutRun.disconnect()
+      })
+      const disconnect = () => shortcutRun.abandon()
+      res.once('close', disconnect)
+      try {
+        const result = await executeTool({ ...ctx, shortcutRun }, 'browser_shortcuts', args)
+        shortcutRun.finish(result)
+      } finally {
+        helpers.shortcutRuns.delete(shortcutRun.runId)
+        unsubscribe?.()
+        res.off('close', disconnect)
+        if (!res.destroyed) res.end()
+      }
+      return true
+    }
+    const result = await executeTool(ctx, 'browser_shortcuts', args)
     sendJson(res, 200, { ok: !result.isError, result })
     return true
   }

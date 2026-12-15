@@ -1,3 +1,4 @@
+import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { promisify } from 'node:util'
 import fs from 'node:fs/promises'
@@ -19,21 +20,7 @@ import {
   TOOL_DEFINITIONS,
 } from '../src/index.js'
 
-const CHROME_FOR_TESTING =
-  process.env.BROWSERPILOT_CHROME_BIN ||
-  path.join(
-    os.homedir(),
-    'Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
-  )
-
-async function hasChrome(): Promise<boolean> {
-  try {
-    await fs.access(CHROME_FOR_TESTING)
-    return true
-  } catch {
-    return false
-  }
-}
+const chromeBin = findTestChrome(true)
 
 async function getFreePort(): Promise<number> {
   return await new Promise((resolve, reject) => {
@@ -81,11 +68,9 @@ describe('@browserpilot/server full stack: Daemon, Native Host, MCP stdio, CLI &
   let chromeExtProc: ChildProcess | null = null
   let directEndpoint = ''
   let tmpDirs: string[] = []
-  let chromeOk = false
 
   beforeAll(async () => {
-    chromeOk = await hasChrome()
-    if (!chromeOk) return
+    if (!chromeBin) return
 
     const httpPort = await getFreePort()
     httpServer = http.createServer((req, res) => {
@@ -115,12 +100,9 @@ describe('@browserpilot/server full stack: Daemon, Native Host, MCP stdio, CLI &
     const debugPort = await getFreePort()
     const directDir = await fs.mkdtemp(path.join(os.tmpdir(), 'browserpilot-srv-direct-'))
     tmpDirs.push(directDir)
-    chromeDirectProc = spawn(
-      CHROME_FOR_TESTING,
+    chromeDirectProc = spawnTestChrome(
+      chromeBin,
       [
-        '--headless=new',
-        '--no-first-run',
-        '--no-default-browser-check',
         '--disable-gpu',
         ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
         `--remote-debugging-port=${debugPort}`,
@@ -140,8 +122,8 @@ describe('@browserpilot/server full stack: Daemon, Native Host, MCP stdio, CLI &
 
   afterAll(async () => {
     await daemon?.stop()
-    if (chromeDirectProc) chromeDirectProc.kill('SIGTERM')
-    if (chromeExtProc) chromeExtProc.kill('SIGTERM')
+    await stopTestChrome(chromeDirectProc)
+    await stopTestChrome(chromeExtProc)
     if (httpServer) await new Promise<void>((r) => httpServer.close(() => r()))
     for (const d of tmpDirs) {
       await fs.rm(d, { recursive: true, force: true }).catch(() => {})
@@ -238,8 +220,7 @@ describe('@browserpilot/server full stack: Daemon, Native Host, MCP stdio, CLI &
     }
   }, 20_000)
 
-  it('enforces Bearer token authentication on Daemon HTTP endpoints', async () => {
-    if (!chromeOk) return
+  it.skipIf(!chromeBin)('enforces Bearer token authentication on Daemon HTTP endpoints', async () => {
     const unauth = await fetch(`http://127.0.0.1:${daemonPort}/api/health`)
     expect(unauth.status).toBe(401)
 
@@ -251,8 +232,7 @@ describe('@browserpilot/server full stack: Daemon, Native Host, MCP stdio, CLI &
     expect(body.ok).toBe(true)
   })
 
-  it('generates valid Native Messaging host manifest in dry-run and bridges real stdio native frames', async () => {
-    if (!chromeOk) return
+  it.skipIf(!chromeBin)('generates valid Native Messaging host manifest in dry-run and bridges real stdio native frames', async () => {
     const dry = await installNativeHost({ extensionIds: ['abcdefghijklmnopabcdefghijklmnop'], dryRun: true })
     expect(dry.manifestJson.name).toBe('com.browserpilot.bridge')
     expect(dry.manifestJson.allowed_origins).toEqual(['chrome-extension://abcdefghijklmnopabcdefghijklmnop/'])
@@ -303,8 +283,7 @@ describe('@browserpilot/server full stack: Daemon, Native Host, MCP stdio, CLI &
     await new Promise<void>((r) => proc.once('close', () => r()))
   }, 15_000)
 
-  it('exposes all 59 tools over real MCP stdio server and executes full browser workflow + v1.6 trace/codegen tools + screenshot image blocks', async () => {
-    if (!chromeOk) return
+  it.skipIf(!chromeBin)('exposes all 59 tools over real MCP stdio server and executes full browser workflow + v1.6 trace/codegen tools + screenshot image blocks', async () => {
 
     const cliBin = path.resolve(import.meta.dirname, '..', 'dist', 'cli.js')
     const transport = new StdioClientTransport({
@@ -467,8 +446,7 @@ describe('@browserpilot/server full stack: Daemon, Native Host, MCP stdio, CLI &
     }
   }, 30_000)
 
-  it('connects real loaded MV3 Extension to Daemon and executes CLI commands end-to-end', async () => {
-    if (!chromeOk) return
+  it.skipIf(!chromeBin)('connects real loaded MV3 Extension to Daemon and executes CLI commands end-to-end', async () => {
 
     // Build extension directly into isolated temp dir pointed at our running Daemon WS port + token
     // Canonicalize path before passing to Chrome so Windows 8.3 short temp paths (RUNNER~1) match Chrome's path hash
@@ -486,12 +464,9 @@ describe('@browserpilot/server full stack: Daemon, Native Host, MCP stdio, CLI &
 
     const extProfile = await fs.mkdtemp(path.join(os.tmpdir(), 'browserpilot-srv-profile-'))
     tmpDirs.push(extProfile)
-    chromeExtProc = spawn(
-      CHROME_FOR_TESTING,
+    chromeExtProc = spawnTestChrome(
+      chromeBin,
       [
-        '--headless=new',
-        '--no-first-run',
-        '--no-default-browser-check',
         '--disable-gpu',
         ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
         `--disable-extensions-except=${tempExtDir}`,
@@ -504,7 +479,7 @@ describe('@browserpilot/server full stack: Daemon, Native Host, MCP stdio, CLI &
 
     // Wait for real MV3 extension to register with Daemon
     const client = new DaemonClient({ host: '127.0.0.1', port: daemonPort, token: daemonToken })
-    let connectedClient: { extensionId?: string } | undefined
+    let connectedClient: { extensionId?: string; clientId: string } | undefined
     for (let i = 0; i < 40; i++) {
       const h = await client.health()
       connectedClient = h.clients.find((c) => c.transport === 'extension-ws')
@@ -563,6 +538,12 @@ describe('@browserpilot/server full stack: Daemon, Native Host, MCP stdio, CLI &
     expect(doctor.extensionBuilt).toBe(true)
     expect(doctor.daemonRunning).toBe(true)
     expect(doctor.connectedBrowsers).toBeGreaterThanOrEqual(1)
+    const demo = JSON.parse(await runCli('doctor', '--smoke', '--client', connectedClient!.clientId, '--json'))
+    expect(demo).toMatchObject({
+      ready: true, stage: 'verified', extensionConnected: true, selectedClientId: connectedClient!.clientId,
+      pageRead: { status: 'passed', title: 'BrowserPilot Demo' },
+    })
+    expect(await runCli('tabs', '--client', connectedClient!.clientId)).not.toContain('BrowserPilot Demo')
 
     const setupOutEn = await runCli('setup', '--dry-run', '--lang', 'en')
     expect(setupOutEn).toContain('com.browserpilot.bridge')

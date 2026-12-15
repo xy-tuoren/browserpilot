@@ -1,9 +1,8 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { matchesDomainPattern } from '@browserpilot/protocol'
+import { matchesDomainPattern, validateWorkflowSteps, type ReplayFlowStep } from '@browserpilot/protocol'
 import { ensureBrowserPilotHome, getBrowserPilotHomeDir } from './config.js'
 import { withFileLock, writeFileAtomic } from './file-store.js'
-import type { ReplayFlowStep } from './cli/replay.js'
 
 // ============================================================================
 // Saved Workflow Shortcuts (~/.browserpilot/shortcuts/*.json)
@@ -74,6 +73,7 @@ export async function saveShortcut(input: {
   if ((!input.steps || !input.steps.length) && !input.code?.trim()) {
     throw new Error('Shortcut must include either a non-empty "steps" workflow array or a "code" script.')
   }
+  const steps = input.steps?.length ? validateWorkflowSteps(input.steps) : undefined
   await ensureBrowserPilotHome()
   const dir = getShortcutsDir()
   await fs.mkdir(dir, { recursive: true, mode: 0o700 })
@@ -84,7 +84,7 @@ export async function saveShortcut(input: {
     const entry: SavedShortcut = {
       name: slug,
       ...(input.description?.trim() ? { description: input.description.trim() } : {}),
-      ...(input.steps?.length ? { steps: input.steps } : {}),
+      ...(steps ? { steps } : {}),
       ...(input.code?.trim() ? { code: input.code.trim() } : {}),
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,

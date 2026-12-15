@@ -12,6 +12,131 @@
 
 ---
 
+## 第一次连接
+
+准备 Node.js 22 或更新版本和 Chrome。下列步骤可以直接验证页面读取，无需配置 Agent 或模型账号。
+
+```bash
+npm install -g browserpilot-cdp
+browserpilot setup
+```
+
+1. 打开 `chrome://extensions`，启用开发者模式，点击「加载已解压的扩展程序」。选择 `setup` 输出的扩展目录，默认是 `~/.browserpilot/extension`。macOS 可以按 `Cmd + Shift + G` 输入路径。
+2. 扩展通过 Native Messaging 连接本地守护进程。运行 `browserpilot doctor --smoke` 即可在临时标签页中打开本地示例、读取本次生成的标记并关闭该页。
+3. 如果有多个连接，用 `browserpilot clients` 查看编号，再运行 `browserpilot doctor --smoke --client <id>`。只检查连接用 `browserpilot doctor --check`，查看完整报告用 `browserpilot doctor --json`。检查或示例页验证未通过时，命令返回非零退出码。
+
+`setup` 会同步扩展、创建本地配置并注册浏览器桥接程序，保留你的 Agent 设置。可先用 `browserpilot setup --dry-run` 只读预览。正常连接无需填写令牌。手动配对时，`browserpilot setup --dry-run --show-token` 可显示已有令牌，请勿将输出粘贴到公开日志。
+
+使用当前仓库的源码时，先运行 `pnpm install && pnpm build`，再把示例中的 `browserpilot` 替换为 `node packages/server/dist/cli.js`。
+
+### 接入 Agent
+
+BrowserPilot 内置 Agent 默认使用仅浏览器权限，20 个工具中包含 `browser_batch`。外部 MCP 客户端可以用下方的 stdio 配置，`--caps=interaction` 会在常规核心工具之外加入批处理。工具分组决定 Agent 看得到哪些工具，实际权限由连接凭证决定。
+
+#### 让 Agent 自己完成操作并核对结果
+
+1. 打开或跳转页面时，给 `browser_open_tab` 或 `browser_navigate` 传入 `returnSnapshot: true`，一次获取页面内容和元素引用。已有页面可以用 `browser_snapshot` 或 `browser_find`。保留返回的 `clientId`、`tabId` 和 `operationId`。使用命令行时，对选定标签页执行 `browserpilot snapshot --json`，把这三个字段分别填入下方的 `CLIENT_ID`、`TAB_ID` 和 `OPERATION_ID`。
+2. 把已知步骤放进一次 `browser_batch`，最后检查与目标相关的页面结果。命令行 Agent 也可以从标准输入传入步骤。下面假设页面上有搜索框、搜索按钮和状态栏，使用时应根据当前快照替换目标。
+
+   ```sh
+   browserpilot batch - --client "$CLIENT_ID" --tab "$TAB_ID" --operation-id "$OPERATION_ID" --json <<'JSON'
+   [
+     {"action":"fill","target":"role=searchbox","value":"Cedar","strict":true},
+     {"action":"click","target":"role=button[name=\"Search\"]","strict":true},
+     {"action":"assert_text","target":"role=status","value":"Results for Cedar"}
+   ]
+   JSON
+   ```
+3. MCP 读取 `structuredContent`，命令行读取标准输出中的 JSON。`verified` 表示最后一项断言通过，`completed` 表示步骤执行完毕，仍需确认结果。失败时先看已完成步数 `completed`、从 1 开始的失败步骤 `failedStep`、原因 `reason` 和建议动作 `next`。提交结果不明时，先观察页面。复查用 `browser_wait` 配合 `expectedText` 或 `expectedValue`，避免重复提交。
+
+#### 让 Agent 在中断后继续执行
+
+每个新计划使用一次新观察返回的 `operationId`。首次执行时，服务会把 ID 和计划绑定。使用同一 ID 重发相同计划只返回回执，省略 ID 的批次仍按原方式执行，没有去重保护。操作 ID 和续跑等参数请放在 MCP 调用的顶层或 CLI 选项里，放进工作流文件或单个步骤会被拒绝。
+
+- **没收到响应或状态为 `running`** 时，保留原来的浏览器、标签页和会话参数，只给 `browser_batch` 传操作 ID。命令行可用 `browserpilot batch --status "$OPERATION_ID" --client "$CLIENT_ID" --tab "$TAB_ID" --json`。`cached` 表示查到已有回执。要看页面现状，请重新获取快照。
+- **需要停止** 时，传入 ID 和 `cancel: true`，省略步骤，或使用 `browserpilot batch --cancel "$OPERATION_ID" --client "$CLIENT_ID" --tab "$TAB_ID" --json`。看到 `cancelRequested` 后继续查状态。已发送的动作仍有可能完成，`cancelled` 表示后续步骤已停止，之前的操作仍然有效。
+- **检查未通过** 时，显式传入 `returnSnapshot: true` 或命令行 `--snapshot` 可以同时拿到当前可见区域的快照。若回执给出 `resumeFrom`，带上原 ID、相同的字段恢复设置和这个步骤编号，从失败的断言开始传入所有剩余步骤。若只有最后一项没通过，只需传这一项。也可以继续使用原完整计划。命令行加 `--resume-from N`。断言超时时间可以延长。
+- **表单会局部刷新** 时，按需开启 `recoverFields: true` 或 `--recover-fields`。批次执行期间，只有唯一 ID、父节点、所属表单、角色和标签仍对应的原生字段才允许重新定位。适用步骤仅限 `fill`、`select_option` 和 `assert_value`，不会重试点击。
+- **结果不明** 时，先检查页面和业务记录。ID 只保留在原连接的内存中，观察或执行结束后最多保留 30 分钟，最多 512 条。原连接丢失或 ID 失效后，不能据此判断提交是否成功。同一连接在同一标签页并发执行不同的带 ID 批次会收到 `tab_busy`，其他标签页可继续工作。
+
+#### 接入方式
+
+- **方式 A — Agent Skill + CLI（最省上下文 Token）：**
+  ```bash
+  npx skills add xy-tuoren/browserpilot
+  ```
+  已安装 CLI 时，运行 `browserpilot skill --path`，将输出的整个目录复制到项目的 `.claude/skills/browserpilot/` 或 `.agents/skills/browserpilot/`，保留 `SKILL.md` 与 `REFERENCE.md`。直接阅读可用 `browserpilot skill`。
+
+- **方式 B — MCP Server stdio 模式（默认 20 个低 Token 核心工具含 `browser_find` + `browser_exec`；加 `"--full"` 展开全部 59 工具，或 `"--caps=devtools,media"` 按需启用分组）：**
+  ```json
+  {
+    "mcpServers": {
+      "browserpilot": {
+        "command": "browserpilot",
+        "args": ["mcp", "--caps=interaction"]
+      }
+    }
+  }
+  ```
+
+- **方式 C — Streamable HTTP MCP 模式（支持多客户端共享与远程隧道，Bearer Token 鉴权）：**
+  ```bash
+  browserpilot mcp --http --port 19889
+  # 暴露 http://127.0.0.1:19889/mcp（需携带 Authorization: Bearer <token>）与 /health
+  ```
+
+### 用 3 笔虚构订单练习排查错误
+
+**运行本地示例** 会在当前浏览器打开本机的订单页，选中「待处理」，分两步检查列表和右上角标是否都显示 3 笔。示例不需要 Agent，也不会新建或覆盖已保存的快捷流。首次完整通过后，首页会收起示例。以后可从 **快捷流 → 已保存 → 运行本地示例** 再次打开。
+
+1. 在订单页点击 **模拟角标出错**。列表仍有 3 笔，角标会变成 4 笔。
+2. 在侧栏点击 **重新运行 → 确认重跑**。第 3 步会停在 **2 / 3**，标出预期的 3 和实际的 4。
+3. 点击页面上的 **修正角标**，然后在侧栏选择 **仅复查本步**。看到 **1 / 1** 表示刚才失败的检查通过了。之前的点击不会重复。
+4. 可用 **返回原标签页** 切回原网页。示例页会保留，方便继续练习。用完可关闭该标签页，临时本地服务随之停止。
+
+连接不上时，在终端运行 `browserpilot daemon start` 再点 **重新连接**。若站点规则限制了 `127.0.0.1` 或全局控制已暂停，示例会遵循这些限制。
+
+### 录制并验证一次操作
+
+打开要测试的网页。在侧边栏选择 **快捷流 → 录制**，点击「开始录制」。操作页面后点击「+ 断言」，再点击要核对的元素。停止录制，检查步骤，保存快捷流或导出 `flow.json`。也可以直接使用 CLI。
+
+```bash
+browserpilot clients
+browserpilot tabs --client <id>
+browserpilot codegen --client <id> --tab <tabId> --format batch -o flow.json
+browserpilot run flow.json --client <id> --tab <tabId> --trace replay.html
+```
+
+录制时可用 `Alt + Shift + 点击` 插入断言，按 `Ctrl + C` 完成。回放会先检查整份文件。文字断言只检查目标元素内的文本，表单值必须完全匹配。勾选、取消勾选和双击都会保留原意。若某步失败，先查看步骤编号和本地 Trace。若结果未知，请先核对页面状态，避免重复提交。
+
+- 多个浏览器同时连接时，传入 `--client <id>` 或用 `browserpilot daemon use <id>` 选定默认浏览器。标签页编号只在当前连接里有效。断线后重新确认 `clientId` 和 `tabId`。独立 `run --cdp <url>` 只支持单页浏览器。多页请先执行 `browserpilot connect-cdp <url>`，再用上方命令选择目标。
+- `run --headless` 使用全新临时资料，适合无需本机登录状态的流程。macOS 一次性无头浏览器使用模拟钥匙串。指定自己的资料目录时请省略 `--ephemeral`。
+- 以前的数组和不含版本号的 `steps` 文件仍可回放。旧版导出中已变成等待或单击的断言和手势需重新录制。JSON 流程中的密码占位符会阻止回放，请在录制前手动完成登录并删除相关步骤。
+
+### 备选：源码构建 / 无扩展直连 CDP
+
+```bash
+git clone https://github.com/xy-tuoren/browserpilot.git
+cd browserpilot
+pnpm install && pnpm build
+node packages/server/dist/cli.js setup
+```
+
+或不装扩展，直接把 MCP 连接到已开启 `--remote-debugging-port` 的 Chrome：
+
+```json
+{
+  "mcpServers": {
+    "browserpilot": {
+      "command": "npx",
+      "args": ["-y", "browserpilot-cdp@latest", "mcp", "--cdp", "http://127.0.0.1:9222"]
+    }
+  }
+}
+```
+
+---
+
 ## 为什么选择 BrowserPilot？
 
 | 能力 | Playwriter | Chrome DevTools MCP | Claude in Chrome | ChatGPT 浏览器扩展 | **BrowserPilot** |
@@ -30,6 +155,8 @@
 ### 上下文开销、延迟与安装包体积
 
 下表包含历史测试数据。运行 `node scripts/agent-eval.mjs` 可重新测量 BrowserPilot 的 7 个工作流，记录耗时、工具调用次数和错误。与官方浏览器工具做多轮配对对比的方法见[基准测试指南](benchmarks/README.md)。
+
+在源码目录执行 `pnpm build` 后，运行 `node scripts/agent-recovery.mjs --runs 3 --output recovery.json` 可复测任务中断与恢复。每轮都会启动临时的无头 Chrome，用 9 个脚本场景把 MCP 回执与页面实际事件次数对照，覆盖控件重建、延迟确认、重复请求、取消、并发争用和目标变化。无需模型或账号，报告要写入新文件。
 
 | 指标 | 优化前 / 全量基线 | BrowserPilot 默认优化版 | 改善 |
 | :--- | :---: | :---: | :---: |
@@ -68,78 +195,6 @@ AI Coding Agents (Claude Code / Cursor / Codex / Antigravity / 自定义 SDK)
 
 ---
 
-## 快速上手（1 分钟）
-
-### 第 1 步：安装 CLI 并初始化
-
-```bash
-npm install -g browserpilot-cdp
-browserpilot setup
-```
-
-> **前置环境：** Node.js >= 22（`ffmpeg` 为可选依赖，仅视频录屏时需要）。  
-> **无侵入设计：** `browserpilot setup` 只会把内置扩展同步到 `~/.browserpilot/extension`，预算固定扩展 ID 并注册跨平台 **Chrome Native Messaging Host**（macOS / Linux / Windows）。它**绝不会**修改你的任何 AI Agent 配置或 skills 目录。  
-> **可选开机自启：** 如需守护进程随登录自启，运行 `browserpilot daemon install-service`（支持 macOS LaunchAgent / Linux `systemd --user` / Windows 启动项；`uninstall-service` 可一键卸载）。
-
-### 第 2 步：在 Chrome 加载扩展（一次性）
-
-1. 打开 Chrome 地址栏输入 `chrome://extensions`，开启右上角 **开发者模式（Developer mode）**。
-2. 点击 **加载已解压的扩展程序（Load unpacked）**，选择 `~/.browserpilot/extension`。
-   > macOS 选文件弹窗内可按 `Cmd + Shift + G` 直接输入 `~/.browserpilot/extension`。
-3. 加载后通过 Native Messaging 秒级自动连接——**无需复制扩展 ID、无需手填 Token**，以后升级 CLI 后扩展会在空闲时自动热重载。
-
-*(如果你只想驱动带 `--remote-debugging-port` 的独立测试 Chrome，可直接跳过第 2 步，使用 `browserpilot browser start` 或 `--cdp` 模式。)*
-
-### 第 3 步：在你需要的 AI Agent 中按需接入（三选一）
-
-- **方式 A — Agent Skill + CLI（最省上下文 Token）：**
-  ```bash
-  npx skills add xy-tuoren/browserpilot
-  ```
-  或将 `skills/browserpilot/SKILL.md`（或 `browserpilot skill` 的输出）放到指定项目的 `.claude/skills/browserpilot/`、`.agents/skills/browserpilot/` 目录即可。
-
-- **方式 B — MCP Server stdio 模式（默认 20 个低 Token 核心工具含 `browser_find` + `browser_exec`；加 `"--full"` 展开全部 59 工具，或 `"--caps=devtools,media"` 按需启用分组）：**
-  ```json
-  {
-    "mcpServers": {
-      "browserpilot": {
-        "command": "browserpilot",
-        "args": ["mcp"]
-      }
-    }
-  }
-  ```
-
-- **方式 C — Streamable HTTP MCP 模式（支持多客户端共享与远程隧道，Bearer Token 鉴权）：**
-  ```bash
-  browserpilot mcp --http --port 19889
-  # 暴露 http://127.0.0.1:19889/mcp（需携带 Authorization: Bearer <token>）与 /health
-  ```
-
-### 备选：源码构建 / 无扩展直连 CDP
-
-```bash
-git clone https://github.com/xy-tuoren/browserpilot.git
-cd browserpilot
-pnpm install && pnpm build
-node packages/server/dist/cli.js setup
-```
-
-或不装扩展，直接把 MCP 连接到已开启 `--remote-debugging-port` 的 Chrome：
-
-```json
-{
-  "mcpServers": {
-    "browserpilot": {
-      "command": "npx",
-      "args": ["-y", "browserpilot-cdp@latest", "mcp", "--cdp", "http://127.0.0.1:9222"]
-    }
-  }
-}
-```
-
----
-
 ## 常用 CLI 示例
 
 ### 有状态多步沙盒（`browserpilot exec`）
@@ -169,9 +224,24 @@ browserpilot agents
 browserpilot ask "总结当前页面并检查控制台报错" --tab 1
 browserpilot ask "排查登录接口失败原因" --agent claude-code --local
 ```
-在 Chrome 打开 **侧边栏「对话」页签**即可与本机 CLI Agent 实时流式对话：支持多会话持久化与历史切换、思考过程与工具调用折叠展开、ACP 交互式权限审批卡片、拾取元素与页面报错一键附带、`/` 快捷流补全，以及 **「工作流」** 页签（快捷流管理、带运行结果历史记录的定时 Agent 巡检任务、本地站点记忆）。
+侧边栏「对话」可与本机 CLI Agent 实时交流，支持历史会话、工具调用记录、ACP 权限审批、元素拾取、页面报错和 `/` 快捷流补全。在「快捷流」里管理已保存的流程并录制新步骤。定时任务和站点记忆分别使用 `browserpilot schedule` 和 `browserpilot memory`。
+
+如果没安装 Agent，可以直接运行本地示例、录制操作或输入已保存的 `/名称`。检测列表加载慢或暂时失败时，快捷流仍可使用。断线期间保留当前输入框的草稿，恢复连接后由你自己发送。聊天和快捷流列表只请求预览，配套服务会省略填写值、断言原文、脚本源码以及网址路径和参数。
 
 Agent 对话默认使用仅浏览器权限凭据。守护进程允许网页上的独立操作工具，并拒绝这些凭据调用任意 `browser_exec`、原始 CDP、本地文件页面及路径和已存工作流。内置 Codex 对话还会禁用原生本机工具和继承的第三方 MCP 服务。需要这些能力时，使用 `--local` 或开启 **允许本地工具**。常规 CLI/MCP 连接保留原有能力。自定义 CLI 适配器仍属于受信任的本机程序；受限 MCP 凭据不会对适配器进程本身实施沙箱隔离。
+
+#### 在侧栏核对并运行快捷流
+
+1. 打开要操作的网页，进入 **快捷流 → 已保存**。确认浏览器、配置文件标签（如已设置）和站点，展开流程查看步骤。也可以在对话中输入已保存的 `/名称`，无需启动 CLI Agent。
+2. 选择 **运行** 执行整个流程。需要逐项把关时，展开多步流程，选择 **逐步运行**。它会执行第 1 步并停下，之后可以选择 **下一步**、**继续全部** 或 **停止**。
+3. 自动运行中选择 **暂停并接管**，等状态变成 **已接管** 再操作页面。切到其他标签页后可以 **回到目标页**。继续时会核对接管时的页面地址。停止会保留已经发生的操作，正在执行的步骤会先结束。单个脚本和已开始的最后一步无法中途暂停。
+4. 文字、表单值或可见性检查失败后，可以在原页修正内容，选择 **仅复查本步**。这只验证选中的检查，其他步骤不会执行。**重新运行** 需要确认，会从第 1 步开始，可能重复提交。看到 **结果未知** 时，先检查页面是否已经生效。
+
+操作失败时，侧栏会提示输入框只读、按钮禁用、元素被遮挡或仍在移动等原因。建议先检查页面，确认之前的操作是否可以安全重跑。
+
+检查失败时，侧栏会区分目标不可见、无法读取和内容不符。普通短文本可在详情中对比 **预期包含** 与 **实际读到**，两者按检查时的规则合并空白。表单值、可编辑内容、长文本和识别出的敏感内容不显示原文。自动识别有局限，请避免在文字检查里写入秘密。对比内容只在当前侧栏会话的运行详情里显示，清空记录或关闭侧栏即可移除。
+
+**动态** 提供本次侧栏最近 8 次运行的摘要，点击只查看详情。摘要可单独清空，关闭侧栏后不保留。聊天记录和操作动态单独管理。关闭侧栏会请求停止后续步骤。新控制需要配套的守护进程，旧版只返回最终结果。
 
 ### 一行快捷命令
 
@@ -223,8 +293,8 @@ browserpilot trace open replay.html                           # 在 Chrome 中�
 
 ## 安全与内置护栏
 
-1. **侧边栏可视化安全面板 & 高危动作页内确认**：直接在扩展侧边栏 **「安全」** 页签配置确认模式（`关闭` / `仅高危` / `严格`）、浏览器 Profile 标签与域名黑/白/信任名单标签（含一键 **「禁止当前站点」**），也支持环境变量 `BROWSERPILOT_APPROVAL_MODE=high-risk|strict`。触发高危操作时在页面内弹出双语关闭式 Shadow DOM 确认卡片（**「允许本次」 / 「信任本站」 / 「拒绝」**），用户点头后才执行。
-2. **AI 实时操作流 & 一键导出 `flow.json`**：所有 MCP/CLI 工具动作实时推送到侧边栏 **「动态」** 页签（带耗时与状态），支持直接从「动态」或「录制」页签一键导出 `flow.json`，配合 `browserpilot run`（本机或 `--headless` CI）随时复跑。
+1. 在侧边栏 **设置** 中配置确认模式、浏览器资料标签与域名规则。也可设置 `BROWSERPILOT_APPROVAL_MODE=high-risk|strict`。需要确认的操作会在页面中显示审批卡片。
+2. 在 **动态** 中查看操作耗时和状态，或清空记录。导出 `flow.json` 请使用 **快捷流 → 录制**。
 3. **敏感信息默认脱敏**：HTML Trace 报告与 `browser_network` 详情接口默认自动对 `Authorization`、`Cookie`、`Set-Cookie`、`X-API-Key`、密码字段、Bearer Token 和 URL 中的敏感参数做 `<REDACTED>` 脱敏（确需排障时可显式传 `includeSensitive: true`）。
 4. **网页 Prompt Injection 边界隔离**：在 `snapshot` / `markdown` / `html` 传 `--wrap-untrusted`（或设置 `BROWSERPILOT_UNTRUSTED_BOUNDARY=1`），即可将不可信外部网页数据包裹在 `<untrusted_page_content>` 边界标签中。
 5. **可选受限执行护栏（`--restricted-sandbox` / `BROWSERPILOT_SANDBOX_MODE=restricted`）**：在 `browser_exec` 中拦截 `child_process`、`fs`、`net`、`http` 等系统级模块并禁用 `eval`/`Function` 动态代码生成，同时保留全部纯 CDP 浏览器能力。*（注：基于 Node.js `vm` 实现，定位为防 AI 误调用宿主模块的轻量护栏，而非对抗恶意不可信代码的操作系统级隔离边界。）*
@@ -232,6 +302,12 @@ browserpilot trace open replay.html                           # 在 Chrome 中�
 7. **Chrome 扩展错误面板零报错自动化门禁**：macOS / Linux / Windows 三端 CI 自动开启真实 Chrome 开发者模式 `ErrorConsole`（`chrome.developerPrivate.getExtensionsInfo()`），强制断言全流程及热重载后 `manifestErrors`、`runtimeErrors`、`runtimeWarnings` 全为 `0`。
 
 ---
+
+## SDK 入口与本地验证
+
+接入守护进程时，建议使用 `DaemonClient`，先通过 `resolveTarget` 确认浏览器和标签页，再把同一个目标传给 `callTool`。自行管理 CDP 连接时使用 `DirectCDPTransport` 和 `SessionManager`。读取流程文件使用 `parseWorkflowPayload`。原有顶层导出继续保留，兼容现有调用方。
+
+构建后，把 `BROWSERPILOT_CHROME_BIN` 指向 Chrome for Testing 可执行文件，运行 `pnpm -r --workspace-concurrency=1 test`。本机缺少浏览器时，相关用例会显示跳过。设置 `BROWSERPILOT_REQUIRE_BROWSER_TESTS=1` 可让缺少浏览器的检查直接失败。测试使用临时资料，浏览器退出后再清理目录。
 
 ## Monorepo 包结构
 

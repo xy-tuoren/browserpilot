@@ -119,11 +119,18 @@ export class Locator {
   }
 
   async count(): Promise<number> {
-    return await countLocatorMatches(this.page.session, this.selector, { visibilityMode: 'prefer-visible' })
+    return await countLocatorMatches(this.page.session, this.selector, { snapshots: this.page.snapshotEngine })
   }
 
   async isVisible(): Promise<boolean> {
-    return (await countLocatorMatches(this.page.session, this.selector, { visibilityMode: 'visible-only' })) > 0
+    return (await countLocatorMatches(this.page.session, this.selector, {
+      visibilityMode: 'visible-only', snapshots: this.page.snapshotEngine,
+    })) > 0
+  }
+
+  /** Poll the selected element, including after a remount. Never echo form contents in errors. */
+  async assert(kind: 'text' | 'value', expected: string, timeoutMs = 5_000): Promise<void> {
+    return this.page.assertLocator(this.selector, kind, expected, timeoutMs)
   }
 
   async isEnabled(): Promise<boolean> {

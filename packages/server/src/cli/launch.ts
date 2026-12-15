@@ -99,7 +99,26 @@ async function waitForCdpVersion(
   }
 }
 
+function validateProfileOptions(options: LaunchBrowserOptions): void {
+  if (options.ephemeral && options.profileDir) {
+    throw new Error('An ephemeral launch creates its own temporary profile. Omit --ephemeral to use a custom profile directory.')
+  }
+}
+
+async function terminateChrome(proc: ChildProcess): Promise<void> {
+  if (!proc.pid || proc.exitCode !== null || proc.signalCode !== null) return
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => proc.kill('SIGKILL'), 2_000)
+    proc.once('exit', () => {
+      clearTimeout(timer)
+      resolve()
+    })
+    proc.kill('SIGTERM')
+  })
+}
+
 export async function launchManagedBrowser(options: LaunchBrowserOptions = {}): Promise<LaunchedBrowserHandle> {
+  validateProfileOptions(options)
   const chromePath = options.chromePath || (await findChromeBinary())
   if (!chromePath) {
     throw new Error('No Chrome/Chromium binary found. Install Chrome or set BROWSERPILOT_CHROME_BIN.')
@@ -131,6 +150,9 @@ export async function launchManagedBrowser(options: LaunchBrowserOptions = {}): 
   ]
   if (headless) {
     args.push('--headless=new', '--disable-gpu')
+    // Ephemeral automation profiles are discarded after this run. Persistent
+    // profiles must retain their ordinary macOS keychain settings.
+    if (ephemeral && process.platform === 'darwin') args.push('--use-mock-keychain')
   }
   const isLinuxRoot = process.platform === 'linux' && typeof process.getuid === 'function' && process.getuid() === 0
   if (process.env.CI || isLinuxRoot) {
@@ -149,6 +171,7 @@ export async function launchManagedBrowser(options: LaunchBrowserOptions = {}): 
   const proc = spawn(chromePath, args, {
     detached,
     stdio: detached ? 'ignore' : ['ignore', 'ignore', 'pipe'],
+    windowsHide: true,
   })
   const stderrBuf: string[] = []
   if (!detached && proc.stderr) {
@@ -159,15 +182,18 @@ export async function launchManagedBrowser(options: LaunchBrowserOptions = {}): 
 
   const endpoint = `http://127.0.0.1:${port}`
   let versionInfo: { webSocketDebuggerUrl: string; Browser?: string }
+  const cleanup = async (): Promise<void> => {
+    await terminateChrome(proc)
+    if (ephemeral) await fs.rm(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
   try {
+    await new Promise<void>((resolve, reject) => {
+      proc.once('error', reject)
+      proc.once('spawn', resolve)
+    })
     versionInfo = await waitForCdpVersion(endpoint, proc, stderrBuf, options.timeoutMs ?? 15_000)
   } catch (err) {
-    try {
-      proc.kill('SIGTERM')
-    } catch {}
-    if (ephemeral) {
-      await fs.rm(profileDir, { recursive: true, force: true }).catch(() => {})
-    }
+    await cleanup().catch(() => {})
     throw err
   }
 
@@ -187,34 +213,8 @@ export async function launchManagedBrowser(options: LaunchBrowserOptions = {}): 
     startedAt: Date.now(),
   }
 
-  let closed = false
-  const close = async (): Promise<void> => {
-    if (closed) return
-    closed = true
-    try {
-      proc.kill('SIGTERM')
-    } catch {}
-    await new Promise<void>((resolve) => {
-      if (proc.exitCode !== null || proc.killed) {
-        resolve()
-        return
-      }
-      const timer = setTimeout(() => {
-        try {
-          proc.kill('SIGKILL')
-        } catch {}
-        resolve()
-      }, 2_000)
-      proc.once('exit', () => {
-        clearTimeout(timer)
-        resolve()
-      })
-    })
-    if (ephemeral) {
-      await fs.rm(profileDir, { recursive: true, force: true }).catch(() => {})
-    }
-  }
-
+  let closing: Promise<void> | undefined
+  const close = () => closing ??= cleanup()
   return { ...state, process: proc, close }
 }
 
@@ -260,9 +260,11 @@ export async function stopManagedBrowser(): Promise<{ stopped: boolean; pid?: nu
     }
   }
   let cleanedProfile = false
-  if (saved.ephemeral && saved.profileDir) {
+  if (saved.ephemeral && saved.profileDir &&
+      /^browserpilot-launch-[a-zA-Z0-9]{6}$/.test(path.basename(saved.profileDir)) &&
+      path.dirname(saved.profileDir) === await fs.realpath(os.tmpdir())) {
     await new Promise((r) => setTimeout(r, 250))
-    await fs.rm(saved.profileDir, { recursive: true, force: true }).catch(() => {})
+    await fs.rm(saved.profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
     cleanedProfile = true
   }
   await fs.rm(statePath, { force: true }).catch(() => {})
@@ -301,6 +303,15 @@ export async function runLaunchCommand(subOrFlag: string | undefined, flags: Cli
     return
   }
 
+  const profileDir =
+    typeof flags.profile === 'string'
+      ? flags.profile
+      : typeof flags['user-data-dir'] === 'string'
+        ? flags['user-data-dir']
+        : undefined
+  const ephemeral = Boolean(flags.ephemeral) || !profileDir
+  validateProfileOptions({ profileDir, ephemeral })
+
   // Stop any stale managed browser before starting a fresh one if requested or dead
   const existing = await getManagedBrowserStatus()
   if (existing.running && existing.state && !flags.force) {
@@ -318,13 +329,6 @@ export async function runLaunchCommand(subOrFlag: string | undefined, flags: Cli
   }
 
   const port = typeof flags.port === 'string' ? Number(flags.port) : typeof flags['cdp-port'] === 'string' ? Number(flags['cdp-port']) : 0
-  const profileDir =
-    typeof flags.profile === 'string'
-      ? flags.profile
-      : typeof flags['user-data-dir'] === 'string'
-        ? flags['user-data-dir']
-        : undefined
-  const ephemeral = Boolean(flags.ephemeral) || !profileDir
   const handle = await launchManagedBrowser({
     headless: Boolean(flags.headless),
     port,

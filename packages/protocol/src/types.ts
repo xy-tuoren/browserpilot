@@ -28,6 +28,18 @@ export interface BrowserClientInfo {
   attachedTabCount: number
 }
 
+/** Browser names and profile labels are selectors. Tab IDs are local to a connection. */
+export interface BrowserTarget {
+  clientId?: string
+  tabId?: number
+  sessionId?: string
+}
+
+export interface ResolvedBrowserTarget extends BrowserTarget {
+  clientId: string
+  tabId: number
+}
+
 export interface DomainRules {
   /** Domains where auto-attach is blocked (e.g. "bank.example.com", "*.gov") */
   blockedDomains: string[]

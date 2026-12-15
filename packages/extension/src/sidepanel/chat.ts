@@ -6,6 +6,9 @@ import {
   type DetectedAgentInfo,
   type ExtensionLanguage,
 } from '@browserpilot/protocol'
+import { fetchFlowPreviews, type FlowPreview } from './flow-model.js'
+import { PanelFlows } from './flows.js'
+import { displayLabel, pageLabel } from '../page-label.js'
 import { MESSAGES } from '../i18n.js'
 import {
   cancelAgentRun,
@@ -26,11 +29,11 @@ import {
   STORAGE_AGENT_KEY,
   syncTextareaHeight,
   writeStoredConversations,
+  type AgentStatus,
   type ChatMessage,
   type ChatPermissionItem,
   type PageIssuesSummary,
   type PersistedConversation,
-  type ShortcutPreview,
 } from './chat-utils.js'
 import { renderChatMessages } from './components/ChatMessages.js'
 import { renderAttachmentChips, renderPermissionMenu, renderSlashPopover } from './components/ChatOverlays.js'
@@ -57,7 +60,7 @@ export class SidePanelChatController {
   private lang: ExtensionLanguage = 'zh'
   private connected = false
   private agents: DetectedAgentInfo[] = []
-  private shortcuts: ShortcutPreview[] = []
+  private shortcuts: FlowPreview[] = []
   private selectedAgentId = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_AGENT_KEY) || '' : ''
   private conversations: PersistedConversation[] = []
   private currentConvId: string | null = null
@@ -73,7 +76,18 @@ export class SidePanelChatController {
   private dismissedPinnedKey: string | null = null
   private pageIssues: PageIssuesSummary = { errors: [], failedRequests: [] }
   private initialized = false
-  private agentsLoaded = false
+  private agentStatus: AgentStatus = 'loading'
+  private agentRequest = 0
+  private shortcutRequest = 0
+  private loading?: { agents: Promise<void>; shortcuts: Promise<void> }
+  private agentRequested = false
+
+  constructor(private readonly flows = new PanelFlows(), private readonly openAgents?: () => void) {
+    this.flows.onBusyChange = () => {
+      this.renderControls()
+      if (!this.messages.length) this.renderMessages()
+    }
+  }
 
   init(): void {
     if (this.initialized) return
@@ -184,6 +198,10 @@ export class SidePanelChatController {
       }
     })
     input?.addEventListener('input', () => {
+      if (this.agentRequested) {
+        this.agentRequested = false
+        this.renderControls()
+      }
       syncTextareaHeight(input)
       this.updateSlashPopover(input.value)
     })
@@ -344,10 +362,21 @@ export class SidePanelChatController {
   }
 
   onStateChanged(lang: ExtensionLanguage, connected: boolean, issues?: PageIssuesSummary): void {
+    this.flows.setLanguage(lang)
     const langChanged = this.lang !== lang
-    const reconnected = !this.connected && connected
+    const connectionChanged = this.connected !== connected
+    const reconnected = connectionChanged && connected
     this.lang = lang
     this.connected = connected
+    if (connectionChanged && !connected) {
+      this.agentRequest++
+      this.shortcutRequest++
+      this.loading = undefined
+      this.agentStatus = 'loading'
+      this.agents = []
+      this.shortcuts = []
+      this.updateSlashPopover('')
+    }
     if (issues) {
       this.pageIssues = issues
     }
@@ -355,19 +384,15 @@ export class SidePanelChatController {
     this.renderControls()
     this.renderHistorySelect()
     this.renderAttachments()
-    if (langChanged) {
-      this.renderAgentSelect()
-      this.renderMessages()
-    }
-    if (connected && (!this.agentsLoaded || reconnected)) {
-      void this.loadAgentsAndShortcuts(false)
-    }
+    if (langChanged || connectionChanged) this.renderAgentSelect()
+    if (langChanged || (connectionChanged && !this.messages.length)) this.renderMessages()
+    if (reconnected) void this.loadAgentsAndShortcuts(true)
     void this.refreshActiveTabBadge()
   }
 
   onTabActivated(): void {
     void this.refreshActiveTabBadge()
-    if (this.connected && !this.agentsLoaded) {
+    if (this.connected && this.agentStatus === 'failed') {
       void this.loadAgentsAndShortcuts(false)
     }
   }
@@ -375,8 +400,9 @@ export class SidePanelChatController {
   async refreshShortcuts(): Promise<void> {
     if (!this.connected) return
     try {
-      const scRes = await daemonFetchJson<{ shortcuts?: ShortcutPreview[] }>('/api/shortcuts')
-      this.shortcuts = scRes.shortcuts ?? []
+      const request = ++this.shortcutRequest
+      const shortcuts = await fetchFlowPreviews()
+      if (request === this.shortcutRequest) this.shortcuts = shortcuts
     } catch {}
   }
 
@@ -404,32 +430,37 @@ export class SidePanelChatController {
 
   async loadAgentsAndShortcuts(force: boolean): Promise<void> {
     if (!this.connected) return
-    if (this.agentsLoaded && !force) return
-    try {
-      const [agents, scRes] = await Promise.all([
-        fetchDetectedAgents(),
-        daemonFetchJson<{ shortcuts?: ShortcutPreview[] }>('/api/shortcuts').catch(() => ({ shortcuts: [] })),
-      ])
-      this.agents = agents
-      this.shortcuts = scRes.shortcuts ?? []
-      this.agentsLoaded = true
-
-      const available = agents.filter((a) => a.available)
-      if (!this.selectedAgentId || !available.some((a) => a.id === this.selectedAgentId)) {
-        this.selectedAgentId = available[0]?.id ?? agents[0]?.id ?? ''
-        if (this.selectedAgentId && typeof localStorage !== 'undefined') {
-          localStorage.setItem(STORAGE_AGENT_KEY, this.selectedAgentId)
-        }
-      }
-      this.renderAgentSelect()
-      this.renderControls()
-    } catch {
-      // Daemon might still be coming up
+    if (!force && !this.loading && this.agentStatus !== 'loading' && this.agentStatus !== 'failed') return
+    if (force || !this.loading) {
+      this.loading = { agents: this.refreshAgents(++this.agentRequest), shortcuts: this.refreshShortcuts() }
     }
+    const pending = this.loading
+    await Promise.all([pending.agents, pending.shortcuts])
+    if (this.loading === pending) this.loading = undefined
+  }
+
+  private async refreshAgents(request: number): Promise<void> {
+    const agents = await fetchDetectedAgents().catch(() => null)
+    if (request !== this.agentRequest) return
+    this.agents = Array.isArray(agents) ? agents : []
+    const available = this.agents.filter((a) => a.available)
+    this.agentStatus = !Array.isArray(agents) ? 'failed' : available.length ? 'available' : 'missing'
+    if (available.length) this.agentRequested = false
+    if (agents && !available.some((a) => a.id === this.selectedAgentId)) {
+      this.selectedAgentId = available[0]?.id ?? ''
+      if (this.selectedAgentId && typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORAGE_AGENT_KEY, this.selectedAgentId)
+      }
+    }
+    this.renderAgentSelect()
+    this.renderControls()
+    if (!this.messages.length) this.renderMessages()
   }
 
   private async refreshActiveTabBadge(): Promise<void> {
+    if (this.activeRunId) return
     const tab = await getActiveTabContext()
+    if (this.activeRunId) return
     this.activeTabCtx = tab
     const badge = $('chat-tab-badge')
     const bar = $('chat-page-bar')
@@ -439,13 +470,13 @@ export class SidePanelChatController {
         try {
           host = new URL(tab.url).hostname
         } catch {}
-        const cleanTitle = (tab.title || '').trim()
-        let label = host || cleanTitle || tab.url
+        const cleanTitle = tab.title !== tab.url ? displayLabel(tab.title) : ''
+        let label = host || cleanTitle || pageLabel(tab.url)
         if (host && cleanTitle && cleanTitle.toLowerCase() !== host.toLowerCase()) {
           label = `${host} · ${cleanTitle}`
         }
         badge.textContent = label.slice(0, 46)
-        badge.title = `${cleanTitle ? `${cleanTitle}\n` : ''}${tab.url}${tab.tabId !== undefined ? `\nTab #${tab.tabId}` : ''}`
+        badge.title = `${cleanTitle ? `${cleanTitle}\n` : ''}${pageLabel(tab.url)}${tab.tabId !== undefined ? `\nTab #${tab.tabId}` : ''}`
         bar?.classList.add('visible')
       } else {
         badge.textContent = ''
@@ -510,7 +541,8 @@ export class SidePanelChatController {
     if (!this.agents.length) {
       const opt = document.createElement('option')
       opt.value = ''
-      opt.textContent = t.chatNotInstalled
+      opt.textContent = !this.connected ? t.statusOffline : this.agentStatus === 'loading' ? '…'
+        : this.agentStatus === 'failed' ? 'Agent' : t.chatNotInstalled
       sel.appendChild(opt)
       syncCustomSelect(sel)
       return
@@ -608,11 +640,12 @@ export class SidePanelChatController {
 
     const sendBtn = $<HTMLButtonElement>('chat-send')
     if (sendBtn) {
+      sendBtn.disabled = (!this.connected || this.flows.busy) && !this.activeRunId
       if (this.activeRunId) {
         setButtonLabel(sendBtn, t.chatStop)
         sendBtn.className = 'danger composer-send'
       } else {
-        setButtonLabel(sendBtn, t.chatSend)
+        setButtonLabel(sendBtn, this.flows.busy ? t.wfRunning : t.chatSend)
         sendBtn.className = 'primary composer-send'
       }
     }
@@ -621,16 +654,28 @@ export class SidePanelChatController {
     if (hintEl) hintEl.textContent = t.chatComposerHint
 
     const input = $<HTMLTextAreaElement>('chat-input')
-    if (input) input.placeholder = t.chatPlaceholder
+    if (input) {
+      input.placeholder = !this.connected
+        ? this.lang === 'zh' ? '重连后即可发送' : 'Reconnect to send'
+        : this.agentStatus === 'missing' || this.agentStatus === 'failed'
+          ? this.lang === 'zh' ? '输入 / 运行快捷流，或先设置 Agent' : 'Type / for flows or set up an agent'
+          : t.chatPlaceholder
+    }
 
     const banner = $('chat-banner')
     if (banner) {
-      if (!this.connected) {
+      banner.classList.toggle('is-help', this.connected)
+      if (!this.messages.length && !this.agentRequested) {
+        banner.style.display = 'none'
+        banner.textContent = ''
+      } else if (!this.connected) {
         banner.style.display = ''
         banner.textContent = t.chatOfflineHint
-      } else if (this.agentsLoaded && !this.agents.some((a) => a.available)) {
+      } else if (this.agentStatus === 'missing' || this.agentStatus === 'failed') {
         banner.style.display = ''
-        banner.textContent = t.chatNoAgents
+        banner.textContent = this.agentStatus === 'failed' ? t.chatAgentsFailed : this.agentRequested
+          ? this.lang === 'zh' ? '未检测到本地 Agent。草稿已保留，配置后可重新发送。' : 'No local agent found. Your draft is ready to send after setup.'
+          : t.chatNoAgents
       } else {
         banner.style.display = 'none'
         banner.textContent = ''
@@ -661,9 +706,10 @@ export class SidePanelChatController {
   }
 
   private async runShortcutInline(name: string): Promise<void> {
+    if (this.activeRunId || this.flows.busy) return
     const requestMessages = this.messages
-    const tab = await getActiveTabContext()
-    if (this.messages !== requestMessages) return
+    const flow = this.shortcuts.find((sc) => sc.name.toLowerCase() === name.toLowerCase())
+    if (!flow) return
     const userMsg: ChatMessage = {
       id: `u_${Date.now()}`,
       role: 'user',
@@ -686,28 +732,39 @@ export class SidePanelChatController {
     }
     this.messages.push(reply)
     this.renderMessages({ forceScroll: true })
+    this.persistCurrentConversation()
+    const conversationId = this.currentConvId
 
     try {
-      const res = await daemonFetchJson<{
-        ok: boolean
-        result?: { content?: Array<{ text?: string }>; isError?: boolean }
-      }>('/api/shortcuts/run', {
-        method: 'POST',
-        body: { name, ...(tab?.tabId !== undefined ? { tabId: tab.tabId } : {}) },
-      })
-      const txt = res.result?.content?.map((c) => c.text ?? '').join('\n') || (res.ok ? 'OK' : 'Failed')
-      reply.tools[0].status = res.ok ? 'ok' : 'error'
+      const txt = await this.flows.runFromChat(flow, this.activeTabCtx)
+      reply.tools[0].status = 'ok'
       reply.tools[0].output = txt
       reply.text = txt
       reply.streaming = false
     } catch (err) {
       reply.tools[0].status = 'error'
-      reply.error = err instanceof Error ? err.message : String(err)
+      const detail = err instanceof Error ? err.message : String(err)
+      if (this.flows.current?.status === 'stopped') reply.text = detail
+      else reply.error = detail
       reply.streaming = false
     }
-    if (this.messages === requestMessages) {
+    if (this.currentConvId === conversationId) {
+      // Returning to a conversation creates fresh message objects.
+      if (this.messages !== requestMessages) {
+        const currentReply = this.messages.find((m) => m.id === reply.id)
+        if (currentReply) Object.assign(currentReply, reply)
+      }
       this.renderMessages({ stickyScroll: true })
       this.persistCurrentConversation()
+    } else {
+      // A shortcut is owned by the panel. Switching chats doesn't cancel it or
+      // give the result to the newly active chat. Never restore a deleted chat.
+      const conversation = this.conversations.find((c) => c.id === conversationId)
+      const originalReply = conversation?.messages.find((m) => m.id === reply.id)
+      if (originalReply) {
+        Object.assign(originalReply, reply)
+        void writeStoredConversations({ activeConversationId: this.currentConvId, conversations: this.conversations })
+      }
     }
   }
 
@@ -719,10 +776,13 @@ export class SidePanelChatController {
     }
     if (rid) {
       this.activeRunId = null
+      this.flows.setAgentRunning(false)
+      void this.refreshActiveTabBadge()
       void cancelAgentRun(rid)
     }
     const last = this.messages[this.messages.length - 1]
-    if (last?.streaming) {
+    if (last?.streaming && !this.flows.busy) {
+      last.cancelled = true
       last.streaming = false
       this.renderMessages({ stickyScroll: false })
       this.persistCurrentConversation()
@@ -733,13 +793,19 @@ export class SidePanelChatController {
   private async sendFromInput(): Promise<void> {
     const input = $<HTMLTextAreaElement>('chat-input')
     const raw = input?.value.trim() || ''
-    if (!raw || !this.connected || this.activeRunId) return
+    if (!raw || !this.connected || this.activeRunId || this.flows.busy) return
     const requestMessages = this.messages
-
+    const request = this.agentRequest
+    const stillCurrent = () => this.connected && this.agentRequest === request && this.messages === requestMessages &&
+      !this.activeRunId && !this.flows.busy && raw === input?.value.trim()
     this.updateSlashPopover('')
 
-    // Direct /shortcut execution if exact match
+    // A saved flow is independent of CLI discovery, even on the first keystroke.
     if (raw.startsWith('/') && !raw.includes(' ')) {
+      if (this.loading) {
+        await this.loading.shortcuts
+        if (!stillCurrent()) return
+      }
       const scName = raw.slice(1).toLowerCase()
       if (this.shortcuts.some((s) => s.name.toLowerCase() === scName)) {
         if (input) {
@@ -751,13 +817,22 @@ export class SidePanelChatController {
       }
     }
 
+    if (this.agentStatus === 'loading' && this.loading) {
+      await this.loading.agents
+      if (!stillCurrent()) return
+    }
+    if (this.agentStatus === 'failed' || this.agentStatus === 'missing') {
+      this.agentRequested = true
+      this.renderControls()
+      return
+    }
     if (input) {
       input.value = ''
       syncTextareaHeight(input)
     }
     await this.refreshActiveTabBadge()
     // The user may have switched conversations while the page context was loading.
-    if (this.messages !== requestMessages || this.activeRunId) return
+    if (this.messages !== requestMessages || this.activeRunId || this.flows.busy) return
     const rawTab = this.activeTabCtx
     const pinnedKey = this.getEffectivePinnedKey(rawTab)
     const activeTab: AgentActiveTabContext | undefined = rawTab
@@ -781,6 +856,7 @@ export class SidePanelChatController {
     const runId = `sp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
     const abort = new AbortController()
     this.activeRunId = runId
+    this.flows.setAgentRunning(true)
     this.activeAbort = abort
 
     const userMsg: ChatMessage = {
@@ -830,6 +906,7 @@ export class SidePanelChatController {
           }
         },
         abort.signal,
+        this.lang,
       )
     } catch (err) {
       if (!abort.signal.aborted) {
@@ -839,6 +916,8 @@ export class SidePanelChatController {
       assistantMsg.streaming = false
       if (this.activeRunId === runId) {
         this.activeRunId = null
+        this.flows.setAgentRunning(false)
+        void this.refreshActiveTabBadge()
         this.activeAbort = null
         this.renderControls()
         if (this.messages === requestMessages) {
@@ -916,6 +995,11 @@ export class SidePanelChatController {
     renderChatMessages(list, {
       lang: this.lang,
       messages: this.messages,
+      panel: this.flows,
+      connected: this.connected,
+      agentStatus: this.agentStatus,
+      onRefreshAgents: () => void this.loadAgentsAndShortcuts(true),
+      onOpenAgents: this.openAgents,
       onQuickPrompt: (prompt) => this.sendPromptText(prompt),
       onResolvePermission: (_msg, perm: ChatPermissionItem, optionId: string, label: string, allow: boolean) => {
         perm.resolvedLabel = label

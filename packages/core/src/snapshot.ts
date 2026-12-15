@@ -51,7 +51,10 @@ const SCOPE_ROLE_TO_NATIVE_TAG: Record<string, string> = {
   region: 'section',
 }
 
-const SNAPSHOT_REF_SYNTAX_RE = /^(?:@|aria-ref=)?e\d+$/
+const SNAPSHOT_REF_SYNTAX_RE = /^(?:(?:@|aria-ref=)?(e\d+)|\[(e\d+)\])$/
+
+/** A new observation is required. Polling or falling back to CSS could target a different element. */
+export class SnapshotRefError extends Error {}
 
 export function isSnapshotRefSyntax(target: string): boolean {
   return SNAPSHOT_REF_SYNTAX_RE.test(target.trim())
@@ -87,6 +90,17 @@ export class SnapshotEngine {
   private refCounters = new Map<number, number>()
   private lastTabUrls = new Map<number, string>()
   private mainFrameIds = new Map<number, string>()
+  private documents = new Map<number, object>()
+
+  observeDocument(tabId: number): () => void {
+    const current = this.documents.get(tabId) ?? {}
+    this.documents.set(tabId, current)
+    return () => {
+      if (current !== this.documents.get(tabId)) {
+        throw new SnapshotRefError('The document changed during observation. Take a fresh snapshot before acting.')
+      }
+    }
+  }
 
   private buildBackendRefLookup(tabId: number): Map<string, string> {
     const map = this.refMaps.get(tabId)
@@ -267,6 +281,7 @@ export class SnapshotEngine {
     }
     await Promise.all([session.ensureBaseDomains(), session.enableDomain('Accessibility').catch(() => {})])
 
+    const checkDocument = this.observeDocument(session.tabId)
     const metaPromise = session.send<{
       result?: {
         value?: {
@@ -313,6 +328,7 @@ export class SnapshotEngine {
       ])
       const nodes = frameRes.nodes ?? []
       const scopeBackendNodeIds = await this.scopeDescendants(session, nodes, scopeBackendNodeId, targetFrame.sessionId)
+      checkDocument()
       const formatted = formatAXTree(nodes, {
         sessionId: targetFrame.sessionId,
         frameId: targetFrame.frameId,
@@ -438,10 +454,9 @@ export class SnapshotEngine {
     // Shadow hosts and generic wrappers can be absent from the AX tree.
     const scopeBackendNodeIds = await this.scopeDescendants(session, mainNodes, scopeBackendNodeId)
 
-    // Reset per-tab ref numbering ONLY on a fresh full-page document navigation (URL changed AND
-    // zero DOM backendNodeId overlap with previous refs). Within the same document (SPA mutations,
-    // viewportOnly, scoped snapshots, or returnDiff), reuse existing [eN] refs for unchanged nodes
-    // and assign monotonic new IDs so previously issued refs are never silently clobbered.
+    checkDocument()
+    // A detached document's refs must never be reassigned. An agent may still
+    // hold them even after another caller takes a snapshot of the new page.
     const prevUrl = this.lastTabUrls.get(session.tabId)
     let existingRefLookup = this.buildBackendRefLookup(session.tabId)
     if (!options.scope && !options.viewportOnly && prevUrl && url && prevUrl !== url && existingRefLookup.size > 0) {
@@ -454,7 +469,6 @@ export class SnapshotEngine {
       }
       if (!hasOverlap) {
         this.refMaps.delete(session.tabId)
-        this.refCounters.set(session.tabId, 1)
         existingRefLookup = new Map()
       }
     }
@@ -532,6 +546,7 @@ export class SnapshotEngine {
       }
     }
 
+    checkDocument()
     const rawFullText = `${headerLine}\n\n${allLines.join('\n') || emptyMsg}`
     const snapshotCacheKey = `${session.tabId}:${options.interactiveOnly ? 'interactive' : 'full'}${options.viewportOnly ? ':vp' : ''}`
     const prevFull = this.lastFullSnapshot.get(snapshotCacheKey)
@@ -555,8 +570,8 @@ export class SnapshotEngine {
   }
 
   getRef(tabId: number, ref: string): RefTarget | undefined {
-    const clean = ref.trim().replace(/^@/, '').replace(/^aria-ref=/, '')
-    return this.refMaps.get(tabId)?.[clean]
+    const match = SNAPSHOT_REF_SYNTAX_RE.exec(ref.trim())
+    return match ? this.refMaps.get(tabId)?.[match[1] ?? match[2]] : undefined
   }
 
   getAllRefs(tabId: number): Record<string, RefTarget> {
@@ -592,14 +607,21 @@ export class SnapshotEngine {
     return newRef
   }
 
-  clearTab(tabId: number): void {
+  /** A page reload can keep the same URL and reuse backend node IDs. Keep
+   * the public counter monotonic until this tab's session is disposed. */
+  documentChanged(tabId: number): void {
+    this.documents.delete(tabId)
     this.lastFullSnapshot.delete(`${tabId}:full`)
     this.lastFullSnapshot.delete(`${tabId}:interactive`)
     this.lastFullSnapshot.delete(`${tabId}:full:vp`)
     this.lastFullSnapshot.delete(`${tabId}:interactive:vp`)
     this.refMaps.delete(tabId)
-    this.refCounters.delete(tabId)
     this.lastTabUrls.delete(tabId)
     this.mainFrameIds.delete(tabId)
+  }
+
+  clearTab(tabId: number): void {
+    this.documentChanged(tabId)
+    this.refCounters.delete(tabId)
   }
 }

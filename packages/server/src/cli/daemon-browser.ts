@@ -118,7 +118,7 @@ export async function runBrowserStartCommand(flags: CliFlags): Promise<void> {
   }
   args.push('about:blank')
 
-  const proc = spawn(chromeBin, args, { detached: true, stdio: 'ignore' })
+  const proc = spawn(chromeBin, args, { detached: true, stdio: 'ignore', windowsHide: true })
   proc.unref()
 
   const endpoint = `http://127.0.0.1:${cdpPort}`
@@ -184,12 +184,61 @@ export async function runSessionCommand(
   throw new Error(`Unknown session subcommand: ${sub}`)
 }
 
-export async function readStdinText(): Promise<string> {
-  const chunks: Buffer[] = []
-  for await (const chunk of process.stdin) {
-    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk)
-  }
-  return Buffer.concat(chunks).toString('utf8')
+export async function readStdinText(options?: { firstChunkTimeoutMs?: number }): Promise<string> {
+  const firstChunkTimeoutMs = options?.firstChunkTimeoutMs
+  return await new Promise<string>((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let gotFirstByte = false
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    const cleanup = () => {
+      if (timer) clearTimeout(timer)
+      process.stdin.off('data', onData)
+      process.stdin.off('end', onEnd)
+      process.stdin.off('error', onError)
+    }
+
+    const onData = (chunk: string | Buffer) => {
+      if (!gotFirstByte) {
+        gotFirstByte = true
+        if (timer) {
+          clearTimeout(timer)
+          timer = undefined
+        }
+      }
+      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk)
+    }
+
+    const onEnd = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(Buffer.concat(chunks).toString('utf8'))
+    }
+
+    const onError = (err: Error) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(err)
+    }
+
+    if (typeof firstChunkTimeoutMs === 'number' && firstChunkTimeoutMs > 0) {
+      timer = setTimeout(() => {
+        if (settled || gotFirstByte) return
+        settled = true
+        cleanup()
+        process.stdin.pause()
+        resolve('')
+      }, firstChunkTimeoutMs)
+    }
+
+    process.stdin.on('data', onData)
+    process.stdin.on('end', onEnd)
+    process.stdin.on('error', onError)
+    process.stdin.resume()
+  })
 }
 
 export async function runExecCommand(
@@ -197,20 +246,26 @@ export async function runExecCommand(
   flags: CliFlags,
   opts: { sessionId?: string; tabId?: number; clientId?: string; tabGroup?: string; tabGroupColor?: TabGroupColor },
   positional: string[] = ['exec'],
-  io?: { isStdinTTY?: boolean; readStdin?: () => Promise<string> },
+  io?: { isStdinTTY?: boolean; readStdin?: () => Promise<string>; implicitStdinTimeoutMs?: number },
 ): Promise<void> {
   let code = typeof flags.e === 'string' ? flags.e : ''
   const fileFlag = typeof flags.f === 'string' ? flags.f : typeof flags.file === 'string' ? flags.file : undefined
   const wantsDashPositional = positional.slice(1).includes('-')
   const isStdinTTY = io?.isStdinTTY ?? Boolean(process.stdin.isTTY)
-  const readStdin = io?.readStdin ?? readStdinText
+  const readStdin = io?.readStdin
 
   if (!code && fileFlag === '-') {
-    code = await readStdin()
+    code = readStdin ? await readStdin() : await readStdinText()
   } else if (!code && fileFlag) {
     code = await fs.readFile(path.resolve(fileFlag), 'utf8')
-  } else if (!code && (wantsDashPositional || !isStdinTTY)) {
-    code = await readStdin()
+  } else if (!code && wantsDashPositional) {
+    code = readStdin ? await readStdin() : await readStdinText()
+  } else if (!code && !isStdinTTY) {
+    // When invoked from non-TTY agent/Windows shells without `-e`/`-f`/`-`, guard against
+    // unclosed empty stdin pipes hanging indefinitely while still accepting piped scripts.
+    code = readStdin
+      ? await readStdin()
+      : await readStdinText({ firstChunkTimeoutMs: io?.implicitStdinTimeoutMs ?? 1_000 })
   }
 
   if (!code.trim()) {
@@ -241,62 +296,79 @@ export async function runCodegenCommand(
   const format = typeof flags.format === 'string' ? flags.format : 'playwright'
   const outFile = typeof flags.o === 'string' ? flags.o : typeof flags.output === 'string' ? flags.output : undefined
   const durationSec = typeof flags.duration === 'string' ? Number(flags.duration) : undefined
-  const maskPasswords = flags['no-mask-passwords'] ? false : true
+  if (flags.duration !== undefined && (!durationSec || !Number.isFinite(durationSec) || durationSec < 0)) {
+    throw new Error('Use a positive number of seconds with --duration.')
+  }
+  if (flags.format === true || !['playwright', 'browserpilot', 'script', 'batch', 'skill', 'all'].includes(format)) {
+    throw new Error('Use --format playwright, browserpilot, batch, skill, script or all.')
+  }
+  const maskPasswords = flags['no-mask-passwords'] !== true
+  // A recording belongs to the same connection and tab from navigation through stop.
+  const target = await client.resolveTarget(opts)
 
   if (targetUrl) {
-    await client.callTool('browser_navigate', { url: targetUrl, ...opts })
+    const navigation = await client.callTool('browser_navigate', { url: targetUrl, ...target })
+    if (navigation.isError) return printToolOutput(navigation)
   }
-  await client.callTool('browser_action_recorder', {
+  const started = await client.callTool('browser_action_recorder', {
     action: 'start',
     maskPasswords,
-    ...opts,
+    ...target,
   })
+  if (started.isError) return printToolOutput(started)
+  const recordingId = started.meta?.recordingId
+  if (typeof recordingId !== 'string') throw new Error('Could not confirm the recording ID. Check the recorder before retrying.')
 
   console.error(
-    `Recording browser interactions (format=${format}${outFile ? `, output=${outFile}` : ''}). Tip: Alt+Shift+Click any element to record an assertion. Press Ctrl+C to finish…`,
+    `Recording browser interactions (${target.clientId}, tab ${target.tabId}, format=${format}${outFile ? `, output=${outFile}` : ''}). Tip: Alt+Shift+Click any element to record an assertion. Press Ctrl+C to finish…`,
   )
 
   let printedSteps = 0
-  let finished = false
-  await new Promise<void>((resolve) => {
-    const finish = () => {
+  await new Promise<void>((resolve, reject) => {
+    let finished = false
+    let polling = false
+    const finish = () => settle()
+    const settle = (error?: unknown) => {
       if (finished) return
       finished = true
       clearInterval(poller)
       if (durationTimer) clearTimeout(durationTimer)
       process.off('SIGINT', finish)
       process.off('SIGTERM', finish)
-      resolve()
+      if (error) reject(error)
+      else resolve()
     }
-
+    const poller = setInterval(async () => {
+      if (polling) return
+      polling = true
+      try {
+        const status = await client.callTool('browser_action_recorder', { action: 'status', recordingId, ...target })
+        if (finished) return
+        if (status.isError || status.meta?.recording !== true) {
+          throw new Error(status.content[0]?.text || 'The original recording has stopped.')
+        }
+        const steps = (status.meta.steps as RecordedStep[] | undefined) ?? []
+        while (printedSteps < steps.length) {
+          console.error(`  ${printedSteps + 1}. ${describeRecordedStep(steps[printedSteps])}`)
+          printedSteps++
+        }
+      } catch (error) {
+        settle(error)
+      } finally {
+        polling = false
+      }
+    }, 350)
+    const durationTimer = durationSec ? setTimeout(finish, durationSec * 1000) : null
     process.on('SIGINT', finish)
     process.on('SIGTERM', finish)
-
-    const durationTimer =
-      durationSec && Number.isFinite(durationSec) && durationSec > 0
-        ? setTimeout(finish, durationSec * 1000)
-        : null
-
-    const poller = setInterval(() => {
-      void client
-        .callTool('browser_action_recorder', { action: 'status', ...opts })
-        .then((st) => {
-          const steps = (st.meta?.steps as RecordedStep[] | undefined) ?? []
-          while (printedSteps < steps.length) {
-            const s = steps[printedSteps]
-            console.error(`  ${printedSteps + 1}. ${describeRecordedStep(s)}`)
-            printedSteps++
-          }
-        })
-        .catch(() => {})
-    }, 350)
   })
 
   const stopped = await client.callTool('browser_action_recorder', {
     action: 'stop',
+    recordingId,
     format,
     outputPath: outFile,
-    ...opts,
+    ...target,
   })
   printToolOutput(stopped)
 }

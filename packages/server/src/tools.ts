@@ -1,4 +1,8 @@
-import type { TabGroupColor } from '@browserpilot/protocol'
+import { ActionabilityError } from '@browserpilot/core'
+import { BatchPageChanged, BatchRun, issueOperation, prepareBatch, unavailableBatch } from './tools/batch-operations.js'
+import type { AssertionDiagnostic, TabGroupColor } from '@browserpilot/protocol'
+import { failedControl } from './tools/receipts.js'
+import { invalidBatchControls } from './tools/batch-controls.js'
 import { CONTEXT_TOOL_DEFINITIONS, executeContextTool } from './tools/context.js'
 import { DEVTOOLS_TOOL_DEFINITIONS, executeDevToolsTool } from './tools/devtools.js'
 import { executeInteractionTool, INTERACTION_TOOL_DEFINITIONS } from './tools/interaction.js'
@@ -7,6 +11,7 @@ import {
   normalizeNavigationUrl,
   textResult,
   type ToolDefinition,
+  type AgentReceipt,
   type ToolDispatchContext,
   type ToolExecutionResult,
   type ToolResultContent,
@@ -18,6 +23,7 @@ import { BrowserOnlyTabGuard, enforceToolAccessPolicy } from './tools/access-pol
 export {
   normalizeNavigationUrl,
   validateAndNormalizeToolArgs,
+  type AgentReceipt,
   type ToolDefinition,
   type ToolExecutionResult,
   type ToolResultContent,
@@ -39,6 +45,12 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
 ]
 
 const TOOL_DEFINITION_MAP = new Map<string, ToolDefinition>(TOOL_DEFINITIONS.map((t) => [t.name, t]))
+
+const CONTROL_ACTIONS = new Set([
+  'browser_click', 'browser_fill', 'browser_check', 'browser_type', 'browser_select_option',
+  'browser_press_key', 'browser_hover', 'browser_drag', 'browser_scroll', 'browser_touch',
+  'browser_navigate', 'browser_fill_form',
+])
 
 function buildReplayStepFromTool(
   name: string,
@@ -128,14 +140,17 @@ function reportToolActivity(
   durationMs: number,
   explicitTabId?: number,
   inputSensitive = true,
+  run?: ToolRuntimeContext['shortcutRun'],
 ): void {
   if (name === 'browser_tabs' || name === 'browser_status' || name === 'browser_frames') return
+  if (name === 'browser_shortcuts' && run?.action && run.action !== 'script') return
   const transport = manager.getTransport() as { rpc?: (method: string, params?: Record<string, unknown>) => Promise<unknown> }
   if (typeof transport.rpc !== 'function') return
-  const info = buildReplayStepFromTool(name, args, !ok || inputSensitive)
+  // Panel runs already have a saved definition. Log only the actual step, without its inputs.
+  const info = run ? {} : buildReplayStepFromTool(name, args, !ok || inputSensitive)
   void transport
     .rpc('extension.logActivity', {
-      action: name.replace(/^browser_/, ''),
+      action: run?.action ?? name.replace(/^browser_/, ''),
       status: ok ? 'ok' : 'error',
       detail: info.detail,
       tabId: explicitTabId,
@@ -154,6 +169,10 @@ export async function executeTool(
   let resolvedManager: ReturnType<ToolRuntimeContext['getManager']> | null = null
   let resolvedArgs: Record<string, unknown> = rawArgs
   let resolvedTabId: number | undefined
+  let batchRun: BatchRun | undefined
+  let resolvedClientId: string | undefined
+  let assertionProblem: AssertionDiagnostic['problem'] | undefined
+  let mayHaveActed = false
   let inputSensitive = true
   let tabGuard: BrowserOnlyTabGuard | undefined
   try {
@@ -165,10 +184,15 @@ export async function executeTool(
     const args = validateAndNormalizeToolArgs(def, rawArgs)
     enforceToolAccessPolicy(ctx.accessPolicy, name, args)
     resolvedArgs = args
+    if (name === 'browser_batch') {
+      const invalid = invalidBatchControls(args)
+      if (invalid) return invalid
+    }
 
     if (name === 'browser_status') {
       const clients = ctx.listClients()
-      const sessions = clients.length > 0 ? ctx.getManager().listSessions() : []
+      const clientId = (args.clientId as string | undefined) ?? ctx.defaultClientId
+      const sessions = clients.length === 1 || clientId ? ctx.getManager(clientId).listSessions() : []
       return textResult(JSON.stringify({ clients, sessions }, null, 2))
     }
 
@@ -178,21 +202,36 @@ export async function executeTool(
       (name === 'browser_schedule' && (args.action !== 'run_now' || args.headless !== false)) ||
       (name === 'browser_memory' && (args.action === 'list' || args.action === 'clear' || typeof args.domain === 'string'))
 
-    const clientId = args.clientId as string | undefined
+    const selector = args.clientId as string | undefined
+    let clientId = selector
     let manager: ReturnType<ToolRuntimeContext['getManager']> | null = null
-    if (isBrowserlessLocalOp) {
-      try {
-        manager = ctx.getManager(clientId)
-      } catch {
-        manager = null
-      }
-    } else {
+    try {
+      if (selector !== undefined && !isBrowserlessLocalOp) clientId = ctx.resolveClientId?.(selector) ?? selector
       manager = ctx.getManager(clientId)
+    } catch (error) {
+      // A missing browser says nothing about how far a previous request got.
+      if (name === 'browser_batch' && args.operationId !== undefined) return unavailableBatch()
+      if (!isBrowserlessLocalOp) throw error
     }
     resolvedManager = manager
+    resolvedClientId = clientId ?? ctx.defaultClientId
+    if (name === 'browser_batch' && args.cancel === true && args.operationId === undefined) {
+      throw new Error('cancel requires the original operationId without steps.')
+    }
+    if (name === 'browser_batch' && args.operationId === undefined && args.resumeFrom !== undefined) {
+      throw new Error('resumeFrom requires the original operationId and steps.')
+    }
+    if (name === 'browser_batch' && manager && args.operationId !== undefined) {
+      const prepared = prepareBatch(manager, ctx.accessPolicy, args, ctx.batchAttempt)
+      if (!(prepared instanceof BatchRun)) {
+        if (prepared.structuredContent) prepared.structuredContent.clientId = resolvedClientId
+        return prepared
+      }
+      batchRun = prepared
+    }
     if (ctx.accessPolicy === 'browser-only' && manager) tabGuard = new BrowserOnlyTabGuard(manager.getTransport())
     const sessionId = args.sessionId as string | undefined
-    const explicitTabId = typeof args.tabId === 'number' ? args.tabId : undefined
+    const explicitTabId = batchRun?.tabId ?? (typeof args.tabId === 'number' ? args.tabId : undefined)
     const explicitTabGroup =
       name !== 'browser_tabs_context' && typeof args.tabGroup === 'string' && args.tabGroup.trim()
         ? args.tabGroup.trim()
@@ -203,8 +242,13 @@ export async function executeTool(
     resolvedTabId = explicitTabId
 
     const dispatchCtx: ToolDispatchContext = {
+      batchRun,
+      batchSignal: ctx.parentBatch?.signal,
+      shortcutRun: ctx.shortcutRun,
       accessPolicy: ctx.accessPolicy,
-      validateTab: tabGuard ? (tab, temporary) => tabGuard!.check(tab, !temporary) : undefined,
+      validateTab: async (tab, temporary) => {
+        await tabGuard?.check(tab, !temporary)
+      },
       manager: manager as ReturnType<ToolRuntimeContext['getManager']>,
       sessionId,
       explicitTabId,
@@ -213,16 +257,27 @@ export async function executeTool(
       resolveTab: async () => {
         const m = manager ?? ctx.getManager(clientId)
         const tab = await m.resolveActiveTab({
+          requireUnambiguous: name === 'browser_batch' || name === 'browser_shortcuts' || name === 'browser_action_recorder',
           tabId: explicitTabId,
           sessionId,
           tabGroup: effectiveTabGroup,
           tabGroupColor: effectiveTabGroupColor,
         })
         await tabGuard?.check(tab)
+        ctx.parentBatch?.beforeStep(tab)
+        batchRun?.bind(tab)
+        resolvedTabId = tab.tabId
+        mayHaveActed = CONTROL_ACTIONS.has(name)
         return tab
       },
       registerTraceHtml: ctx.registerTraceHtml,
       onInputSensitivity: (sensitive) => { inputSensitive = sensitive },
+      noteAssertion: (diagnostic) => {
+        assertionProblem = diagnostic.problem
+        if (diagnostic.kind !== 'visible' || ctx.shortcutRun?.action === 'assert_visible') {
+          ctx.shortcutRun?.noteAssertion(diagnostic)
+        }
+      },
     }
 
     const result =
@@ -232,19 +287,63 @@ export async function executeTool(
       (await executeContextTool(dispatchCtx, name, args))
 
     if (result) {
+      if (name === 'browser_batch') mayHaveActed = true
       await tabGuard?.verify()
+      if (CONTROL_ACTIONS.has(name) && !result.isError) result.structuredContent ??= { status: 'completed', next: 'verify' }
+      if (name === 'browser_wait' && !result.isError) {
+        result.structuredContent ??= { status: 'completed' }
+        if (typeof result.meta?.tabId === 'number') result.structuredContent.tabId = result.meta.tabId
+      }
+      if (result.structuredContent) {
+        if (batchRun) {
+          result.structuredContent = batchRun.finish(result.structuredContent)
+          if (result.structuredContent.status === 'cancelled') {
+            result.isError = true
+            result.content = textResult('Batch cancelled. Earlier actions may still be in effect. Inspect the page.').content
+          }
+        }
+        if (manager && dispatchCtx.observation && !result.isError && !result.structuredContent.snapshotUnavailable) {
+          const { tab, view, session } = dispatchCtx.observation
+          if (tab.page.navigationToken === view && (!sessionId || session === manager.sessionToken(sessionId))) {
+            result.structuredContent.operationId = issueOperation(manager, tab, ctx.accessPolicy, sessionId)
+          } else {
+            const acted = result.structuredContent.status === 'completed'
+            const advice = acted ? 'Action completed. Request a fresh snapshot without repeating it.' : 'Request a fresh snapshot.'
+            // Discard stale refs and find results, including those in private tool metadata.
+            return {
+              ...textResult(`Page changed during observation. ${advice}`, acted ? { tabId: tab.tabId } : undefined),
+              isError: !acted,
+              structuredContent: {
+                clientId: resolvedClientId, tabId: tab.tabId, status: acted ? 'completed' : 'failed',
+                reason: 'page_changed', next: 'observe', ...(acted && { snapshotUnavailable: true }),
+              },
+            }
+          }
+        }
+        result.structuredContent = {
+          clientId: resolvedClientId, tabId: resolvedTabId, ...result.structuredContent,
+        }
+      }
       if (manager) {
-        reportToolActivity(manager, name, args, !result.isError, Date.now() - startedAt, explicitTabId, inputSensitive)
+        reportToolActivity(manager, name, args, !result.isError, Date.now() - startedAt, explicitTabId, inputSensitive, ctx.shortcutRun)
       }
       return result
     }
     return { content: [{ type: 'text', text: `Unknown tool: ${name}` }], isError: true }
   } catch (err) {
+    if (err instanceof ActionabilityError) ctx.shortcutRun?.noteActionFailure(err.reason)
     if (resolvedManager) {
-      reportToolActivity(resolvedManager, name, resolvedArgs, false, Date.now() - startedAt, resolvedTabId, inputSensitive)
+      reportToolActivity(resolvedManager, name, resolvedArgs, false, Date.now() - startedAt, resolvedTabId, inputSensitive, ctx.shortcutRun)
     }
+    let receipt = name === 'browser_batch' || name === 'browser_wait' || CONTROL_ACTIONS.has(name)
+      ? failedControl(err, assertionProblem, mayHaveActed) : undefined
+    if (receipt && name === 'browser_batch' && !mayHaveActed) receipt.completed = 0
+    if (err instanceof BatchPageChanged) receipt = { status: 'rejected', reason: 'page_changed', next: 'observe' }
+    if (receipt && batchRun) receipt = batchRun.finish(receipt)
+    const advice = receipt?.status === 'unknown' ? ' Outcome unknown. Check the page before retrying.' : ''
     return {
-      content: [{ type: 'text', text: `Error executing ${name}: ${err instanceof Error ? err.message : String(err)}` }],
+      content: [{ type: 'text', text: `Error executing ${name}: ${err instanceof Error ? err.message : String(err)}${advice}` }],
+      ...(receipt && { structuredContent: { clientId: resolvedClientId, tabId: resolvedTabId, ...receipt } }),
       isError: true,
     }
   } finally {

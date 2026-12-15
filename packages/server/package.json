@@ -1,6 +1,6 @@
 {
   "name": "browserpilot-cdp",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "Zero-click, pure-CDP Chrome Extension, MCP Server & CLI for AI Agents to control, inspect, and debug real browsers.",
   "license": "MIT",
   "type": "module",
@@ -18,9 +18,12 @@
   },
   "files": [
     "dist/*.js",
+    "dist/skills/browserpilot/*.md",
     "dist/types/**/*.d.ts",
     "extension/",
     "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "keywords": [
@@ -66,6 +69,6 @@
     "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
     "test": "vitest run",
     "test:e2e": "vitest run test/e2e-full.test.ts",
-    "clean": "rm -rf dist extension README.md LICENSE"
+    "clean": "rm -rf dist extension README.md README.zh-CN.md CHANGELOG.md LICENSE"
   }
 }

@@ -1,5 +1,6 @@
-import { waitForPageLoad } from '@browserpilot/core'
+import { waitForPageLoad, type BrowserPilotTab } from '@browserpilot/core'
 import { wrapUntrustedPageContent, type TabGroupColor } from '@browserpilot/protocol'
+import { actionResult, observePage } from './observation.js'
 import { assertBrowserOnlyUrl, isBrowserOnlyUrl } from './access-policy.js'
 import {
   formatFeedbackSuffix,
@@ -76,6 +77,7 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
       type: 'object',
       properties: {
         url: { type: 'string', description: 'URL to open (default about:blank)' },
+        returnSnapshot: { type: 'boolean', description: 'Include the initial page and refs (up to 8000 chars)' },
         active: { type: 'boolean', description: 'Focus the new tab (default true)' },
         background: { type: 'boolean', description: 'Open in background without stealing window focus (alias for active: false)' },
         noGroup: { type: 'boolean', description: 'Do not place the new tab into a Chrome Tab Group' },
@@ -123,6 +125,7 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
           description: 'Short task name for the Chrome Tab Group (e.g. "调试看板", "Checkout QA", 2-5 words)',
         },
         sessionId: { type: 'string' },
+        returnSnapshot: { type: 'boolean', description: 'Include the new page and refs (up to 8000 chars)' },
         waitUntil: { type: 'string', enum: ['none', 'domcontentloaded', 'load', 'networkidle'] },
         timeoutMs: { type: 'number' },
       },
@@ -292,6 +295,9 @@ export async function executeNavigationTool(
   args: Record<string, unknown>,
 ): Promise<ToolExecutionResult | null> {
   const { manager, sessionId, explicitTabId, resolveTab } = ctx
+  const markObservation = (tab: BrowserPilotTab) => {
+    ctx.observation = { tab, view: tab.page.navigationToken, session: sessionId ? manager.sessionToken(sessionId) : undefined }
+  }
 
   switch (name) {
     case 'browser_tabs': {
@@ -372,13 +378,15 @@ export async function executeNavigationTool(
     case 'browser_find': {
       const tab = await resolveTab()
       const query = String(args.query ?? '')
+      markObservation(tab)
       const matches = await tab.page.find(query, {
         limit: typeof args.limit === 'number' ? args.limit : undefined,
         viewportOnly: Boolean(args.viewportOnly),
         includeIframes: args.includeIframes as boolean | undefined,
       })
+      const structuredContent = { status: 'observed' as const, matches: matches.length }
       if (!matches.length) {
-        return textResult(`No elements matched "${query}". Try a broader query or browser_snapshot.`, { matches: [] })
+        return { ...textResult(`No elements matched "${query}". Try a broader query or browser_snapshot.`, { matches: [] }), structuredContent }
       }
       const lines = matches.map((m, i) => {
         const label = m.name || m.text || m.placeholder || '(unnamed)'
@@ -386,7 +394,7 @@ export async function executeNavigationTool(
         const frameTag = m.frameUrl ? ` [iframe: ${m.frameUrl.slice(0, 48)}]` : ''
         return `${i + 1}. [${m.ref}] ${m.role} "${label}" (score=${m.score}, locator=${m.recommendedLocator}, box=${m.box.x},${m.box.y},${m.box.width}x${m.box.height})${vpTag}${frameTag}`
       })
-      return textResult(`Found ${matches.length} match(es) for "${query}":\n${lines.join('\n')}`, { matches })
+      return { ...textResult(`Found ${matches.length} match(es) for "${query}":\n${lines.join('\n')}`, { matches }), structuredContent }
     }
 
     case 'browser_frames': {
@@ -419,10 +427,9 @@ export async function executeNavigationTool(
         await waitForPageLoad(tab.session, { timeoutMs: 10_000, idleMs: 250, ignoreAboutBlank: true }).catch(() => {})
       }
       const meta = await tab.page.getUrlAndTitle().catch(() => ({ url: targetUrl, title: '' }))
-      return textResult(`Opened and attached tab [${tab.tabId}]: ${meta.url}${meta.title ? ` ("${meta.title}")` : ''}`, {
-        tabId: tab.tabId,
-        ...meta,
-      })
+      const message = `Opened and attached tab [${tab.tabId}]: ${meta.url}${meta.title ? ` ("${meta.title}")` : ''}`
+      if (args.returnSnapshot === true) markObservation(tab)
+      return actionResult(tab, message, args.returnSnapshot === true, undefined, { tabId: tab.tabId, ...meta })
     }
 
     case 'browser_close_tab': {
@@ -468,7 +475,9 @@ export async function executeNavigationTool(
           timeoutMs: args.timeoutMs as number | undefined,
         }),
       )
-      return textResult(`Navigated tab [${tab.tabId}] to ${result.url} ("${result.title}")\n${formatFeedbackSuffix(feedback)}`)
+      const message = `Navigated tab [${tab.tabId}] to ${result.url} ("${result.title}")\n${formatFeedbackSuffix(feedback)}`
+      if (args.returnSnapshot === true) markObservation(tab)
+      return actionResult(tab, message, args.returnSnapshot === true)
     }
 
     case 'browser_history': {
@@ -507,7 +516,8 @@ export async function executeNavigationTool(
           : args.search !== undefined
             ? 0
             : 32_000
-      const snap = await tab.snapshots.capture(tab.session, {
+      markObservation(tab)
+      const { text, scope } = await observePage(tab, {
         search: args.search as string | undefined,
         scope: args.scope as string | undefined,
         frame: args.frame as string | undefined,
@@ -517,16 +527,8 @@ export async function executeNavigationTool(
         showDiffSinceLastCall: args.showDiffSinceLastCall as boolean | undefined,
         includeText: args.includeText as boolean | undefined,
         includeIframes: args.includeIframes as boolean | undefined,
-      })
-      const shouldWrap = args.wrapUntrusted === true || process.env.BROWSERPILOT_UNTRUSTED_BOUNDARY === '1'
-      const body = shouldWrap ? wrapUntrustedPageContent(snap.text, { url: snap.url, kind: 'snapshot' }) : snap.text
-      return textResult(body, {
-        totalRefs: snap.totalRefs,
-        isDiff: snap.isDiff,
-        truncated: snap.truncated,
-        omittedLines: snap.omittedLines,
-        tabId: tab.tabId,
-      })
+      }, args.wrapUntrusted === true)
+      return { ...textResult(text, scope), structuredContent: { status: 'observed', ...scope } }
     }
 
     case 'browser_screenshot': {

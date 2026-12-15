@@ -32,6 +32,7 @@ export interface TurnEndCleanupResult {
 }
 
 interface InternalSession {
+  identity: symbol
   id: string
   tabGroup: string
   tabGroupColor: TabGroupColor
@@ -391,6 +392,8 @@ export class SessionManager {
     tabGroup?: string
     tabGroupColor?: TabGroupColor
     createIfNone?: boolean
+    /** A multi-step operation needs a known active page or a single accessible tab. */
+    requireUnambiguous?: boolean
   }): Promise<BrowserPilotTab> {
     const explicitGroup = options?.tabGroup?.trim() || undefined
     if (options?.sessionId && explicitGroup && explicitGroup !== DEFAULT_TAB_GROUP_TITLE) {
@@ -429,6 +432,18 @@ export class SessionManager {
 
     const allTabs = await this.listTabs()
     const attachable = allTabs.filter((t) => !isRestrictedUrl(t.url))
+    if (options?.requireUnambiguous) {
+      // Direct CDP cannot infer focus from discovery order. Extensions can
+      // report several active tabs, one in each window.
+      const active = allTabs.filter((tab) => tab.active)
+      const selected = active.length === 1 ? active[0] : allTabs.length === 1 ? allTabs[0] : undefined
+      if (!selected || isRestrictedUrl(selected.url)) {
+        throw new Error('Cannot confirm the active tab. List browserpilot tabs and specify --tab <id> (MCP tabId).')
+      }
+      const tab = await this.getOrAttachTab(selected.tabId, groupOpts)
+      if (session) session.activeTabId = tab.tabId
+      return tab
+    }
     const candidate =
       attachable.find((t) => t.active && /^https?:\/\//i.test(t.url)) ??
       attachable.find((t) => t.active) ??
@@ -472,7 +487,7 @@ export class SessionManager {
     const tabGroupColor = options?.tabGroupColor ?? colorForGroupName(tabGroup)
     const now = Date.now()
     const sess: InternalSession = {
-      id,
+      identity: Symbol(), id,
       tabGroup,
       tabGroupColor,
       state: {},
@@ -482,6 +497,11 @@ export class SessionManager {
     this.sessions.set(id, sess)
     this.pruneStaleSessions(now, id)
     return this.toSessionInfo(sess)
+  }
+
+  /** Read the current lifetime without creating or extending a session. Reset invalidates its identity. */
+  sessionToken(id: string): symbol | undefined {
+    return this.sessions.get(id)?.identity
   }
 
   getOrCreateSession(id: string): InternalSession {
@@ -503,7 +523,7 @@ export class SessionManager {
   resetSession(id: string): SessionInfo {
     const prev = this.sessions.get(id)
     const sess: InternalSession = {
-      id,
+      identity: Symbol(), id,
       tabGroup: prev?.tabGroup ?? DEFAULT_TAB_GROUP_TITLE,
       tabGroupColor: prev?.tabGroupColor ?? 'green',
       state: {},

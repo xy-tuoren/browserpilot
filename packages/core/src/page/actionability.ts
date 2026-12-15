@@ -1,8 +1,8 @@
 import type { BoundingBox } from '@browserpilot/protocol'
 import type { TabCDPSession } from '../cdp-client.js'
 import { queryLocator } from '../locator.js'
-import { isSnapshotRefSyntax } from '../snapshot.js'
-import { sleep, waitForCondition } from '../wait.js'
+import { isSnapshotRefSyntax, SnapshotRefError } from '../snapshot.js'
+import { sleep, waitForCondition, WaitTimeoutError } from '../wait.js'
 import {
   CHECK_SCROLL_AND_READ_RECT_FN,
   getIframeOffset,
@@ -36,7 +36,7 @@ export async function resolveElement(
   const trimmedTarget = target.trim()
   const isSnapshotRef = isSnapshotRefSyntax(trimmedTarget)
   if (isSnapshotRef && !deps.snapshotEngine.getRef(tabId, trimmedTarget)) {
-    throw new Error(
+    throw new SnapshotRefError(
       `Unknown or expired snapshot ref "${target}". Take a fresh snapshot to get updated refs.`,
     )
   }
@@ -48,7 +48,7 @@ export async function resolveElement(
     const locatorHint = refInfo.role
       ? ` or use locator "role=${refInfo.role}${refInfo.name ? `[name=${JSON.stringify(refInfo.name)}]` : ''}"`
       : ''
-    return new Error(
+    return new SnapshotRefError(
       `Stale snapshot ref "${target}" (${label}) is no longer attached to the DOM. Take a fresh snapshot${locatorHint}.`,
     )
   }
@@ -57,7 +57,7 @@ export async function resolveElement(
       strictError = null
       const refTarget = deps.snapshotEngine.getRef(tabId, trimmedTarget)
       if (!refTarget && isSnapshotRef) {
-        staleRefError = new Error(
+        staleRefError = new SnapshotRefError(
           `Unknown or expired snapshot ref "${target}". Take a fresh snapshot to get updated refs.`,
         )
         return { __staleAbort: true }
@@ -113,7 +113,7 @@ export async function resolveElement(
               .send('Runtime.releaseObject', { objectId: hit.objectId }, { sessionId: hit.sessionId })
               .catch(() => {})
           }
-          strictError = new Error(
+          strictError = new ActionabilityError('ambiguous',
             `Strict mode violation: "${target}" resolved to ${hit.count} elements. Narrow the locator or add >> first / >> nth=0.`,
           )
           return { __strictAbort: true }
@@ -290,10 +290,10 @@ export async function resolveElement(
   if (strictError) throw strictError
   if (staleRefError) throw staleRefError
   if ('__strictAbort' in resolved) {
-    throw new Error(`Strict mode violation for "${target}"`)
+    throw new ActionabilityError('ambiguous', `Strict mode violation for "${target}"`)
   }
   if ('__staleAbort' in resolved) {
-    throw new Error(`Stale snapshot ref "${target}" is no longer attached to the DOM.`)
+    throw new SnapshotRefError(`Stale snapshot ref "${target}" is no longer attached to the DOM.`)
   }
   return resolved
 }
@@ -555,6 +555,14 @@ const FUSED_CLICK_ACTIONABLE_FN = `async function(_isCrossOrigin, checkReadOnly,
   return { ok: false, reason: 'offscreen', box: prev, underOwnPill };
 }`
 
+type ActionBlocker = 'not_checkable' | 'not_selectable' | 'not_found' | 'ambiguous' | 'detached' | 'offscreen' | 'animating' | 'disabled' | 'readonly' | 'pointer-events-none' | 'occluded'
+
+export class ActionabilityError extends Error {
+  constructor(readonly reason: ActionBlocker, message: string, options?: ErrorOptions) {
+    super(message, options)
+  }
+}
+
 async function checkClickActionableOnce(
   session: TabCDPSession,
   el: ResolvedElement,
@@ -562,7 +570,7 @@ async function checkClickActionableOnce(
   opts: { checkReadOnly?: boolean; skipStabilityWait?: boolean } = {},
 ): Promise<
   | { ok: true; el: ResolvedElement; underOwnPill: boolean; isContentEditable: boolean }
-  | { ok: false; retryable: boolean; reason: string; error: Error }
+  | { ok: false; error: ActionabilityError }
 > {
   const res = await session
     .send<{ result?: { value?: FusedActionableCheckResult } }>(
@@ -586,9 +594,7 @@ async function checkClickActionableOnce(
   if (!val) {
     return {
       ok: false,
-      retryable: true,
-      reason: 'detached',
-      error: new Error(`Element "${targetLabel}" became stale during actionability check.`),
+      error: new ActionabilityError('detached', `Element "${targetLabel}" became stale during actionability check.`),
     }
   }
 
@@ -624,33 +630,25 @@ async function checkClickActionableOnce(
   if (val.reason === 'offscreen') {
     return {
       ok: false,
-      retryable: true,
-      reason: 'offscreen',
-      error: new Error(`Element "${targetLabel}" is outside the visible viewport and could not be scrolled into view.`),
+      error: new ActionabilityError('offscreen', `Element "${targetLabel}" is outside the visible viewport and could not be scrolled into view.`),
     }
   }
   if (val.reason === 'animating') {
     return {
       ok: false,
-      retryable: true,
-      reason: 'animating',
-      error: new Error(`Element "${targetLabel}" kept moving / animating and did not stabilize.`),
+      error: new ActionabilityError('animating', `Element "${targetLabel}" kept moving / animating and did not stabilize.`),
     }
   }
   if (val.reason === 'detached') {
     return {
       ok: false,
-      retryable: true,
-      reason: 'detached',
-      error: new Error(`Element "${targetLabel}" detached or hidden during actionability check.`),
+      error: new ActionabilityError('detached', `Element "${targetLabel}" detached or hidden during actionability check.`),
     }
   }
   if (val.reason === 'disabled') {
     return {
       ok: false,
-      retryable: true,
-      reason: 'disabled',
-      error: new Error(
+      error: new ActionabilityError('disabled',
         opts.checkReadOnly
           ? `Element "${targetLabel}" is disabled and cannot be filled.`
           : `Element "${targetLabel}" is disabled and cannot be clicked.`,
@@ -660,105 +658,68 @@ async function checkClickActionableOnce(
   if (val.reason === 'readonly') {
     return {
       ok: false,
-      retryable: true,
-      reason: 'readonly',
-      error: new Error(`Element "${targetLabel}" is read-only and cannot be filled (pass force: true to override).`),
+      error: new ActionabilityError('readonly', `Element "${targetLabel}" is read-only and cannot be filled (pass force: true to override).`),
     }
   }
   if (val.reason === 'pointer-events-none') {
     return {
       ok: false,
-      retryable: true,
-      reason: 'pointer-events-none',
-      error: new Error(`Element "${targetLabel}" has pointer-events: none (pass force: true to override).`),
+      error: new ActionabilityError('pointer-events-none', `Element "${targetLabel}" has pointer-events: none (pass force: true to override).`),
     }
   }
   return {
     ok: false,
-    retryable: true,
-    reason: 'occluded',
-    error: new Error(
+    error: new ActionabilityError('occluded',
       `Element "${targetLabel}" is occluded at (${Math.round(current.center.x)}, ${Math.round(current.center.y)}) by ${val.occluder ?? 'another element'}. Dismiss the overlay/banner first or pass force: true.`,
     ),
   }
 }
 
-/**
- * Playwright-grade Action Auto-Waiting Retry Loop across DOM remounts, animations,
- * transient overlays, and temporarily disabled states.
- */
-export async function resolveActionableForClick(
-  deps: ActionabilityDeps,
-  target: string,
-  options: { timeoutMs?: number; force?: boolean; strict?: boolean } = {},
-): Promise<{ el: ResolvedElement; underOwnPill: boolean }> {
+interface ActionOptions {
+  timeoutMs?: number
+  force?: boolean
+  strict?: boolean
+}
+
+/** Resolve on every attempt so a re-rendered element can become actionable.
+ * After a concrete failure, a slow retry must not erase the last observation. */
+async function resolveActionable(deps: ActionabilityDeps, target: string, options: ActionOptions, fill: boolean) {
   const resolveBudget = options.timeoutMs ?? 8_000
   const actionBudget = options.timeoutMs ?? 1_500
-  const start = Date.now()
-  let actionDeadline: number | null = null
-  let lastError: Error | null = null
-
+  let deadline: number | undefined
+  let last: ActionabilityError | undefined
   while (true) {
-    const remainingResolve = Math.max(100, resolveBudget - (Date.now() - start))
-    const el = await resolveElement(deps, target, remainingResolve, { strict: options.strict })
-    if (options.force) {
-      return { el, underOwnPill: false }
-    }
-    if (actionDeadline === null) {
-      actionDeadline = Date.now() + actionBudget
-    }
+    const remaining = deadline === undefined ? resolveBudget : deadline - Date.now()
+    if (last && remaining <= 0) throw last
 
-    const check = await checkClickActionableOnce(deps.session, el, target)
-    if (check.ok) {
-      return { el: check.el, underOwnPill: check.underOwnPill }
+    let el: ResolvedElement
+    try {
+      el = await resolveElement(deps, target, Math.max(0, remaining), { strict: options.strict })
+    } catch (error) {
+      if (last && error instanceof WaitTimeoutError && !error.cause) {
+        throw new ActionabilityError(last.reason, error.message + '. Previous check: ' + last.message, { cause: error })
+      }
+      throw error
     }
+    if (options.force) return { el, underOwnPill: false, isContentEditable: false }
+    deadline ??= Date.now() + actionBudget
+    const check = await checkClickActionableOnce(deps.session, el, target, {
+      checkReadOnly: fill,
+      skipStabilityWait: fill,
+    })
+    if (check.ok) return { el: check.el, underOwnPill: check.underOwnPill, isContentEditable: check.isContentEditable }
     releaseResolvedElement(deps.session, el)
-    lastError = check.error
-    if (!check.retryable || Date.now() >= actionDeadline) {
-      throw lastError
-    }
-    await sleep(check.reason === 'detached' ? 35 : 80)
+    last = check.error
+    const timeLeft = deadline - Date.now()
+    if (timeLeft <= 0) throw last
+    await sleep(Math.min(timeLeft, last.reason === 'detached' ? 35 : 80))
   }
 }
 
-/**
- * Actionability guard for `fill()`: enforces editable (`!disabled`, `!readOnly`),
- * occlusion / sticky-header avoidance, and BrowserPilot own-pill avoidance without
- * incurring unnecessary 2-rAF animation delay on stationary inputs.
- */
-export async function resolveActionableForFill(
-  deps: ActionabilityDeps,
-  target: string,
-  options: { timeoutMs?: number; force?: boolean; strict?: boolean } = {},
-): Promise<{ el: ResolvedElement; underOwnPill: boolean; isContentEditable: boolean }> {
-  const resolveBudget = options.timeoutMs ?? 8_000
-  const actionBudget = options.timeoutMs ?? 1_500
-  const start = Date.now()
-  let actionDeadline: number | null = null
-  let lastError: Error | null = null
+export function resolveActionableForClick(deps: ActionabilityDeps, target: string, options: ActionOptions = {}) {
+  return resolveActionable(deps, target, options, false)
+}
 
-  while (true) {
-    const remainingResolve = Math.max(100, resolveBudget - (Date.now() - start))
-    const el = await resolveElement(deps, target, remainingResolve, { strict: options.strict })
-    if (options.force) {
-      return { el, underOwnPill: false, isContentEditable: false }
-    }
-    if (actionDeadline === null) {
-      actionDeadline = Date.now() + actionBudget
-    }
-
-    const check = await checkClickActionableOnce(deps.session, el, target, {
-      checkReadOnly: true,
-      skipStabilityWait: true,
-    })
-    if (check.ok) {
-      return { el: check.el, underOwnPill: check.underOwnPill, isContentEditable: check.isContentEditable }
-    }
-    releaseResolvedElement(deps.session, el)
-    lastError = check.error
-    if (!check.retryable || Date.now() >= actionDeadline) {
-      throw lastError
-    }
-    await sleep(check.reason === 'detached' ? 35 : 80)
-  }
+export function resolveActionableForFill(deps: ActionabilityDeps, target: string, options: ActionOptions = {}) {
+  return resolveActionable(deps, target, options, true)
 }

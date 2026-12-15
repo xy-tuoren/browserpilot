@@ -2,7 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createDemoVideo, renderTraceViewerHtml, type ExecSandboxMode, type PdfOptions } from '@browserpilot/core'
 import type { TabGroupColor, TraceData } from '@browserpilot/protocol'
-import { runSingleReplayStep, type ReplayFlowStep, type ReplayToolCaller } from '../cli/replay.js'
+import { runWorkflowOnTab, type ReplayFlowStep } from '../workflow.js'
 import { addSchedule, executeScheduledTask, listSchedules, removeSchedule, toggleSchedule } from '../scheduler.js'
 import {
   clearSiteMemories,
@@ -269,6 +269,7 @@ export const CONTEXT_TOOL_DEFINITIONS: ToolDefinition[] = [
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['start', 'stop', 'status', 'clear', 'assert_next'] },
+        recordingId: { type: 'string', description: 'Check that this is still the recording returned by start' },
         maskPasswords: { type: 'boolean', description: 'Mask password inputs as <REDACTED_PASSWORD> (default true)' },
         format: {
           type: 'string',
@@ -588,10 +589,13 @@ export async function executeContextTool(
         return textResult(removed ? `Deleted shortcut /${args.name}` : `Shortcut "${args.name}" not found`, { deleted: removed })
       }
       if (action === 'run') {
-        const sc = await getShortcut(String(args.name ?? ''))
-        if (!sc) throw new Error(`Shortcut "${args.name}" not found`)
+        const saved = ctx.shortcutRun?.example ?? await getShortcut(String(args.name ?? ''))
+        if (!saved) throw new Error(`Shortcut "${args.name}" not found`)
+        const tab = await resolveTab()
+        const sc = ctx.shortcutRun ? await ctx.shortcutRun.prepare(saved, tab) : saved
         if (sc.code && (!sc.steps || !sc.steps.length)) {
-          const res = await manager.exec(sessionId ?? 'default', sc.code, { tabId: explicitTabId })
+          ctx.shortcutRun?.start(['script'])
+          const res = await manager.exec(sessionId ?? 'default', sc.code, { tabId: tab.tabId })
           const out = [res.stdout, res.returnValue !== undefined ? JSON.stringify(res.returnValue) : '']
             .filter(Boolean)
             .join('\n')
@@ -601,16 +605,7 @@ export async function executeContextTool(
           return textResult(`Executed shortcut /${sc.name}\n${out || '(ok)'}`)
         }
         const steps = sc.steps ?? []
-        const { executeTool } = await import('../tools.js')
-        const localCtx = {
-          getManager: () => manager,
-          listClients: () => [],
-          registerTraceHtml: ctx.registerTraceHtml,
-        }
-        const caller: ReplayToolCaller = { callTool: (toolName, toolArgs) => executeTool(localCtx, toolName, toolArgs) }
-        for (const step of steps) {
-          await runSingleReplayStep(caller, step, { tabId: explicitTabId, sessionId })
-        }
+        await runWorkflowOnTab(ctx, tab.tabId, steps)
         return textResult(`Executed shortcut /${sc.name}: ${steps.length}/${steps.length} step(s) passed`, {
           name: sc.name,
           steps: steps.length,
@@ -660,10 +655,11 @@ export async function executeContextTool(
         const task = list.find((t) => t.id.toLowerCase() === key || t.name.toLowerCase() === key)
         if (!task) throw new Error(`Scheduled task "${key}" not found`)
         const report = await executeScheduledTask(task, () => ({
+          accessPolicy: ctx.accessPolicy,
           getManager: () => manager,
           listClients: () => [],
           registerTraceHtml: ctx.registerTraceHtml,
-        }))
+        }), undefined, { tabId: ctx.explicitTabId, sessionId: ctx.sessionId })
         if (!report.ok) {
           return { content: [{ type: 'text', text: `Scheduled task "${report.name}" failed: ${report.error}` }], isError: true }
         }
@@ -744,6 +740,9 @@ export async function executeContextTool(
     case 'browser_action_recorder': {
       const tab = await resolveTab()
       const action = String(args.action)
+      if (typeof args.recordingId === 'string' && !tab.actionRecorder.isRecording(args.recordingId)) {
+        throw new Error('The original recording has stopped. Confirm the target before starting a new recording.')
+      }
       if (action === 'start') {
         const res = await tab.actionRecorder.start({
           maskPasswords: args.maskPasswords as boolean | undefined,

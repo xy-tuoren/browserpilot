@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
@@ -6,26 +7,7 @@ import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { DirectCDPTransport, SessionManager } from '../src/index.js'
 
-const CHROME_CANDIDATES = [
-  process.env.BROWSERPILOT_CHROME_BIN,
-  path.join(
-    os.homedir(),
-    'Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
-  ),
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-].filter(Boolean) as string[]
-
-async function findChrome(): Promise<string | null> {
-  for (const c of CHROME_CANDIDATES) {
-    try {
-      await fs.access(c)
-      return c
-    } catch {}
-  }
-  return null
-}
+const chromeBin = findTestChrome()
 
 async function getFreePort(): Promise<number> {
   return await new Promise((resolve, reject) => {
@@ -383,18 +365,15 @@ const DEEP_SHADOW_COMPONENTS_HTML = `<!doctype html>
 </body>
 </html>`
 
-describe('@browserpilot/core Complex Page Archetypes A: Enterprise 10k-DOM Admin, Collab Editors & 3-Level Shadow DOM', () => {
+describe.skipIf(!chromeBin)('@browserpilot/core Complex Page Archetypes A: Enterprise 10k-DOM Admin, Collab Editors & 3-Level Shadow DOM', () => {
   let httpServer: http.Server
   let chromeProc: ChildProcess | null = null
   let userDataDir = ''
   let baseUrl = ''
   let transport: DirectCDPTransport | null = null
   let manager: SessionManager | null = null
-  let chromeBin: string | null = null
 
   beforeAll(async () => {
-    chromeBin = await findChrome()
-    if (!chromeBin) return
 
     const httpPort = await getFreePort()
     httpServer = http.createServer((req, res) => {
@@ -433,12 +412,9 @@ describe('@browserpilot/core Complex Page Archetypes A: Enterprise 10k-DOM Admin
 
     const debugPort = await getFreePort()
     userDataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'bp-complex-a-')))
-    chromeProc = spawn(
+    chromeProc = spawnTestChrome(
       chromeBin,
       [
-        '--headless=new',
-        '--no-first-run',
-        '--no-default-browser-check',
         '--disable-gpu',
         '--window-size=1280,800',
         ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
@@ -462,13 +438,13 @@ describe('@browserpilot/core Complex Page Archetypes A: Enterprise 10k-DOM Admin
   afterAll(async () => {
     manager?.dispose()
     await transport?.close()
-    chromeProc?.kill('SIGTERM')
+    await stopTestChrome(chromeProc)
     if (httpServer) await new Promise<void>((r) => httpServer.close(() => r()))
     if (userDataDir) await fs.rm(userDataDir, { recursive: true, force: true }).catch(() => {})
   })
 
   it('Archetype 1: budgets 10,000+ DOM node enterprise admin table with viewportOnly/maxChars/scope and drives async cascading selects, Portal combobox & stacked Modal+Drawer', async () => {
-    if (!chromeBin || !manager) return
+    if (!manager) throw new Error('Browser fixture failed to initialize')
     const tab = await manager.openTab({ url: `${baseUrl}/admin` })
     await tab.page.waitForLocator('button[data-row="380"]', { state: 'attached', timeoutMs: 10_000 })
 
@@ -549,7 +525,7 @@ describe('@browserpilot/core Complex Page Archetypes A: Enterprise 10k-DOM Admin
   }, 30_000)
 
   it('Archetype 2: drives collaborative contenteditable editor (slash menu, @mention, keyboard shortcut) and hidden-textarea code editor', async () => {
-    if (!chromeBin || !manager) return
+    if (!manager) throw new Error('Browser fixture failed to initialize')
     const tab = await manager.openTab({ url: `${baseUrl}/editor` })
 
     // 1. Replace contenteditable cleanly & trigger slash command menu
@@ -582,7 +558,7 @@ describe('@browserpilot/core Complex Page Archetypes A: Enterprise 10k-DOM Admin
   }, 25_000)
 
   it('Archetype 3: pierces 3-level nested Shadow DOM Web Components, slotted buttons, and Shadow-scoped snapshots', async () => {
-    if (!chromeBin || !manager) return
+    if (!manager) throw new Error('Browser fixture failed to initialize')
     const tab = await manager.openTab({ url: `${baseUrl}/shadow` })
 
     // 1. Snapshot scoped into a Shadow DOM child element (#settings-panel inside #app-shell's ShadowRoot!)

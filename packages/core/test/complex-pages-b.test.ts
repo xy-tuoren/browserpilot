@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
@@ -7,26 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { wrapUntrustedPageContent } from '@browserpilot/protocol'
 import { DirectCDPTransport, SessionManager, waitForFunction, waitForText } from '../src/index.js'
 
-const CHROME_CANDIDATES = [
-  process.env.BROWSERPILOT_CHROME_BIN,
-  path.join(
-    os.homedir(),
-    'Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
-  ),
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-].filter(Boolean) as string[]
-
-async function findChrome(): Promise<string | null> {
-  for (const c of CHROME_CANDIDATES) {
-    try {
-      await fs.access(c)
-      return c
-    } catch {}
-  }
-  return null
-}
+const chromeBin = findTestChrome()
 
 async function getFreePort(): Promise<number> {
   return await new Promise((resolve, reject) => {
@@ -290,7 +272,7 @@ const OAUTH_POPUP_HTML = `<!doctype html>
 </body>
 </html>`
 
-describe('@browserpilot/core Complex Page Archetypes B: 2-Level Cross-Origin OOPIF, E-Com/DnD, Canvas/SVG/Mobile & Strict CSP/OAuth', () => {
+describe.skipIf(!chromeBin)('@browserpilot/core Complex Page Archetypes B: 2-Level Cross-Origin OOPIF, E-Com/DnD, Canvas/SVG/Mobile & Strict CSP/OAuth', () => {
   let mainSrv: http.Server
   let paySrv: http.Server
   let threeDsSrv: http.Server
@@ -301,11 +283,8 @@ describe('@browserpilot/core Complex Page Archetypes B: 2-Level Cross-Origin OOP
   let userDataDir = ''
   let transport: DirectCDPTransport | null = null
   let manager: SessionManager | null = null
-  let chromeBin: string | null = null
 
   beforeAll(async () => {
-    chromeBin = await findChrome()
-    if (!chromeBin) return
 
     const [pMain, pPay, p3ds] = await Promise.all([getFreePort(), getFreePort(), getFreePort()])
     mainUrl = `http://127.0.0.1:${pMain}`
@@ -436,12 +415,9 @@ describe('@browserpilot/core Complex Page Archetypes B: 2-Level Cross-Origin OOP
 
     const debugPort = await getFreePort()
     userDataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'bp-complex-b-')))
-    chromeProc = spawn(
+    chromeProc = spawnTestChrome(
       chromeBin,
       [
-        '--headless=new',
-        '--no-first-run',
-        '--no-default-browser-check',
         '--disable-gpu',
         '--window-size=1280,800',
         ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
@@ -465,7 +441,7 @@ describe('@browserpilot/core Complex Page Archetypes B: 2-Level Cross-Origin OOP
   afterAll(async () => {
     manager?.dispose()
     await transport?.close()
-    chromeProc?.kill('SIGTERM')
+    await stopTestChrome(chromeProc)
     await Promise.all([
       mainSrv ? new Promise<void>((r) => mainSrv.close(() => r())) : Promise.resolve(),
       paySrv ? new Promise<void>((r) => paySrv.close(() => r())) : Promise.resolve(),
@@ -475,7 +451,7 @@ describe('@browserpilot/core Complex Page Archetypes B: 2-Level Cross-Origin OOP
   })
 
   it('Archetype 4: drives 2-level nested cross-origin OOPIF payment & 3DS verification frames cleanly', async () => {
-    if (!chromeBin || !manager) return
+    if (!manager) throw new Error('Browser fixture failed to initialize')
     const tab = await manager.openTab({ url: `${mainUrl}/oopif` })
 
     // Wait for both cross-origin OOPIF child sessions to attach
@@ -504,8 +480,8 @@ describe('@browserpilot/core Complex Page Archetypes B: 2-Level Cross-Origin OOP
     await manager.closeTab(tab.tabId)
   }, 25_000)
 
-  it('discovers, reads and uses a same-origin form inside an out-of-process iframe', async (t) => {
-    if (!chromeBin || !manager) return t.skip()
+  it('discovers, reads and uses a same-origin form inside an out-of-process iframe', async () => {
+    if (!manager) throw new Error('Browser fixture failed to initialize')
     const tab = await manager.openTab({ url: `${mainUrl}/nested-frames` })
     try {
       await expect.poll(async () => (await tab.page.listFrames()).length).toBe(3)
@@ -552,7 +528,7 @@ describe('@browserpilot/core Complex Page Archetypes B: 2-Level Cross-Origin OOP
   }, 15_000)
 
   it('Archetype 5: drives IntersectionObserver infinite-scroll feed, sr-only radio swatches, slider, HTML5 Kanban DnD & pointer sortable list', async () => {
-    if (!chromeBin || !manager) return
+    if (!manager) throw new Error('Browser fixture failed to initialize')
     const tab = await manager.openTab({ url: `${mainUrl}/ecom` })
 
     // 1. HTML5 native Kanban drag-and-drop
@@ -584,7 +560,7 @@ describe('@browserpilot/core Complex Page Archetypes B: 2-Level Cross-Origin OOP
   }, 25_000)
 
   it('Archetype 6: drives interactive Canvas coordinates/drag, SVG button + foreignObject input, zoomed grid shot & Mobile H5 touch gestures', async () => {
-    if (!chromeBin || !manager) return
+    if (!manager) throw new Error('Browser fixture failed to initialize')
     const tab = await manager.openTab({ url: `${mainUrl}/canvas-mobile` })
     await tab.page.setViewport(390, 844, 2, true)
 
@@ -634,7 +610,7 @@ describe('@browserpilot/core Complex Page Archetypes B: 2-Level Cross-Origin OOP
   }, 25_000)
 
   it('Archetype 7: operates under strict CSP (no unsafe-inline), History SPA routing, OAuth popup flow, flaky 503 route recovery & Prompt-Injection boundary wrapping', async () => {
-    if (!chromeBin || !manager) return
+    if (!manager) throw new Error('Browser fixture failed to initialize')
     const tab = await manager.openTab({ url: `${mainUrl}/csp` })
     await tab.page.navigate(`${mainUrl}/csp`, { waitUntil: 'load' })
 

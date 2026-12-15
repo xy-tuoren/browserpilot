@@ -305,6 +305,49 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
     expect(list.querySelectorAll('.chat-welcome').length).toBe(1)
   })
 
+  it('preserves batch gestures and scoped wait assertions when promoting successful chat tools', () => {
+    const steps = [
+      { action: 'check', target: '#agree' },
+      { action: 'dblclick', target: '#view' },
+      { action: 'assert_text', target: '#state', value: 'Ready' },
+    ]
+    const extracted = extractReplayStepsFromChatTools([
+      { callId: 'a', name: 'mcp__browserpilot__browser_batch', input: { steps, clientId: 'ext_a' }, status: 'ok' },
+      { callId: 'b', name: 'browser_wait', input: { selector: '#sku', expectedValue: 'test', tabId: 7 }, status: 'ok' },
+      { callId: 'c', name: 'browser_wait', input: { selector: '#count', expectedText: '3', timeoutMs: 800 }, status: 'ok' },
+      { callId: 'd', name: 'browser_scroll', input: { amount: 640, direction: 'up' }, status: 'ok' },
+      { callId: 'e', name: 'browser_type', input: { target: '#password', text: 'sensitive' }, status: 'ok' },
+    ])
+    expect(extracted).toEqual([
+      ...steps,
+      { action: 'assert_value', target: '#sku', value: 'test' },
+      { action: 'assert_text', target: '#count', value: '3', timeoutMs: 800 },
+      { action: 'scroll', direction: 'up', amount: 640 },
+    ])
+    const unsafe = [...steps, { action: 'fill', target: '#password', value: 'sensitive' }]
+    expect(extractReplayStepsFromChatTools([{ callId: 'f', name: 'browser_batch', input: { steps: unsafe }, status: 'ok' }])).toEqual([])
+  })
+
+  it('does not promote an interrupted or cancelled turn into a reusable shortcut', () => {
+    const ctrl = new SidePanelChatController()
+    ctrl.init()
+    const msg = {
+      id: 'stopped', role: 'assistant' as const, text: '', thinking: '', permissions: [], streaming: true,
+      tools: [{ callId: 't', name: 'browser_click', input: { target: '#approve' }, status: 'ok' as const }],
+    }
+    const state = ctrl as unknown as { messages: unknown[]; stopCurrentRun(): void }
+    state.messages.push(msg)
+    state.stopCurrentRun()
+    const list = byId('chat-messages')
+    expect(list.querySelector('.chat-save-shortcut-btn')).toBeNull()
+    expect(list.textContent).toContain('已停止')
+    const failed = { ...msg, id: 'error', streaming: true, cancelled: false }
+    state.messages.push(failed)
+    ctrl.handleStreamEvent(failed, { type: 'error', runId: 'test', message: 'offline' })
+    expect(list.textContent).toContain('offline')
+    expect(list.querySelector('.chat-save-shortcut-btn')).toBeNull()
+  })
+
   it('extracts replayable /shortcut steps from successful Chat tool calls while redacting passwords and renders save action on done', () => {
     const steps = extractReplayStepsFromChatTools([
       { callId: '1', name: 'mcp__browserpilot__browser_navigate', input: { url: 'https://app.example.com' }, status: 'ok' },
@@ -393,6 +436,7 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
       }),
       expect.any(Function),
       expect.any(Object),
+      'zh',
     )
 
     // Switch to 'auto' mode -> marks danger/auto class and forwards permissionMode: 'auto'
@@ -411,6 +455,7 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
       }),
       expect.any(Function),
       expect.any(Object),
+      'zh',
     )
   })
 })

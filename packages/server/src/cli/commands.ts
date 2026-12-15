@@ -2,8 +2,9 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { DaemonClient } from '../client.js'
 import { getBrowserPilotHomeDir } from '../config.js'
-import { parseWorkflowPayload } from './replay.js'
+import { parseWorkflowPayload } from '../workflow.js'
 import { parseRect, printToolOutput, type CliFlags } from './args.js'
+import { printObservation, runBatchCommand, runWaitCommand } from './control.js'
 
 function defaultCapturePath(filename: string): string {
   return path.join(getBrowserPilotHomeDir(), 'shots', filename)
@@ -86,7 +87,7 @@ export async function runDirectToolShortcutCommand(
     case 'find': {
       const query = positional.slice(1).join(' ').trim()
       if (!query) throw new Error('Usage: browserpilot find "<query>" [--limit N] [--viewport]')
-      printToolOutput(
+      printObservation(
         await callTool('browser_find', {
           query,
           limit: typeof flags.limit === 'string' ? Number(flags.limit) : undefined,
@@ -94,7 +95,7 @@ export async function runDirectToolShortcutCommand(
           tabId,
           sessionId,
           clientId,
-        }),
+        }), flags,
       )
       return
     }
@@ -193,6 +194,7 @@ export async function runDirectToolShortcutCommand(
       const background = Boolean(flags.background)
       const res = await callTool('browser_open_tab', {
         url: positional[1] || 'about:blank',
+        ...(flags.snapshot && { returnSnapshot: true }),
         ...(background ? { active: false, background: true } : {}),
         ...(noGroup ? { noGroup: true, tabGroup: undefined, tabGroupColor: undefined } : {}),
         ...(!noGroup && typeof flags['tab-group'] === 'string' ? { tabGroup: flags['tab-group'] } : {}),
@@ -207,7 +209,9 @@ export async function runDirectToolShortcutCommand(
           return
         }
         const payload = res.meta ?? parseOpenFallbackMeta(res.content.find((c) => c.type === 'text')?.text ?? '')
-        console.log(JSON.stringify(payload))
+        console.log(JSON.stringify(flags.snapshot
+          ? { ...payload, ...res.structuredContent, output: res.content[0]?.text }
+          : payload))
         return
       }
       printToolOutput(res)
@@ -270,7 +274,9 @@ export async function runDirectToolShortcutCommand(
     }
     case 'navigate':
     case 'goto':
-      printToolOutput(await callTool('browser_navigate', { url: positional[1], tabId, sessionId }))
+      printObservation(await callTool('browser_navigate', {
+        url: positional[1], tabId, sessionId, ...(flags.snapshot && { returnSnapshot: true }),
+      }), flags)
       return
     case 'back':
       printToolOutput(await callTool('browser_history', { action: 'back', tabId, sessionId }))
@@ -289,7 +295,7 @@ export async function runDirectToolShortcutCommand(
       )
       return
     case 'snapshot':
-      printToolOutput(
+      printObservation(
         await callTool('browser_snapshot', {
           tabId,
           sessionId,
@@ -302,7 +308,7 @@ export async function runDirectToolShortcutCommand(
           scope: typeof flags.scope === 'string' ? flags.scope : undefined,
           frame: typeof flags.frame === 'string' ? flags.frame : undefined,
           showDiffSinceLastCall: flags.full ? false : undefined,
-        }),
+        }), flags,
       )
       return
     case 'markdown':
@@ -371,6 +377,8 @@ export async function runDirectToolShortcutCommand(
           target: positional[1],
           checked: cmd === 'check',
           force: Boolean(flags.force),
+          strict: Boolean(flags.strict),
+          timeoutMs: typeof flags.timeout === 'string' ? Number(flags.timeout) : undefined,
           returnDiff: Boolean(flags.diff),
           tabId,
           sessionId,
@@ -386,6 +394,8 @@ export async function runDirectToolShortcutCommand(
           target: positional[1],
           value: values.length === 1 ? values[0] : undefined,
           values: values.length > 1 ? values : undefined,
+          strict: Boolean(flags.strict),
+          timeoutMs: typeof flags.timeout === 'string' ? Number(flags.timeout) : undefined,
           returnDiff: Boolean(flags.diff),
           tabId,
           sessionId,
@@ -600,33 +610,17 @@ export async function runDirectToolShortcutCommand(
       )
       return
     }
+    case 'batch':
+      return runBatchCommand(callTool, positional[1], flags)
     case 'wait':
-      printToolOutput(
-        await callTool('browser_wait', {
-          selector: typeof flags.selector === 'string' ? flags.selector : undefined,
-          state: typeof flags.state === 'string' ? flags.state : undefined,
-          text: typeof flags.text === 'string' ? flags.text : undefined,
-          gone: Boolean(flags.gone),
-          url: typeof flags.url === 'string' ? flags.url : undefined,
-          responseUrl: typeof flags.response === 'string' ? flags.response : undefined,
-          responseStatus: typeof flags.status === 'string' ? Number(flags.status) : undefined,
-          responseMethod: typeof flags.method === 'string' ? flags.method : undefined,
-          fn: typeof flags.fn === 'string' ? flags.fn : undefined,
-          popup: Boolean(flags.popup),
-          frame: typeof flags.frame === 'string' ? flags.frame : undefined,
-          ms: typeof flags.ms === 'string' ? Number(flags.ms) : undefined,
-          timeoutMs: typeof flags.timeout === 'string' ? Number(flags.timeout) : undefined,
-          tabId,
-          sessionId,
-          clientId,
-        }),
-      )
-      return
+      return runWaitCommand(callTool, flags)
     case 'fill':
       printToolOutput(
         await callTool('browser_fill', {
           target: positional[1],
           value: positional[2] ?? '',
+          strict: Boolean(flags.strict),
+          timeoutMs: typeof flags.timeout === 'string' ? Number(flags.timeout) : undefined,
           returnDiff: Boolean(flags.diff),
           tabId,
           sessionId,

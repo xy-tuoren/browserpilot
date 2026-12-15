@@ -81,15 +81,7 @@ describe('CLI browser target routing', () => {
     ).rejects.toThrow(/Invalid tabId/)
 
     const badFlag = parseFlags(['close', '--tab', 'abc'])
-    await expect(
-      runDirectToolShortcutCommand(
-        { callTool } as unknown as DaemonClient,
-        'close',
-        badFlag.positional,
-        badFlag.flags,
-        resolveCliTarget(badFlag.flags),
-      ),
-    ).rejects.toThrow(/Invalid tabId/)
+    expect(() => resolveCliTarget(badFlag.flags)).toThrow(/Invalid tabId/)
 
     await expect(
       runDirectToolShortcutCommand({ callTool } as unknown as DaemonClient, 'close', ['close', '1.5'], {}, {}),

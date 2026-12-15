@@ -1,5 +1,5 @@
 import { execFile, type ChildProcess } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -28,6 +28,46 @@ const CODEX_BROWSER_ONLY_DISABLED_FEATURES = [
   'browser_use', 'computer_use', 'in_app_browser', 'in_app_local_automation',
 ]
 
+/**
+ * Resolves Windows `.cmd`/`.bat` shims (such as global npm CLIs `claude.cmd`, `codex.cmd`,
+ * `agy.cmd`, `gemini.cmd`) so Node 22+ never throws `spawn EINVAL` and prompts containing
+ * spaces/quotes/newlines/CJK are passed verbatim without `cmd.exe` escaping corruption.
+ */
+export function resolveCrossPlatformSpawn(
+  command: string,
+  args: string[],
+  options: { platform?: NodeJS.Platform; nodePath?: string; readFile?: (p: string) => string } = {},
+): { command: string; args: string[]; shell?: boolean } {
+  const platform = options.platform ?? process.platform
+  if (platform !== 'win32' || !/\.(?:cmd|bat)$/i.test(command)) {
+    return { command, args }
+  }
+
+  try {
+    const content = (options.readFile ?? ((p) => readFileSync(p, 'utf8')))(command).slice(0, 4096)
+    // Match standard npm/pnpm cmd-shim target: "%dp0%\node_modules\...\cli.js" or "%~dp0...\cli.js"
+    const match = /"(?:%dp0%|%~dp0)\\?([^"\r\n]+\.(?:c?m?js))"/i.exec(content)
+    if (match?.[1]) {
+      const baseDir = path.win32.dirname(command)
+      const rel = match[1].replace(/^\\+/, '')
+      const targetJs = path.win32.resolve(baseDir, rel)
+      if (options.readFile || existsSync(targetJs)) {
+        return {
+          command: options.nodePath ?? process.execPath,
+          args: [targetJs, ...args],
+        }
+      }
+    }
+  } catch {
+    // Fall through to cmd.exe wrapper for non-Node custom .cmd/.bat scripts
+  }
+
+  return {
+    command: process.env.ComSpec || 'cmd.exe',
+    args: ['/d', '/s', '/c', command, ...args],
+  }
+}
+
 /** Disable inherited MCP servers without replacing the user's login/provider settings. */
 export async function restrictCodexMcpServers(input: {
   command: string
@@ -43,7 +83,8 @@ export async function restrictCodexMcpServers(input: {
   const prefix = args.slice(0, execIndex)
   let servers: unknown
   try {
-    const { stdout } = await execFileAsync(command, [...prefix, 'mcp', 'list', '--json'], {
+    const resolved = resolveCrossPlatformSpawn(command, [...prefix, 'mcp', 'list', '--json'])
+    const { stdout } = await execFileAsync(resolved.command, resolved.args, {
       cwd, env, signal, timeout: 10_000, maxBuffer: 1024 * 1024, windowsHide: true,
     })
     servers = JSON.parse(stdout)
@@ -166,6 +207,17 @@ export function resolveCliSpawnCommand(): { command: string; args: string[] } {
 
 export async function terminateProcessCleanly(proc: ChildProcess | null): Promise<void> {
   if (!proc || proc.exitCode !== null) return
+  if (process.platform === 'win32' && typeof proc.pid === 'number') {
+    await execFileAsync('taskkill', ['/pid', String(proc.pid), '/T', '/F'], {
+      timeout: 3_000,
+      windowsHide: true,
+    }).catch(() => {
+      try {
+        proc.kill()
+      } catch {}
+    })
+    return
+  }
   try {
     proc.kill('SIGTERM')
   } catch {}
@@ -221,6 +273,7 @@ export function buildAcpMcpServers(
       env: [
         { name: 'BROWSERPILOT_DAEMON_URL', value: info.daemonHttpUrl },
         { name: 'BROWSERPILOT_DAEMON_TOKEN', value: info.daemonToken },
+        { name: 'BROWSERPILOT_MCP_URL', value: info.mcpHttpUrl },
         { name: 'BROWSERPILOT_ACCESS_POLICY', value: allowLocal ? 'full' : 'browser-only' },
         { name: 'BROWSERPILOT_PERMISSION_MODE', value: mode },
         ...(taskTabGroup ? [{ name: 'BROWSERPILOT_TAB_GROUP', value: taskTabGroup }] : []),

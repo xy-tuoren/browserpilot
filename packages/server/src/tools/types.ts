@@ -1,5 +1,7 @@
 import type { BrowserPilotTab, SessionManager } from '@browserpilot/core'
-import type { ActionFeedback, BrowserClientInfo, TabGroupColor } from '@browserpilot/protocol'
+import type { ActionFeedback, AssertionDiagnostic, BrowserClientInfo, TabGroupColor } from '@browserpilot/protocol'
+import type { ShortcutRun } from '../shortcut-run.js'
+import type { BatchRun } from './batch-operations.js'
 
 export interface ToolDefinition {
   name: string
@@ -21,12 +23,52 @@ export interface ToolResultContent {
 export interface ToolExecutionResult {
   content: ToolResultContent[]
   isError?: boolean
+  /** Small, explicitly constructed MCP receipt. Never forward private tool metadata wholesale. */
+  structuredContent?: AgentReceipt
   meta?: Record<string, unknown>
 }
 
+export type AgentReceipt = {
+  status: 'verified' | 'completed' | 'failed' | 'rejected' | 'unknown' | 'observed' | 'ready' | 'running' | 'cancelled'
+  operationId?: string
+  cached?: boolean
+  cancelRequested?: boolean
+  currentStep?: number
+  resumeFrom?: number
+  resumedFrom?: number
+  recoveredFields?: number
+  clientId?: string
+  tabId?: number
+  total?: number
+  completed?: number
+  checksPassed?: number
+  failedStep?: number
+  failedAction?: string
+  reason?: string
+  next?: 'verify' | 'recheck' | 'observe' | 'inspect' | 'fix_request' | 'poll'
+  snapshotUnavailable?: boolean
+  totalRefs?: number
+  isDiff?: boolean
+  truncated?: boolean
+  omittedLines?: number
+  matches?: number
+  found?: boolean
+  attempts?: number
+}
+
 export interface ToolRuntimeContext {
+  /** Internal delivery correlation for daemon calls. Never a routing or authorization token. */
+  batchAttempt?: string
+  /** The claimed operation authorizes a nested step only on its original live attachment. */
+  parentBatch?: Pick<BatchRun, 'beforeStep' | 'signal'>
+  /** Only provided by the authenticated side panel route, never from tool arguments. */
+  shortcutRun?: Pick<ShortcutRun, 'prepare' | 'start' | 'step' | 'action' | 'delaySignal' | 'noteAssertion' | 'noteActionFailure' | 'example'>
   /** Enforced by the daemon, never selected from tool arguments. */
   accessPolicy?: 'full' | 'browser-only'
+  /** Set when one browser is connected or the user has selected a default. */
+  defaultClientId?: string
+  /** Resolve an alias once so the receipt identifies the exact connection used for the action. */
+  resolveClientId?(selector: string): string
   /** Optional task-derived Chrome Tab Group name used when the tool call omits `tabGroup`. */
   defaultTabGroup?: string
   getManager(clientId?: string): SessionManager
@@ -35,6 +77,11 @@ export interface ToolRuntimeContext {
 }
 
 export interface ToolDispatchContext {
+  /** Captured immediately before reading the page. Checked again after access-policy verification. */
+  observation?: { tab: BrowserPilotTab; view: symbol; session?: symbol }
+  batchRun?: BatchRun
+  batchSignal?: AbortSignal
+  shortcutRun?: ToolRuntimeContext['shortcutRun']
   accessPolicy?: ToolRuntimeContext['accessPolicy']
   validateTab?: (tab: BrowserPilotTab, temporary?: boolean) => Promise<void>
   manager: SessionManager
@@ -45,6 +92,7 @@ export interface ToolDispatchContext {
   resolveTab: () => Promise<BrowserPilotTab>
   /** Per-tool input classification used by extension activity/workflow recording. */
   onInputSensitivity?: (sensitive: boolean) => void
+  noteAssertion?: (diagnostic: AssertionDiagnostic) => void
   registerTraceHtml?: (html: string) => string
 }
 

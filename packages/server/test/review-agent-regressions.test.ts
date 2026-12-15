@@ -87,6 +87,8 @@ describe('review: agent permissions and process lifecycle', () => {
       expect(restricted.token).not.toBe(config.token)
       expect(restricted.policy).toBe('browser-only')
       expect(restricted.prompt).toContain('Arbitrary host JavaScript (browser_exec)')
+      expect(restricted.prompt).toContain('browser_batch')
+      expect(restricted.prompt).not.toContain('browser_evaluate')
       const full = await agentCredentials(true)
       expect(full.token).toBe(config.token)
 
@@ -99,6 +101,19 @@ describe('review: agent permissions and process lifecycle', () => {
       const listed = await mcp(restricted.token, 'tools/list', {})
       expect(listed.result.tools?.some((tool) => tool.name === 'browser_exec')).toBe(false)
       expect(listed.result.tools?.some((tool) => tool.name === 'browser_snapshot')).toBe(true)
+      const tools = listed.result.tools!.map((t) => t.name)
+      expect(tools).toContain('browser_batch')
+      expect(new Set(tools).size).toBe(20)
+      const init = await mcp(restricted.token, 'initialize', {
+        protocolVersion: '2025-03-26', clientInfo: { name: 'controls', version: '1' }, capabilities: {},
+      })
+      const instructions = (init.result as { instructions: string }).instructions
+      expect(instructions).toContain('browser_batch')
+      expect(instructions).toContain('assert_text')
+      expect(instructions).toContain('operationId')
+      expect(instructions).toContain('resumeFrom')
+      expect(instructions).not.toContain('browser_exec')
+      for (const tool of instructions.match(/browser_[a-z_]+/g) ?? []) expect(tools).toContain(tool)
       expect((await mcp(restricted.token, 'tools/call', { name: 'browser_tabs', arguments: {} })).result.isError).not.toBe(true)
 
       const marker = path.join(dir, 'mcp-written.txt')

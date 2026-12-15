@@ -1,3 +1,5 @@
+import { detectDefaultExtensionLanguage } from '../i18n.js'
+import { displayLabel } from '../page-label.js'
 import {
   BROWSERPILOT_VERSION,
   compressRecordedSteps,
@@ -23,7 +25,7 @@ export const CONTEXT_MENU_PIN_ID = 'browserpilot-pin-element'
 
 export const DEFAULT_CONFIG: ExtensionConfig = {
   theme: 'dark',
-  language: 'zh',
+  language: detectDefaultExtensionLanguage(),
   profileLabel: '',
   approvalMode: 'off',
   autoAttach: true,
@@ -247,7 +249,7 @@ export function logActivity(
     timestamp: Date.now(),
     tabId,
     action,
-    detail,
+    detail: detail && displayLabel(detail),
     status,
     durationMs,
     ...(step ? { step } : {}),
@@ -308,7 +310,7 @@ export function loadConfig(): Promise<void> {
         bgState.config = {
           ...DEFAULT_CONFIG,
           ...saved,
-          language: saved.language === 'en' ? 'en' : 'zh',
+          language: saved.language === 'en' || saved.language === 'zh' ? saved.language : detectDefaultExtensionLanguage(),
           approvalMode,
           profileLabel: typeof saved.profileLabel === 'string' ? saved.profileLabel : '',
           domainRules: {
@@ -337,7 +339,7 @@ export function pushControlBanner(
     status: opts.status,
     paused: bgState.config.paused,
     theme: bgState.config.theme,
-    language: bgState.config.language === 'en' ? 'en' : 'zh',
+    language: bgState.config.language === 'en' || bgState.config.language === 'zh' ? bgState.config.language : detectDefaultExtensionLanguage(),
     mode: opts.mode ?? 'working',
   }
   void chrome.tabs.sendMessage(tabId, payload).catch(async () => {

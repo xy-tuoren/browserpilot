@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
@@ -11,15 +12,9 @@ import { DirectCDPTransport } from '../src/transport.js'
 import { waitForFunction, waitForSelector, waitForText } from '../src/wait.js'
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
-const candidates = [
-  process.env.BROWSERPILOT_CHROME_BIN,
-  path.join(os.homedir(), 'Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'),
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-].filter(Boolean) as string[]
+const chromeBin = findTestChrome()
 
-describe('dynamic input and frame waits (isolated Chromium)', () => {
+describe.skipIf(!chromeBin)('dynamic input and frame waits (isolated Chromium)', () => {
   let chrome: ChildProcess | undefined
   let profile: string | undefined
   let server: http.Server | undefined
@@ -30,14 +25,6 @@ describe('dynamic input and frame waits (isolated Chromium)', () => {
   let frameOrigin: string
 
   beforeAll(async () => {
-    let executable: string | undefined
-    for (const candidate of candidates) {
-      if (await fs.access(candidate).then(() => true, () => false)) {
-        executable = candidate
-        break
-      }
-    }
-    if (!executable) throw new Error('A Chrome executable is required for this regression suite')
     server = http.createServer((req, res) => {
       res.setHeader('Content-Type', 'text/html; charset=utf-8')
       if (req.url === '/ready') {
@@ -83,9 +70,9 @@ describe('dynamic input and frame waits (isolated Chromium)', () => {
     origin = `http://127.0.0.1:${port}`
     frameOrigin = `http://localhost:${port}`
     profile = await fs.mkdtemp(path.join(os.tmpdir(), 'browserpilot-dynamic-input-wait-'))
-    chrome = spawn(executable, [
-      '--headless=new', '--no-sandbox', '--no-first-run', '--no-default-browser-check',
-      '--disable-background-networking', '--site-per-process', '--window-size=1200,800',
+    chrome = spawnTestChrome(chromeBin, [
+      '--no-sandbox', '--no-default-browser-check',
+      '--site-per-process', '--window-size=1200,800',
       '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank',
     ], { stdio: 'ignore' })
     let debugPort: string | undefined
@@ -111,15 +98,7 @@ describe('dynamic input and frame waits (isolated Chromium)', () => {
   afterAll(async () => {
     session?.dispose()
     await transport?.close()
-    if (chrome && chrome.exitCode === null) {
-      const exited = new Promise<void>((resolve) => chrome!.once('exit', () => resolve()))
-      chrome.kill('SIGTERM')
-      await Promise.race([exited, delay(2_000)])
-      if (chrome.exitCode === null && chrome.signalCode === null) {
-        chrome.kill('SIGKILL')
-        await exited
-      }
-    }
+    await stopTestChrome(chrome)
     if (server) await new Promise<void>((resolve) => server!.close(() => resolve()))
     if (profile) await fs.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {})
   })

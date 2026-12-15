@@ -13,6 +13,16 @@ export function resolveCliTarget(flags: CliFlags): {
   tabGroup?: string
   tabGroupColor?: TabGroupColor
 } {
+  for (const key of ['client', 'browser', 'profile', 'session', 's']) {
+    const value = flags[key]
+    if (value !== undefined && (typeof value !== 'string' || !value.trim())) {
+      throw new Error(`Missing value for ${key === 's' ? '-s' : '--' + key}`)
+    }
+  }
+  if (flags.tab !== undefined &&
+      (typeof flags.tab !== 'string' || !/^\d+$/.test(flags.tab) || !Number.isSafeInteger(Number(flags.tab)))) {
+    throw new Error(`Invalid tabId: "${flags.tab}". Use --tab <id> from browserpilot tabs.`)
+  }
   const rawGroup =
     typeof flags['tab-group'] === 'string'
       ? flags['tab-group']
@@ -60,6 +70,8 @@ const BOOLEAN_FLAGS = new Set([
   'headed',
   'ephemeral',
   'json',
+  'snapshot',
+  'recover-fields',
   'open',
   'viewport',
   'viewport-only',
@@ -69,6 +81,10 @@ const BOOLEAN_FLAGS = new Set([
   'wrap-untrusted',
   'no-connect',
   'dry-run',
+  'check',
+  'smoke',
+  'show-token',
+  'verbose',
   'http',
   'force',
   'strict',
@@ -176,12 +192,14 @@ export function printHelp(): void {
   console.log(`BrowserPilot v${BROWSERPILOT_VERSION} — Zero-Click Pure-CDP Browser Control & DevTools CLI
 
 Usage:
-  browserpilot setup [--extension-id <id>] [--dry-run] [--lang zh|en]   Sync extension, auto-install Native Messaging & print MCP config
-  browserpilot doctor [--json] [--lang zh|en]                           Diagnose extension, Native Messaging, Chrome, ffmpeg & daemon
+  browserpilot setup [--extension-id <id>] [--dry-run] [--lang zh|en] [--verbose] [--show-token]
+      Sync the extension and register Native Messaging. Preview without writes with --dry-run.
+  browserpilot doctor [--json] [--lang zh|en] [--check | --smoke] [--client <id>]
+      Check connection readiness with --check, or verify a temporary local demo page with --smoke.
   browserpilot daemon start | stop | restart | status | run | use <client|browser> | install-service | uninstall-service
   browserpilot clients                                   List connected browsers/profiles (* = active default)
   browserpilot agents [test <id>] [--json]               Detect or connectivity-test local CLI agents (ACP / JSONL / custom)
-  browserpilot ask "<prompt>" [--agent <id>] [--local] [--tab <id>] [-s <id>]  Ask a local CLI agent to act on Chrome
+  browserpilot ask "<prompt>" [--agent <id>] [--local] [--client <id>] [--tab <id>] [-s <id>]  Ask a local CLI agent to act on Chrome
   browserpilot mcp [--full] [--caps <groups>] [--http [--port 19889]] [--cdp <url>]  Start MCP server (stdio or Streamable HTTP)
   browserpilot hook turn-ended [--session <id>] [--close-opened] [--keep-attached]   Clean up attached tabs at end of an agent turn
   browserpilot hook print <claude|codex|antigravity|all> [--close-opened]            Print copy-pasteable host Stop hook snippet
@@ -194,8 +212,18 @@ Stateful Sessions, Replay, Codegen & Visual Trace:
   browserpilot session new [--tab-group <name>] [--tab-group-color <color>]
   browserpilot session list | update <id> [--tab-group <name>] [--tab-group-color <color>] | reset <id> | close <id>
   browserpilot exec [-s <id>] [-e '<js>' | -f <script.js|-> | -] [--verbose-errors|--console] [--restricted-sandbox] [--timeout <ms>] [--trace <report.html>]
-  browserpilot run <flow.json> [--headless] [--cdp <url>] [--trace [report.html]] [--open] [--tab <id>]
-  browserpilot codegen [url] [--format playwright|browserpilot|skill|batch] [-o <file>] [--duration <sec>] [--tab <id>]
+  browserpilot batch <json|-> [--client <id>] [--tab <id>] [--json] [--snapshot]
+      [--operation-id <id>] [--resume-from <step>] [--recover-fields]
+      Use an operationId from snapshot --json. With --resume-from, send remaining steps from the failed check or the full plan.
+      --snapshot also includes the visible page on a failed check. Keep operation controls out of the workflow file.
+      --recover-fields matches uniquely identified native fields remounted during a batch.
+  browserpilot batch --status <operationId> [--client <id>] [--tab <id>] [--json]
+      Read progress or a prior result without sending steps.
+  browserpilot batch --cancel <operationId> [--client <id>] [--tab <id>] [--json]
+      Request a stop before the next action. Poll for the final status. An action in progress can finish.
+  browserpilot run <flow.json> [--headless | --cdp <url> | --client <id> --tab <id>] [--trace [report.html]] [--open]
+  browserpilot codegen [url] [--format playwright|browserpilot|skill|batch] [-o <file>] [--duration <sec>] [--client <id>] [--tab <id>]
+      Standalone run --cdp requires one page. For multiple pages use connect-cdp, then --client and --tab.
   browserpilot trace <start|stop|status|open> [path] [--title <str>] [--open] [--json] [--tab <id>]
 
 Session and direct commands accept --browser <name> | --profile <label> | --client <id> to target a browser,
@@ -205,24 +233,24 @@ Direct Quick Commands:
   browserpilot status
   browserpilot tabs [list|read-all|group|ungroup|organize] [--mode summary|markdown|snapshot] [--strategy domain|topic] [--ids 1,2] [--title <name>] [--color <c>]
   browserpilot frames [--tab <id>]
-  browserpilot find "<query>" [--limit <N>] [--viewport] [--tab <id>]
+  browserpilot find "<query>" [--limit <N>] [--viewport] [--tab <id>] [--json]
   browserpilot gif <start|frame|stop|clear|status|export> [outputPath] [--label <str>] [--width <N>] [--delay <ms>] [--tab <id>]
   browserpilot shortcut <list|save|get|run|delete> [name] [flow.json] [--code <js>] [--desc <str>]
   browserpilot schedule <list|add|remove|run-now> [name] [--every 30m] [--flow <path>] [--shortcut <name>] [--code <js>] [--agent-prompt "<prompt>"] [--agent <id>] [--headed]
   browserpilot memory <list|get|set|delete|clear> [domain] [key] [value] [--note <str>]
-  browserpilot open <url> [--background] [--no-group] [--tab-group <name>] [--json]
+  browserpilot open <url> [--snapshot] [--background] [--no-group] [--tab-group <name>] [--json]
   browserpilot activate [<tabId>] [--tab <id>] [--url <substr>] [--json]
   browserpilot close [<tabId>] [--tab <id>]
-  browserpilot navigate|goto <url> [--tab <id>]
+  browserpilot navigate|goto <url> [--snapshot] [--tab <id>] [--json]
   browserpilot back | forward | reload [--ignore-cache] [--tab <id>]
-  browserpilot snapshot [-i|--interactive] [--viewport] [--max-chars <N>] [--wrap-untrusted] [--tab <id>] [--search <regex>] [--scope <css>] [--frame <frame>] [--full]
+  browserpilot snapshot [--json] [-i|--interactive] [--viewport] [--max-chars <N>] [--wrap-untrusted] [--tab <id>] [--search <regex>] [--scope <css>] [--frame <frame>] [--full]
   browserpilot markdown [--search <regex>] [--wrap-untrusted] [--full] [--tab <id>]
   browserpilot html [--selector <css>] [--search <regex>] [--wrap-untrusted] [--full] [--tab <id>]
   browserpilot click <ref|locator> [--diff] [--force] [--double] [--button left|right|middle] [--modifiers Meta,Shift] [--tab <id>]
-  browserpilot check | uncheck <ref|locator> [--diff] [--force] [--tab <id>]
-  browserpilot fill <ref|locator> <value> [--diff] [--tab <id>]
+  browserpilot check | uncheck <ref|locator> [--strict] [--timeout <ms>] [--diff] [--force] [--tab <id>]
+  browserpilot fill <ref|locator> <value> [--strict] [--timeout <ms>] [--diff] [--tab <id>]
   browserpilot fill-form '<json-fields>' [--diff] [--tab <id>]
-  browserpilot select <ref|locator> <val1> [val2...] [--diff] [--tab <id>]
+  browserpilot select <ref|locator> <val1> [val2...] [--strict] [--timeout <ms>] [--diff] [--tab <id>]
   browserpilot upload <ref|locator> <file1> [file2...] [--tab <id>]
   browserpilot key <combo> [--diff] [--down|--up] [--repeat <N>] [--tab <id>]
   browserpilot hover <ref|locator> [--tab <id>]
@@ -231,7 +259,7 @@ Direct Quick Commands:
   browserpilot swipe <from> <to> [--steps <N>] [--duration <ms>] [--tab <id>]
   browserpilot scroll [down|up|left|right] [--until <locator>] [--max-scrolls <N>] [--amount <px>] [--target <ref|sel>] [--diff] [--tab <id>]
   browserpilot dialog <accept|dismiss> [--prompt <text>] [--auto] [--tab <id>]
-  browserpilot wait [--selector <loc>] [--state visible|hidden|attached|detached] [--text <str>] [--gone] [--url <pat>] [--response <url>] [--fn <js>] [--popup] [--frame <f>] [--ms <N>] [--timeout <ms>]
+  browserpilot wait [--selector <ref|loc>] [--expected-text <str> | --expected-value <str>] [--json] [--state visible|hidden|attached|detached] [--text <str>] [--gone] [--url <pat>] [--response <url>] [--fn <js>] [--popup] [--frame <f>] [--ms <N>] [--timeout <ms>]
   browserpilot handoff "<message>" [--timeout <ms>] [--tab <id>]
   browserpilot clipboard <read|write> [text] [--html <html>] [--tab <id>]
   browserpilot pdf [outputPath] [--landscape] [--scale <N>] [--pages <range>] [--tab <id>]
@@ -248,6 +276,6 @@ Direct Quick Commands:
   browserpilot perf [metrics|heap|trace_start|trace_stop|cpu_start|cpu_stop] [--tab <id>]
   browserpilot downloads [list|wait|clear] [--dir <path>] [--tab <id>]
   browserpilot record-actions [start|stop|status|clear|assert_next] [--format all|playwright|browserpilot|skill|batch] [-o <file>] [--tab <id>]
-  browserpilot skill                                     Output complete AI agent skill documentation
+  browserpilot skill [--path | --raw | --reference]      Read the agent guide or locate the installable skill folder
 `)
 }

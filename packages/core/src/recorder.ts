@@ -193,7 +193,7 @@ export class ScreenRecorder {
         ...codecArgs,
         videoOnlyPath,
       ],
-      { stdio: ['pipe', 'ignore', 'pipe'] },
+      { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true },
     )
 
     const stderr: string[] = []
@@ -454,7 +454,7 @@ async function probeVideoDurationSec(filePath: string): Promise<number | null> {
     const proc = spawn(
       'ffprobe',
       ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', filePath],
-      { stdio: ['ignore', 'pipe', 'ignore'] },
+      { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true },
     )
     let out = ''
     proc.stdout.on('data', (c: Buffer) => {
@@ -470,7 +470,7 @@ async function probeVideoDurationSec(filePath: string): Promise<number | null> {
 
 async function runFfmpeg(args: string[]): Promise<void> {
   await new Promise<void>((resolve, reject) => {
-    const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] })
+    const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
     const errChunks: string[] = []
     proc.stderr?.on('data', (c: Buffer) => errChunks.push(c.toString('utf8')))
     proc.once('error', reject)

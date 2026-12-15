@@ -1,30 +1,24 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { TabCDPSession } from '../src/cdp-client.js'
 import { countLocatorMatches } from '../src/locator.js'
 import { NetworkFetchRouter } from '../src/network/router.js'
 import { PageController } from '../src/page-controller.js'
+import { waitForText } from '../src/wait.js'
 import { SnapshotEngine } from '../src/snapshot.js'
 import { DirectCDPTransport } from '../src/transport.js'
 
-const chromeCandidates = [
-  process.env.BROWSERPILOT_CHROME_BIN,
-  path.join(os.homedir(), 'Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'),
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-].filter(Boolean) as string[]
+const chromeBin = findTestChrome()
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 // These tests assert page effects and real network traffic rather than CDP command sequences.
-describe('project review core regressions', () => {
+describe.skipIf(!chromeBin)('project review core regressions', () => {
   let chrome: ChildProcess | undefined
   let profile: string | undefined
   let server: http.Server | undefined
@@ -36,14 +30,6 @@ describe('project review core regressions', () => {
   let apiRequests = 0
 
   beforeAll(async () => {
-    let executable: string | undefined
-    for (const candidate of chromeCandidates) {
-      if (await fs.access(candidate).then(() => true, () => false)) {
-        executable = candidate
-        break
-      }
-    }
-    if (!executable) return
 
     server = http.createServer((req, res) => {
       res.setHeader('Content-Type', 'text/html; charset=utf-8')
@@ -75,9 +61,9 @@ describe('project review core regressions', () => {
     crossOrigin = `http://localhost:${port}`
 
     profile = await fs.mkdtemp(path.join(os.tmpdir(), 'browserpilot-review-core-'))
-    chrome = spawn(executable, [
-      '--headless=new', '--no-sandbox', '--no-first-run', '--no-default-browser-check',
-      '--disable-background-networking', '--site-per-process', '--window-size=1200,800',
+    chrome = spawnTestChrome(chromeBin, [
+      '--no-sandbox', '--no-default-browser-check',
+      '--site-per-process', '--window-size=1200,800',
       '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank',
     ], { stdio: 'ignore' })
     let debugPort: string | undefined
@@ -96,20 +82,188 @@ describe('project review core regressions', () => {
     page = new PageController(session, new SnapshotEngine())
   }, 20_000)
 
-  beforeEach((context) => {
-    if (!transport) context.skip()
-  })
-
   afterAll(async () => {
     session?.dispose()
     await transport?.close()
-    if (chrome && chrome.exitCode === null) {
-      const exited = new Promise<void>((resolve) => chrome!.once('exit', () => resolve()))
-      chrome.kill('SIGTERM')
-      await Promise.race([exited, delay(2_000)])
-    }
+    await stopTestChrome(chrome)
     if (server) await new Promise<void>((resolve) => server!.close(() => resolve()))
     if (profile) await fs.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {})
+  })
+
+  it('never reassigns a previous document reference to a new button on the same tab', async () => {
+    await page.navigate(origin + '/first', { waitUntil: 'load' })
+    await page.evaluate(`document.body.innerHTML = '<button>Preview</button>'`)
+    const snapshots = page.snapshotEngine
+    const before = await snapshots.capture(session, { interactiveOnly: true })
+    const [preview] = Object.keys(before.refs)
+    expect(preview).toMatch(/^e\d+$/)
+    await page.navigate(origin + '/second', { waitUntil: 'load' })
+    await page.evaluate(`document.body.innerHTML = '<button onclick="this.textContent=1">Send</button>'`)
+    const after = await snapshots.capture(session, { interactiveOnly: true, showDiffSinceLastCall: false })
+    const [send] = Object.keys(after.refs)
+    await expect(page.click(preview, { timeoutMs: 300 })).rejects.toThrow(/stale|expired/i)
+    expect(await page.evaluate('document.querySelector("button").textContent')).toBe('Send')
+    expect(send).toMatch(/^e\d+$/)
+    expect(send).not.toBe(preview)
+    await page.click(send)
+    expect(await page.evaluate('document.querySelector("button").textContent')).toBe('1')
+  })
+
+  it('expires old refs on same-URL reload before find or a scoped snapshot can reissue them', async () => {
+    await page.navigate(origin + '/regex', { waitUntil: 'load' })
+    const snapshots = page.snapshotEngine
+    const before = await snapshots.capture(session, { interactiveOnly: true })
+    const old = Object.keys(before.refs)[0]
+    expect(old).toBeTruthy()
+    await page.evaluate('history.pushState({}, "", "#details")')
+    expect(snapshots.getRef(session.tabId, old)).toBeDefined()
+    await page.reload()
+    expect(snapshots.getRef(session.tabId, old)).toBeUndefined()
+    const matches = await page.find('Alpha')
+    expect(matches.length).toBeGreaterThan(0)
+    expect(matches.some((entry) => entry.ref in before.refs)).toBe(false)
+    const after = await snapshots.capture(session, { interactiveOnly: true, scope: 'body' })
+    expect(Object.keys(after.refs)).toContain(matches[0].ref)
+    expect(after.refs[old]).toBeUndefined()
+  })
+
+  it('uses actual snapshot references for scoped checks instead of treating eN as a tag or attribute', async () => {
+    await page.navigate(origin + '/form', { waitUntil: 'load' })
+    await page.evaluate(`document.body.innerHTML = '<input aria-label="City"><button>Confirm</button>'`)
+    const { refs } = await page.snapshotEngine.capture(session, { interactiveOnly: true })
+    const input = Object.keys(refs).find((id) => refs[id].name === 'City')!
+    const button = Object.keys(refs).find((id) => refs[id].name === 'Confirm')!
+    expect(input).toBeTruthy()
+    expect(button).toBeTruthy()
+    await page.evaluate(`document.body.insertAdjacentHTML('beforeend','<button ' + '${button}' + '>Decoy</button>')`)
+    await page.fill(input, 'Oslo')
+    await page.assertLocator(input, 'value', 'Oslo', 450)
+    await page.assertLocator('[' + button + ']', 'text', 'Confirm', 450)
+    await page.waitForLocator(button, { state: 'visible', timeoutMs: 350 })
+    expect(await page.locator(button).count()).toBe(1)
+    await page.evaluate('document.querySelector("button").hidden = true')
+    expect(await page.locator(button).isVisible()).toBe(false)
+    await page.waitForLocator(button, { state: 'attached', timeoutMs: 350 })
+    await page.waitForLocator(button, { state: 'hidden', timeoutMs: 350 })
+    await page.evaluate('document.querySelector("button").remove()')
+    await page.waitForLocator(button, { state: 'detached', timeoutMs: 350 })
+    await expect(page.waitForLocator('e9999999', { timeoutMs: 200 })).rejects.toThrow(/expired|stale/)
+  })
+
+  it('reads the same visible status or field it checked, including a closed Shadow DOM dialog before a receipt', async () => {
+    await page.navigate(origin + '/blank', { waitUntil: 'load' })
+    await page.evaluate(`const root = document.body.attachShadow({mode:'open'})
+      root.innerHTML = '<dialog><input value="stale"><div role="status">Old receipt</div></dialog>' +
+        '<input value="live"><div role="status">Confirmed receipt</div>'`)
+    await page.assertLocator('role=status', 'text', 'Confirmed receipt', 360)
+    await page.assertLocator('input', 'value', 'live', 360)
+    await expect(page.assertLocator('role=status', 'text', 'Old receipt', 170)).rejects.toThrow(/Assertion failed/)
+    await expect(page.assertLocator('input', 'value', 'stale', 170)).rejects.toThrow(/Assertion failed/)
+  })
+
+  it('observes visible text inside nested open shadow roots for appearance and disappearance', async () => {
+    await page.navigate(origin + '/blank', { waitUntil: 'load' })
+    await page.evaluate(`document.body.innerHTML='<div id="outer"></div>'
+      const outer = document.querySelector('#outer').attachShadow({mode:'open'})
+      outer.innerHTML = '<dialog>Old result</dialog><div></div>'
+      const inner = outer.querySelector('div').attachShadow({mode:'open'})
+      inner.innerHTML = '<span role="status">Delivery <strong>confirmed</strong></span>'`)
+    await waitForText(session, /delivery confirmed/i, { timeoutMs: 350 })
+    await expect(waitForText(session, 'Old result', { timeoutMs: 175 })).rejects.toThrow(/Timed out/)
+    await expect(waitForText(session, 'confirmed', { gone: true, timeoutMs: 175 })).rejects.toThrow(/Timed out/)
+    await page.evaluate('document.querySelector("#outer").hidden = true')
+    await waitForText(session, 'confirmed', { gone: true, timeoutMs: 250 })
+  })
+
+  it('returns usable refs immediately after revealing a virtual row that remounts on scroll', async () => {
+    await page.navigate(origin + '/blank', { waitUntil: 'load' })
+    await page.evaluate(`document.body.innerHTML = '<div id="list" style="height:160px;overflow:auto">' +
+        '<div style="height:500px"></div><button onclick="this.textContent=String(1)">Pin</button></div>'
+      const list = document.getElementById('list')
+      list.addEventListener('scroll', () => setTimeout(() => {
+        const button = list.querySelector('button')
+        button.replaceWith(button.cloneNode(true))
+        document.body.dataset.ready = 'yes'
+      }, 25), { once: true })`)
+    const result = await page.scrollUntil('role=button[name="Pin"]', { container: '#list', maxScrolls: 3 })
+    expect(result.found).toBe(true)
+    const { refs } = await page.snapshotEngine.capture(session, { interactiveOnly: true })
+    const ref = Object.keys(refs).find((key) => refs[key].name === 'Pin')!
+    expect(ref).toBeTruthy()
+    await page.waitForLocator('body[data-ready]', { timeoutMs: 600 })
+    await page.click(ref)
+    expect(await page.locator('button').innerText()).toBe('1')
+  })
+
+  it('gives receipts their own refs inside nested cross-origin frames without inflating interactive snapshots', async () => {
+    await page.navigate(origin + '/nested-main', { waitUntil: 'load' })
+    await page.waitForLocator('#outer >> #inner >> #target', { timeoutMs: 2900 })
+    await page.readElementProperty('#outer >> #inner >> #target', `function() {
+      this.insertAdjacentHTML('afterend', '<div role="status">Transfer saved</div><div role="alert">Review</div>')
+    }`)
+    const snapshot = await page.snapshotEngine.capture(session, { includeIframes: true, showDiffSinceLastCall: false })
+    const ref = snapshot.text.match(/\[(e\d+)\] status/)?.[1]
+    expect(ref, snapshot.text).toBeTruthy()
+    expect(snapshot.text).toMatch(/\[e\d+\] alert/)
+    await page.assertLocator(ref!, 'text', 'Transfer saved', 480)
+    const compact = await page.snapshotEngine.capture(session, { includeIframes: true, interactiveOnly: true })
+    expect(compact.text).not.toMatch(/\[e\d+\] (?:status|alert)\b/)
+    expect(compact.text).toContain('Leaf action')
+  })
+
+  it('keeps earlier selections intact when the next select request is invalid or disabled', async () => {
+    await page.navigate(origin + '/blank', { waitUntil: 'load' })
+    await page.evaluate(`document.body.innerHTML =
+      '<select multiple><option selected>Oslo</option><option>Tokyo</option><option disabled>Closed</option></select>'`)
+    await expect(page.selectOption('select', ['Tokyo', 'Missing'])).rejects.toThrow(/Option not found/)
+    expect(await page.locator('select').inputValue()).toBe('Oslo')
+    await expect(page.selectOption('select', 'Closed')).rejects.toThrow(/disabled/i)
+    expect(await page.locator('select').inputValue()).toBe('Oslo')
+  })
+
+  it('reacquires the same virtual row when bringing it into view synchronously replaces the node', async () => {
+    await page.navigate(origin + '/blank', { waitUntil: 'load' })
+    await page.evaluate(`document.body.innerHTML = '<div id="list" style="height:160px;overflow:auto">' +
+        '<div style="height:520px"></div><button>Pin this row</button><div style="height:520px"></div></div>'
+      const button = document.querySelector('button')
+      button.scrollIntoView = function (opts) {
+        Element.prototype.scrollIntoView.call(this, opts)
+        this.replaceWith(this.cloneNode(true))
+      }
+      document.getElementById('list').addEventListener('wheel', () => document.querySelector('button')?.remove())`)
+    const result = await page.scrollUntil('role=button[name="Pin this row"]', {
+      container: '#list', maxScrolls: 1, delayMs: 40,
+    })
+    expect(result).toMatchObject({ found: true, attempts: 0 })
+    expect(await page.locator('button').isVisible()).toBe(true)
+  })
+
+  it('keeps the last concrete input failure if the next lookup times out', async () => {
+    await page.navigate(origin + '/blank', { waitUntil: 'load' })
+    await page.evaluate(`document.body.innerHTML = '<input id="gone" readonly>'
+      Object.defineProperty(document.querySelector('#gone'), 'readOnly', {
+        get() { queueMicrotask(() => this.remove()); return true }
+      })`)
+    await expect(page.fill('#gone', 'private draft', { timeoutMs: 400 })).rejects.toThrow(/read-only/i)
+    expect(await page.evaluate('document.querySelector("#gone") === null')).toBe(true)
+    await expect(page.fill('#missing', 'private draft', { timeoutMs: 150 })).rejects.toThrow(/waiting for element "#missing"/)
+  })
+
+  it('rechecks a field after it becomes editable without duplicating the edit', async () => {
+    await page.navigate(origin + '/blank', { waitUntil: 'load' })
+    await page.evaluate(`document.body.innerHTML = '<input id="saving" readonly>'
+      window.edits = 0
+      const node = document.querySelector('#saving')
+      node.oninput = () => window.edits++
+      Object.defineProperty(node, 'readOnly', {
+        configurable: true,
+        get() {
+          setTimeout(() => { delete this.readOnly; this.removeAttribute('readonly') }, 20)
+          return true
+        }
+      })`)
+    await page.fill('#saving', 'updated', { timeoutMs: 1600 })
+    expect(await page.evaluate('[document.querySelector("#saving").value, window.edits]')).toEqual(['updated', 1])
   })
 
   it('scrolls an offscreen same-origin iframe before clicking its child', async () => {

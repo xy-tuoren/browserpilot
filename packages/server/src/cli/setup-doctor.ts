@@ -1,11 +1,10 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { BROWSERPILOT_VERSION } from '@browserpilot/protocol'
+import { BROWSERPILOT_VERSION, DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from '@browserpilot/protocol'
 import { listDetectedAgents, resolveExecutable } from '../agent/index.js'
 import { DaemonClient } from '../client.js'
 import {
-  isDaemonReachable,
   loadOrCreateDaemonConfig,
   probeDaemonHealth,
   readDaemonConfig,
@@ -13,6 +12,7 @@ import {
   type DaemonHealthProbe,
 } from '../config.js'
 import {
+  buildSetupAllowedExtensionIds,
   computeChromeExtensionId,
   discoverInstalledExtensionIds,
   getStableExtensionDir,
@@ -24,6 +24,7 @@ import { CORE_MCP_TOOL_NAMES } from '../mcp.js'
 import { TOOL_DEFINITIONS } from '../tools.js'
 import { getExtensionDistPath, resolveServerEntryDir, type CliFlags } from './args.js'
 import { detectSystemLocale, type CliLocale } from './locale.js'
+import { checkDemoPage, type PageReadCheck } from './demo.js'
 
 async function findDynamicCachedChrome(): Promise<string[]> {
   const found: string[] = []
@@ -131,18 +132,49 @@ export async function runDoctorCommand(flags: CliFlags): Promise<void> {
   const discoveredExts = await discoverInstalledExtensionIds()
 
   const cfg = await readDaemonConfig()
-  const daemonRunning = cfg ? await isDaemonReachable(cfg) : false
-  let health: Awaited<ReturnType<DaemonClient['health']>> | null = null
-  if (daemonRunning && cfg) {
-    health = await new DaemonClient(cfg).health().catch(() => null)
-  }
+  const client = cfg ? new DaemonClient(cfg) : null
+  const health = await client?.health(1_500).catch(() => null)
+  const daemonRunning = Boolean(health)
   const connectedClients = health?.clients ?? []
+  const selectedClientId = flags.client === undefined
+    ? health?.pinnedClientId ?? (connectedClients.length === 1 ? connectedClients[0].clientId : undefined)
+    : flags.client
+  const selected = connectedClients.find((c) => c.clientId === selectedClientId)
   const versionMismatch = Boolean(health?.version && health.version !== BROWSERPILOT_VERSION)
   const staleExtensionClients = connectedClients.filter(
     (c) => Boolean(c.extensionVersion && c.extensionVersion !== BROWSERPILOT_VERSION),
   )
 
+  const zh = detectSystemLocale({ flag: flags.lang }) === 'zh'
+  const pageRead: PageReadCheck = flags.smoke && selected && client
+    ? await checkDemoPage(client, selected.clientId)
+    : { status: 'not-tested' }
+  const stage = !cfg ? 'setup' : !daemonRunning ? 'start-daemon' : !connectedClients.length ? 'connect-browser'
+    : !selected ? 'select-browser' : pageRead.status === 'failed' ? 'read-page'
+      : pageRead.status === 'passed' ? 'verified' : 'connected'
+  const ready = stage === 'connected' || stage === 'verified'
+  const nextStep = {
+    setup: 'browserpilot setup',
+    'start-daemon': 'browserpilot daemon start',
+    'connect-browser': !stableExtVersion ? 'browserpilot setup'
+      : (zh ? `在 chrome://extensions 加载或重新加载扩展 ${stableExtDir}`
+        : `Load or reload the extension from ${stableExtDir} in chrome://extensions.`),
+    'select-browser': zh ? '运行 browserpilot clients，再指定 --client <id>。'
+      : 'Run browserpilot clients and specify --client <id>.',
+    'read-page': zh ? '检查扩展是否暂停、能否访问 127.0.0.1，再运行 browserpilot doctor --smoke。'
+      : 'Check that the extension is active and allows 127.0.0.1 before retrying browserpilot doctor --smoke.',
+    connected: `browserpilot doctor --smoke --client ${selected?.clientId}`,
+    verified: null,
+  }[stage]
+  if ((flags.check || flags.smoke) && !ready) process.exitCode = 1
   const report = {
+    ready,
+    stage,
+    nextStep,
+    selectedClientId: selected?.clientId ?? null,
+    extensionConnected: connectedClients.some((c) => c.transport !== 'direct-cdp'),
+    localAgentAvailable: availableAgents.length > 0,
+    pageRead,
     version: BROWSERPILOT_VERSION,
     node: process.version,
     extensionBuilt: extBuilt,
@@ -179,8 +211,14 @@ export async function runDoctorCommand(flags: CliFlags): Promise<void> {
     return
   }
 
-  const locale: CliLocale = detectSystemLocale({ flag: flags.lang })
-  const zh = locale === 'zh'
+  const status = pageRead.status === 'passed'
+    ? (zh ? `已读取示例页「${pageRead.title}」` : `Verified page read · ${pageRead.title}`)
+    : ready ? (zh ? '浏览器已连接，尚未验证页面读取' : 'Browser connected. Page read not yet tested.')
+      : (zh ? '尚未就绪' : 'Not ready')
+  console.log(`${ready ? '✓' : '·'} ${status}${selected ? ` · ${selected.profileLabel || selected.browser} [${selected.clientId}]` : ''}`)
+  if (pageRead.status === 'failed') console.log(pageRead.error)
+  if (nextStep) console.log(`${zh ? '下一步' : 'Next'}  ${nextStep}`)
+  if (flags.check || flags.smoke) return
 
   console.log(zh ? `BrowserPilot 环境诊断 (v${BROWSERPILOT_VERSION})` : `BrowserPilot Doctor (v${BROWSERPILOT_VERSION})`)
   console.log(`──────────────────────────────────────────────────`)
@@ -358,200 +396,83 @@ export async function reconcileRunningDaemonForSetup(
 }
 
 export async function runSetupCommand(flags: CliFlags): Promise<void> {
-  const cfg = await loadOrCreateDaemonConfig()
   const extDist = await getExtensionDistPath()
   const explicitExtId = typeof flags['extension-id'] === 'string' ? flags['extension-id'] : ''
   const dryRun = Boolean(flags['dry-run'])
   const skipNative = Boolean(flags['no-native-host'])
 
+  const cfg = dryRun ? await readDaemonConfig() : await loadOrCreateDaemonConfig()
   const synced = await syncExtensionToHome(extDist, { dryRun })
-  const daemonState = await reconcileRunningDaemonForSetup(cfg, {
-    dryRun,
-    synced: synced.synced,
-  })
+  const daemonState: SetupDaemonReconcileResult = cfg
+    ? await reconcileRunningDaemonForSetup(cfg, { dryRun, synced: synced.synced })
+    : { status: 'stopped' }
   const discovered = await discoverInstalledExtensionIds()
   const bundledReal = await fs.realpath(extDist).catch(() => path.resolve(extDist))
   const bundledExtId = computeChromeExtensionId(bundledReal)
 
-  const allExtIds = Array.from(
-    new Set(
-      [
-        synced.extensionId,
-        bundledExtId,
-        ...discovered.map((d) => d.extensionId),
-        ...explicitExtId.split(',').map((s) => s.trim()),
-      ].filter(Boolean),
-    ),
-  )
+  const allExtIds = buildSetupAllowedExtensionIds([
+    synced.extensionId,
+    bundledExtId,
+    ...discovered.map((d) => d.extensionId),
+    ...explicitExtId.split(','),
+  ])
 
   const locale: CliLocale = detectSystemLocale({ flag: flags.lang })
   const zh = locale === 'zh'
   const cliBin = path.resolve(resolveServerEntryDir(import.meta.url), 'cli.js')
 
-  if (zh) {
-    console.log(`\nBrowserPilot 初始化向导 (v${BROWSERPILOT_VERSION})`)
-    console.log(`────────────────────────────────────────────────────`)
-    console.log(`1. 固定扩展目录（升级不换路径）：`)
-    console.log(`   ${synced.extensionDir}`)
-    console.log(`   预期扩展 ID    ：${synced.extensionId}`)
-    if (discovered.length > 0) {
-      console.log(
-        `   Chrome 已检测到：${discovered.map((d) => `${d.browser}/${d.profile} (${d.extensionId})`).join(', ')}`,
-      )
-      if (!dryRun && synced.synced) {
-        console.log(`   -> 扩展文件已更新，若未自动重载，请在 chrome://extensions 点一次刷新即可。`)
-      }
-    } else {
-      console.log(`   -> 【下一步】打开 chrome://extensions -> 右上角开启「开发者模式」-> 点击「加载已解压的扩展程序」-> 选择上方目录。`)
-    }
-
-    console.log(`\n2. 本地守护进程配置 (~/.browserpilot/daemon.json)：`)
-    console.log(`   WebSocket 地址 ：ws://${cfg.host}:${cfg.port}/extension`)
-    console.log(`   鉴权 Token     ：${cfg.token}`)
-    if (daemonState.status === 'restarted') {
-      console.log(
-        `   守护进程状态   ：已平滑重启 v${daemonState.previousVersion} -> v${daemonState.currentVersion}（已连浏览器: ${daemonState.clients}）`,
-      )
-    } else if (daemonState.status === 'would-restart') {
-      console.log(
-        `   守护进程状态   ：[dry-run] 将重启旧版守护进程（v${daemonState.previousVersion} -> v${daemonState.targetVersion}）`,
-      )
-    } else if (daemonState.status === 'up-to-date') {
-      console.log(`   守护进程状态   ：运行中 v${daemonState.currentVersion}（已连浏览器: ${daemonState.clients}）`)
-    } else if (daemonState.status === 'restart-failed') {
-      console.log(
-        `   守护进程状态   ：⚠ 旧版本 v${daemonState.previousVersion}（自动重启失败：${daemonState.error}，请手动运行：browserpilot daemon restart）`,
-      )
-    } else {
-      console.log(`   守护进程状态   ：未运行（首次使用 CLI / MCP / Chrome 扩展时会自动后台拉起）`)
-    }
-
-    if (!skipNative) {
-      const res = await installNativeHost({ extensionIds: allExtIds, dryRun })
-      console.log(`\n3. Chrome Native Messaging 桥接（${dryRun ? 'dry-run 预览' : '已自动安装'}）：`)
-      console.log(`   启动脚本       ：${res.wrapperPath}`)
-      console.log(`   允许扩展 ID    ：${allExtIds.join(', ')}`)
-      for (const m of res.installedManifests) {
-        console.log(`   - ${m.browser}：${m.manifestPath}${m.registryKey ? ` (reg: ${m.registryKey})` : ''}`)
-      }
-      console.log(`   -> 无需手动填写 Token 或 --extension-id，扩展加载后会自动连接。`)
-    }
-
-    console.log(`\n4. 接入你的 AI Agent（二选一，setup 不会修改你的任何客户端配置）：`)
-    console.log(`\n   方式 A — Agent Skill + CLI（按需安装到你的 Agent）：`)
-    console.log(`     npx skills add xy-tuoren/browserpilot`)
-    console.log(`     （或查看内置 Skill 说明：browserpilot skill）`)
-    console.log(
-      `\n   方式 B — MCP Server（默认暴露 ${CORE_MCP_TOOL_NAMES.size} 个低 Token 核心工具 + Code Mode；加 "--full" 开放全部 ${TOOL_DEFINITIONS.length} 个工具）：`,
-    )
-    console.log(
-      JSON.stringify(
-        {
-          mcpServers: {
-            browserpilot: {
-              command: process.execPath,
-              args: [cliBin, 'mcp'],
-            },
-          },
-        },
-        null,
-        2,
-      ),
-    )
-    console.log(
-      process.platform === 'darwin'
-        ? `\n5. 可选增强：回合结束自动清理 Hook 与 macOS Touch ID 保护：`
-        : `\n5. 可选增强：回合结束自动清理 Hook：`,
-    )
-    console.log(`   - 打印宿主 Stop Hook 片段（Agent 回答结束后自动取消标签附着）：`)
-    console.log(`     browserpilot hook print claude | codex | antigravity`)
-    if (process.platform === 'darwin') {
-      console.log(`   - 开启可信域名变更 Touch ID 校验（macOS）：`)
-      console.log(`     browserpilot trust init-auth --enable`)
-    }
-    console.log(`\n提示：可随时运行 browserpilot doctor 检查连通性；如需切换英文输出可加 --lang en。`)
-    return
+  const say = (cn: string, en: string) => console.log(zh ? cn : en)
+  const native = skipNative ? null : await installNativeHost({ extensionIds: allExtIds, dryRun })
+  const mcp = { mcpServers: { browserpilot: { command: process.execPath, args: [cliBin, 'mcp'] } } }
+  console.log(`BrowserPilot v${BROWSERPILOT_VERSION} · ${dryRun ? (zh ? '预览，不会写入配置' : 'Dry run, no files will be written') : (zh ? '初始化' : 'Setup')}`)
+  console.log(synced.extensionDir)
+  say(`预期扩展 ID  ${synced.extensionId}`, `Expected Chrome Extension ID  ${synced.extensionId}`)
+  if (native) {
+    console.log(`Native Messaging · ${native.manifestJson.name} · ${dryRun ? (zh ? '计划安装' : 'planned') : (zh ? '已安装' : 'installed')}`)
+  }
+  console.log(`WebSocket  ws://${cfg?.host ?? DEFAULT_DAEMON_HOST}:${cfg?.port ?? DEFAULT_DAEMON_PORT}/extension`)
+  if (flags['show-token'] === true && cfg?.token) {
+    console.log(`Token  ${cfg.token}`)
+  } else if (skipNative) {
+    say('手动连接时可运行 browserpilot setup --dry-run --show-token 查看已有令牌。', 'For manual pairing, use browserpilot setup --dry-run --show-token to view an existing token.')
   }
 
-  console.log(`\nBrowserPilot Setup (v${BROWSERPILOT_VERSION})`)
-  console.log(`────────────────────────────────────────────────────`)
-  console.log(`1. Stable Unpacked Extension Path (upgrade-safe):`)
-  console.log(`   ${synced.extensionDir}`)
-  console.log(`   Expected Chrome Extension ID : ${synced.extensionId}`)
-  if (discovered.length > 0) {
-    console.log(
-      `   Already detected in Chrome   : ${discovered.map((d) => `${d.browser}/${d.profile} (${d.extensionId})`).join(', ')}`,
-    )
-    if (!dryRun && synced.synced) {
-      console.log(`   -> Extension files updated. If not reloaded automatically, click Reload once in chrome://extensions.`)
-    }
-  } else {
-    console.log(`   -> [Next Step] Open chrome://extensions -> Enable "Developer mode" -> "Load unpacked" -> select the path above.`)
-  }
-
-  console.log(`\n2. Local Daemon Config (~/.browserpilot/daemon.json):`)
-  console.log(`   WebSocket URL : ws://${cfg.host}:${cfg.port}/extension`)
-  console.log(`   Auth Token    : ${cfg.token}`)
-  if (daemonState.status === 'restarted') {
-    console.log(
-      `   Daemon Status : Restarted v${daemonState.previousVersion} -> v${daemonState.currentVersion} (clients: ${daemonState.clients})`,
-    )
+  if (daemonState.status === 'restart-failed') {
+    say(`守护进程重启失败，运行 browserpilot daemon restart。\n${daemonState.error}`,
+      `Daemon restart failed. Run browserpilot daemon restart.\n${daemonState.error}`)
+    process.exitCode = 1
   } else if (daemonState.status === 'would-restart') {
-    console.log(
-      `   Daemon Status : [dry-run] Would restart stale daemon (v${daemonState.previousVersion} -> v${daemonState.targetVersion})`,
-    )
-  } else if (daemonState.status === 'up-to-date') {
-    console.log(`   Daemon Status : Running v${daemonState.currentVersion} (clients: ${daemonState.clients})`)
-  } else if (daemonState.status === 'restart-failed') {
-    console.log(
-      `   Daemon Status : ⚠ Stale v${daemonState.previousVersion} (auto-restart failed: ${daemonState.error} — run: browserpilot daemon restart)`,
-    )
-  } else {
-    console.log(`   Daemon Status : Stopped (starts automatically on first CLI, MCP, or Extension use)`)
+    say(`将重启守护进程 v${daemonState.previousVersion} → v${daemonState.targetVersion}`,
+      `Would restart daemon v${daemonState.previousVersion} → v${daemonState.targetVersion}`)
+  } else if (daemonState.status !== 'stopped') {
+    say(`守护进程 v${daemonState.currentVersion} · 已连接 ${daemonState.clients} 个浏览器`,
+      `Daemon v${daemonState.currentVersion} · ${daemonState.clients} connected browser(s)`)
   }
 
-  if (!skipNative) {
-    const res = await installNativeHost({ extensionIds: allExtIds, dryRun })
-    console.log(`\n3. Chrome Native Messaging Host (${dryRun ? 'dry-run' : 'installed automatically'}):`)
-    console.log(`   Wrapper : ${res.wrapperPath}`)
-    console.log(`   Allowed : ${allExtIds.join(', ')}`)
-    for (const m of res.installedManifests) {
-      console.log(`   - ${m.browser}: ${m.manifestPath}${m.registryKey ? ` (reg: ${m.registryKey})` : ''}`)
+  if (dryRun) say('运行 browserpilot setup 应用以上配置。', 'Run browserpilot setup to apply these changes.')
+  if (!discovered.length) {
+    say('在 chrome://extensions 开启开发者模式，点击「加载已解压的扩展程序」，选择上方目录。',
+      'Open chrome://extensions, enable Developer mode, click Load unpacked and choose the directory above.')
+  } else if (synced.synced) {
+    say('若扩展还未更新，请在 chrome://extensions 点击重新加载。', 'If the extension has not updated, click Reload in chrome://extensions.')
+  }
+  say('连接后打开侧栏，选择「运行本地示例」核对 3 笔虚构订单，无需 Agent。',
+    'Open the side panel and choose “Run local demo” to check 3 sample orders without an agent.')
+  say('只需验证页面读取时，运行 browserpilot doctor --smoke。',
+    'Run browserpilot doctor --smoke to verify a page read in a temporary tab.')
+  say('可选的 MCP 配置（不会自动修改客户端）', 'Optional MCP configuration (no client settings changed)')
+  console.log(JSON.stringify(mcp, null, flags.verbose ? 2 : undefined))
+
+  if (flags.verbose) {
+    if (native) {
+      console.log(native.wrapperPath)
+      console.log(allExtIds.join(', '))
+      for (const m of native.installedManifests) console.log(`${m.browser}  ${m.manifestPath}${m.registryKey ? ` (${m.registryKey})` : ''}`)
     }
-    console.log(`   -> Zero manual token entry or --extension-id needed! Extension connects automatically once loaded.`)
+    for (const d of discovered) console.log(`${d.browser}/${d.profile}  ${d.extensionId}`)
+    console.log(`MCP  ${CORE_MCP_TOOL_NAMES.size} · --full ${TOOL_DEFINITIONS.length}`)
+    console.log('browserpilot skill')
+    console.log('browserpilot hook print claude | codex | antigravity')
+    if (process.platform === 'darwin') console.log('browserpilot trust init-auth --enable')
   }
-
-  console.log(`\n4. Connect Your AI Agent (Choose Option A or B — setup never modifies your agent configs):`)
-  console.log(`\n   Option A — Agent Skill + CLI (install only where you want):`)
-  console.log(`     npx skills add xy-tuoren/browserpilot`)
-  console.log(`     (or print skill instructions with: browserpilot skill)`)
-  console.log(
-    `\n   Option B — MCP Server (${CORE_MCP_TOOL_NAMES.size} low-token core tools + Code Mode by default; pass "--full" for all ${TOOL_DEFINITIONS.length} tools):`,
-  )
-  console.log(
-    JSON.stringify(
-      {
-        mcpServers: {
-          browserpilot: {
-            command: process.execPath,
-            args: [cliBin, 'mcp'],
-          },
-        },
-      },
-      null,
-      2,
-    ),
-  )
-  console.log(
-    process.platform === 'darwin'
-      ? `\n5. Optional Auto-Cleanup Hook & Touch ID Trust Protection:`
-      : `\n5. Optional Auto-Cleanup Hook:`,
-  )
-  console.log(`   - Print host Stop hook snippet (auto-detach tabs when a turn ends):`)
-  console.log(`     browserpilot hook print claude | codex | antigravity`)
-  if (process.platform === 'darwin') {
-    console.log(`   - Enable optional macOS Touch ID verification for trusted domains:`)
-    console.log(`     browserpilot trust init-auth --enable`)
-  }
-  console.log(`\nTip: Run "browserpilot doctor" anytime to verify connectivity (pass --lang zh for Chinese output).`)
 }

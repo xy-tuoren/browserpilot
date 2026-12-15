@@ -11,18 +11,41 @@ BrowserPilot controls the user's running Chrome browser (with existing logins, c
 
 - **If `browser_*` MCP tools are available in this session**: prefer calling them directly (`browser_screenshot` and `browser_labeled_screenshot` return inline image blocks automatically).
 - **Otherwise use the `browserpilot` CLI** in the shell.
+- Check readiness with `browserpilot doctor --check`. To test the bridge without touching an existing page, use `browserpilot doctor --smoke`. This opens and closes a local demo tab.
+- When several browsers are connected, run `browserpilot clients`, then `browserpilot tabs --client <id>`. Pass `--client <id> --tab <tabId>` together or supply `clientId` and `tabId` in MCP. Reconfirm both after a disconnect. Check the actual page before repeating any action that returned an unknown outcome.
 - If a command reports no browser connected, run `browserpilot doctor` to diagnose (extension not loaded in `chrome://extensions` vs daemon stopped) and tell the user clearly instead of guessing.
 
 ## 2. Core Workflow
 
-1. **Discover, synthesize, or organize tabs & frames first**:
+### Complete one task
+
+- Start with the advertised tools. A browser-only agent gets `browser_batch` in its default profile. For a standalone MCP host use `browserpilot mcp --caps=interaction`. If a tool is absent, use the available individual actions and `browser_wait`.
+- Open or navigate with `returnSnapshot: true` to get page content and refs together. On existing pages use `browser_snapshot` or `browser_find`. Pin both `clientId` and `tabId` from the result. Use the exact observed refs, including for checks. Refresh after navigation or remounts. A full snapshot also labels visible status and alert regions.
+- For known steps on one tab, send one batch with the fresh observation's `operationId`. Use a new ID for each new plan. When a form remounts native fields during the plan, `recoverFields: true` can follow stable, uniquely identified fields. Prefer `strict: true` for named controls. Wait for the page's actual condition before using a newly rendered field. Finish with an assertion on the requested outcome. Set `returnSnapshot: true` explicitly when you need a receipt number or the current view on a failed check. Use `returnSnapshot: false` when the assertion suffices.
+- Read MCP `structuredContent` or CLI `--json`, even on an error. Only a passing final assertion yields `verified`. For `completed`, check the business result separately. On interruption, keep the original routing fields and call `browser_batch` with just `operationId` to poll. CLI agents use `batch --status <id> --json`.
+- To stop a tracked plan, send `cancel: true` and its ID without steps, or use `batch --cancel <id> --json`. Poll while `cancelRequested` is true. An action already dispatched may still finish.
+- If the receipt gives `resumeFrom`, send the ID, that step number, the same field recovery setting and all remaining steps starting at the failed check. If only the last check failed, send just that one step. Earlier actions are skipped. Otherwise inspect `completed`, `failedStep`, `reason` and `next`. Recheck with `browser_wait` and a selector plus `expectedText` or `expectedValue`. For an unknown outcome, inspect current state before deciding what to do. Never reissue a submission just to verify it.
+
+```sh
+# Use the three IDs from snapshot --json on the intended page.
+browserpilot batch - --client "$CLIENT_ID" --tab "$TAB_ID" --operation-id "$OPERATION_ID" --json <<'JSON'
+[
+  {"action":"fill","target":"role=searchbox","value":"Cedar","strict":true},
+  {"action":"press_key","key":"Enter"},
+  {"action":"assert_text","target":"role=status","value":"Results for Cedar"}
+]
+JSON
+```
+
+### Tool details
+
+1. **Discover the intended tab and frame**
    ```bash
    browserpilot tabs
    browserpilot tabs read-all --mode summary
-   browserpilot tabs organize --strategy domain
    browserpilot frames --tab <id>
    browserpilot open https://example.com --tab-group "Checkout QA"
-   browserpilot open https://example.com --background --no-group --json
+   browserpilot open https://example.com --background --no-group --snapshot --json
    browserpilot activate <tabId>   # or: browserpilot activate --url github.com
    ```
    - Always pass `--tab <id>` (or `tabId` in MCP) when multiple tabs are open so you never act on the wrong tab.
@@ -46,6 +69,7 @@ BrowserPilot controls the user's running Chrome browser (with existing logins, c
    browserpilot fill e4 "alice@example.com" --tab <id>
    browserpilot click '.card:has-text("Pro") >> role=button[name="Continue"]' --tab <id>
    browserpilot wait --selector "#spinner" --state hidden --tab <id>
+   browserpilot wait --selector "role=status" --expected-text "Saved" --tab <id> --json
    browserpilot key Enter --tab <id>
    ```
    - Actions: `click` (checks occlusion/stability, reports newly opened popup tabs & JS dialogs; pass `force: true` to override or `returnDiff: true` / `--diff` to append compact interactive AXTree diff immediately), `check`/`uncheck` (idempotent), `fill` (supports inputs, textareas & ProseMirror/Slate/TipTap rich-text `contenteditable` editors), `fill-form`, `type`, `key` (`down`/`up`/`repeat` + macOS/Chrome `Cmd+a/c/v/z` editing commands), `hover`, `scroll` (smart inner SPA container detection + `--until <locator>` virtual-scroll finder), `drag` (auto-detects HTML5 `draggable="true"` `DataTransfer` vs pointer drag + `--points` canvas strokes), `tap`/`swipe` (`browser_touch` mobile CDP Touch Events), `select`, `upload` (including custom file-chooser buttons), `wait` (`selector`+`state`, `text`+`gone`, `url`, `response`, `fn`, `popup`, `frame`), `clipboard`, `pdf`, `init-script`, `permissions`, `batch`, `handoff`.
@@ -58,7 +82,8 @@ BrowserPilot controls the user's running Chrome browser (with existing logins, c
    browserpilot react "#submit-btn" --tab <id>
    browserpilot perf metrics --tab <id>
    browserpilot codegen https://example.com --format playwright -o flow.spec.ts
-   browserpilot run ./flow.json --trace ./replay-trace.html --open
+   browserpilot codegen --client <id> --tab <tabId> --format batch -o flow.json
+   browserpilot run ./flow.json --client <id> --tab <tabId> --trace ./replay-trace.html --open
    browserpilot run ./flow.json --headless --trace ./ci-trace.html
    browserpilot launch --headless && browserpilot launch status && browserpilot launch stop
    browserpilot trace start --title "Checkout Debug" --tab <id>

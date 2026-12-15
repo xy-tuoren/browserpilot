@@ -1,5 +1,6 @@
 import type { TabCDPSession } from './cdp-client.js'
-import { countLocatorMatches } from './locator.js'
+import { countLocatorMatches } from './locator/evaluator.js'
+import { SnapshotRefError, type SnapshotEngine } from './snapshot.js'
 
 const IGNORED_ANALYTICS_PATTERNS = [
   /google-analytics\.com/i,
@@ -31,6 +32,7 @@ export function isIgnoredAnalyticsUrl(url: string): boolean {
 }
 
 export interface WaitForPageLoadOptions {
+  signal?: AbortSignal
   timeoutMs?: number
   pollIntervalMs?: number
   minWaitMs?: number
@@ -97,6 +99,7 @@ export async function waitForPageLoad(
     }
 
     while (Date.now() - start < timeoutMs) {
+      options.signal?.throwIfAborted()
       let href = ''
       try {
         const res = await session.send<{ result?: { value?: { readyState?: string; href?: string } } }>('Runtime.evaluate', {
@@ -146,9 +149,11 @@ export async function waitForPageLoad(
   }
 }
 
+export class WaitTimeoutError extends Error {}
+
 export async function waitForCondition<T>(
   check: () => Promise<T | null | undefined | false>,
-  options: { timeoutMs?: number; intervalMs?: number; description?: string } = {},
+  options: { timeoutMs?: number; intervalMs?: number; description?: string; signal?: AbortSignal } = {},
 ): Promise<T> {
   const timeoutMs = options.timeoutMs ?? 10_000
   const intervalMs = options.intervalMs ?? 100
@@ -158,6 +163,7 @@ export async function waitForCondition<T>(
   const CHECK_TIMEOUT = Symbol('check-timeout')
   let attempt = 0
   while (true) {
+    options.signal?.throwIfAborted()
     const beforeCheckRemaining = deadline - Date.now()
     if (attempt > 0 && beforeCheckRemaining <= 0) break
     attempt++
@@ -176,6 +182,7 @@ export async function waitForCondition<T>(
       if (value) return value
       lastError = undefined
     } catch (err) {
+      if (err instanceof SnapshotRefError) throw err
       lastError = err
     } finally {
       if (checkTimer) clearTimeout(checkTimer)
@@ -187,7 +194,7 @@ export async function waitForCondition<T>(
 
   const desc = options.description ?? 'condition'
   const extra = lastError instanceof Error ? ` (last error: ${lastError.message})` : ''
-  throw new Error(`Timed out after ${timeoutMs}ms waiting for ${desc}${extra}`)
+  throw new WaitTimeoutError(`Timed out after ${timeoutMs}ms waiting for ${desc}${extra}`, { cause: lastError })
 }
 
 export type WaitSelectorState = 'visible' | 'hidden' | 'attached' | 'detached'
@@ -195,7 +202,8 @@ export type WaitSelectorState = 'visible' | 'hidden' | 'attached' | 'detached'
 export async function waitForSelector(
   session: TabCDPSession,
   selector: string,
-  options: { visible?: boolean; state?: WaitSelectorState; timeoutMs?: number; frame?: string } = {},
+  options: { visible?: boolean; state?: WaitSelectorState; timeoutMs?: number; frame?: string; signal?: AbortSignal } = {},
+  snapshots?: SnapshotEngine,
 ): Promise<boolean> {
   const state: WaitSelectorState = options.state ?? (options.visible === false ? 'attached' : 'visible')
   return await waitForCondition(
@@ -207,20 +215,22 @@ export async function waitForSelector(
       const visibilityMode = state === 'visible' || state === 'hidden' ? 'visible-only' : 'any'
       const count = await countLocatorMatches(session, selector, {
         visibilityMode,
+        snapshots,
+        frameId: frameCtx?.frameId,
         sessionId: frameCtx?.sessionId,
         contextId: frameCtx?.contextId,
       })
       if (state === 'visible' || state === 'attached') return count > 0
       return count === 0
     },
-    { timeoutMs: options.timeoutMs ?? 10_000, description: `selector "${selector}" (${state})` },
+    { timeoutMs: options.timeoutMs ?? 10_000, signal: options.signal, description: `selector "${selector}" (${state})` },
   )
 }
 
 export async function waitForText(
   session: TabCDPSession,
   text: string | RegExp,
-  options: { timeoutMs?: number; frame?: string; gone?: boolean } = {},
+  options: { timeoutMs?: number; frame?: string; gone?: boolean; signal?: AbortSignal } = {},
 ): Promise<boolean> {
   const isRegex = text instanceof RegExp
   const source = isRegex ? text.source : text
@@ -231,10 +241,35 @@ export async function waitForText(
       if (options.frame && !frameCtx) return false
       const evalParams: Record<string, unknown> = {
         expression: `(() => {
-          const body = document.body?.innerText || '';
-          return ${isRegex}
-            ? new RegExp(${JSON.stringify(source)}, ${JSON.stringify(flags)}).test(body)
-            : body.includes(${JSON.stringify(source)});
+          if (!document.body) return null;
+          const matches = (value) => ${isRegex}
+            ? new RegExp(${JSON.stringify(source)}, ${JSON.stringify(flags)}).test(value)
+            : value.includes(${JSON.stringify(source)});
+          if (matches(document.body.innerText)) return true;
+          // innerText excludes open shadow trees. Check rendered children in each root
+          // without entering frames or matching text from a closed dialog.
+          const roots = [document];
+          for (const root of roots) {
+            for (const host of root.querySelectorAll('*')) {
+              const shadow = host.shadowRoot;
+              if (!shadow) continue;
+              roots.push(shadow);
+              const children = Array.from(shadow.childNodes);
+              for (const child of children) {
+                if (child.nodeType === Node.TEXT_NODE) {
+                  const range = document.createRange();
+                  range.selectNodeContents(child);
+                  if (range.getClientRects().length && getComputedStyle(host).visibility === 'visible' && matches(child.data)) return true;
+                } else if (child.nodeType === Node.ELEMENT_NODE) {
+                  const style = getComputedStyle(child);
+                  if (style.display === 'contents') children.push(...child.childNodes);
+                  else if (style.visibility === 'visible' && child.getClientRects().length &&
+                    typeof child.innerText === 'string' && matches(child.innerText)) return true;
+                }
+              }
+            }
+          }
+          return false;
         })()`,
         returnByValue: true,
       }
@@ -251,6 +286,7 @@ export async function waitForText(
     },
     {
       timeoutMs: options.timeoutMs ?? 10_000,
+      signal: options.signal,
       description: `text "${String(text)}"${options.gone ? ' to disappear' : ''}`,
     },
   )
@@ -259,7 +295,7 @@ export async function waitForText(
 export async function waitForUrl(
   session: TabCDPSession,
   pattern: string | RegExp,
-  options: { timeoutMs?: number; pollIntervalMs?: number } = {},
+  options: { timeoutMs?: number; pollIntervalMs?: number; signal?: AbortSignal } = {},
 ): Promise<string> {
   const matcher =
     pattern instanceof RegExp
@@ -290,6 +326,7 @@ export async function waitForUrl(
     {
       timeoutMs: options.timeoutMs ?? 15_000,
       intervalMs: options.pollIntervalMs ?? 100,
+      signal: options.signal,
       description: `URL matching ${String(pattern)}`,
     },
   )
@@ -298,7 +335,7 @@ export async function waitForUrl(
 export async function waitForFunction<T = unknown>(
   session: TabCDPSession,
   expression: string,
-  options: { timeoutMs?: number; pollIntervalMs?: number; frame?: string } = {},
+  options: { timeoutMs?: number; pollIntervalMs?: number; frame?: string; signal?: AbortSignal } = {},
 ): Promise<T> {
   const wrapped = expression.trim().startsWith('(') || expression.includes('=>') || expression.trim().startsWith('function')
     ? `(() => { const __fn = (${expression}); return typeof __fn === 'function' ? __fn() : __fn; })()`
@@ -328,6 +365,7 @@ export async function waitForFunction<T = unknown>(
     {
       timeoutMs: options.timeoutMs ?? 10_000,
       intervalMs: options.pollIntervalMs ?? 120,
+      signal: options.signal,
       description: `function "${expression.slice(0, 60)}"`,
     },
   )

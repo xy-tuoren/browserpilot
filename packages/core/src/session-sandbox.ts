@@ -675,7 +675,7 @@ export async function executeInSessionSandbox(
       },
       waitForSelector: async (selector: string, opts?: { tab?: BrowserPilotTab; state?: WaitSelectorState; visible?: boolean; timeoutMs?: number; frame?: string }) => {
         const t = await getTab(opts?.tab)
-        return await waitForSelector(t.session, selector, opts)
+        return await waitForSelector(t.session, selector, opts, t.snapshots)
       },
       waitForText: async (text: string | RegExp, opts?: { tab?: BrowserPilotTab; timeoutMs?: number; frame?: string; gone?: boolean }) => {
         const t = await getTab(opts?.tab)

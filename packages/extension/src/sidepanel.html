@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <title>BrowserPilot 助手</title>
   <link rel="stylesheet" href="sidepanel.css" />
+  <link rel="stylesheet" href="flows.css" />
 </head>
 <body>
   <div class="chrome-top">
@@ -36,6 +37,7 @@
       <button id="tab-workflows" class="tab-btn" type="button"><span id="lbl-tab-workflows" class="tab-label">快捷流</span></button>
       <button id="tab-security" class="tab-btn" type="button"><span id="lbl-tab-security" class="tab-label">设置</span></button>
     </nav>
+    <div id="wf-run-strip"></div>
   </div>
 
   <main id="sp-main" class="chat-mode">
@@ -116,6 +118,7 @@
     </section>
 
     <section id="tabs-section" style="display:none">
+      <div id="wf-history"></div>
       <div class="section-head">
         <h2 id="tabs-heading">当前受控标签页</h2>
         <button id="sp-organize-tabs" class="fmt-btn" type="button">整理标签</button>
@@ -140,7 +143,7 @@
       </div>
 
       <div id="wf-shortcuts-pane">
-        <div id="wf-shortcuts-list" class="muted"></div>
+        <div id="wf-shortcuts-list"></div>
       </div>
 
       <div id="wf-record-pane" style="display:none">
@@ -149,6 +152,7 @@
           <button id="rec-assert" type="button">+ 断言</button>
           <button id="rec-clear" type="button">清空</button>
         </div>
+        <div id="rec-error" class="form-error" role="alert"></div>
         <div id="rec-step-actions" class="rec-export-bar" style="display:none">
           <button id="rec-save-sc" class="fmt-btn" type="button">存为快捷流</button>
           <button id="rec-export" class="fmt-btn" type="button">导出 flow.json</button>

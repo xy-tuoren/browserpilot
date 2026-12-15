@@ -18,9 +18,9 @@ import { runReplayCommand } from './cli/replay.js'
 import { runDoctorCommand, runSetupCommand } from './cli/setup-doctor.js'
 import { runTrustCommand } from './cli/trust.js'
 import { startMcpServer } from './mcp.js'
-import { BROWSERPILOT_SKILL_DOC } from './skill-doc.js'
+import { BROWSERPILOT_SKILL_DOC, getSkillDirectory, readSkillFile } from './skill-doc.js'
 
-async function main(): Promise<void> {
+async function main(): Promise<'keep-alive' | void> {
   const { positional, flags } = parseFlags(process.argv.slice(2))
   const cmd = positional[0]
 
@@ -35,7 +35,9 @@ async function main(): Promise<void> {
   }
 
   if (cmd === 'skill') {
-    console.log(BROWSERPILOT_SKILL_DOC)
+    if (flags.path) console.log(getSkillDirectory())
+    else if (flags.reference || flags.raw) process.stdout.write(readSkillFile(flags.reference ? 'REFERENCE.md' : 'SKILL.md'))
+    else process.stdout.write(BROWSERPILOT_SKILL_DOC)
     return
   }
 
@@ -50,13 +52,13 @@ async function main(): Promise<void> {
       if (!targetId) throw new Error('Usage: browserpilot agents test <agentId>')
       const client = await DaemonClient.connectOrStart()
       const res = await client.testAgent(targetId)
+      if (!res.ok) process.exitCode = 1
       if (flags.json) {
         console.log(JSON.stringify(res, null, 2))
       } else if (res.ok) {
         console.log(`✓ ${res.name} [${res.protocol}] ready (${res.durationMs}ms): ${res.detail || res.resolvedPath}`)
       } else {
         console.error(`✕ ${res.name} [${res.protocol}] failed (${res.durationMs}ms): ${res.error}`)
-        process.exitCode = 1
       }
       return
     }
@@ -86,7 +88,7 @@ async function main(): Promise<void> {
       httpPort: httpMode && typeof flags.port === 'string' ? Number(flags.port) : undefined,
       httpToken: httpMode && typeof flags.token === 'string' ? flags.token : undefined,
     })
-    return
+    return 'keep-alive'
   }
 
   if (cmd === 'setup') {
@@ -105,8 +107,9 @@ async function main(): Promise<void> {
   }
 
   if (cmd === 'daemon') {
-    await runDaemonCommand(positional[1] || 'status', flags, positional[2])
-    return
+    const sub = positional[1] || 'status'
+    await runDaemonCommand(sub, flags, positional[2])
+    return sub === 'run' ? 'keep-alive' : undefined
   }
 
   if (cmd === 'launch') {
@@ -119,13 +122,13 @@ async function main(): Promise<void> {
     return
   }
 
-  if (cmd === 'run' && (flags.headless || typeof flags.cdp === 'string')) {
-    await runReplayCommand(null, positional[1], flags, {})
+  const target = resolveCliTarget(flags)
+  if (cmd === 'run' && (flags.headless || flags.cdp !== undefined)) {
+    await runReplayCommand(null, positional[1], flags, target)
     return
   }
 
   const client = await DaemonClient.connectOrStart()
-  const target = resolveCliTarget(flags)
   const { clientId, tabId, sessionId, tabGroup } = target
 
   if (cmd === 'clients') {
@@ -184,8 +187,10 @@ async function main(): Promise<void> {
         : flags.local
           ? 'auto'
           : 'browser-only'
+    const connection = tabId !== undefined && clientId === undefined ? await client.resolveTarget({ tabId }) : undefined
     await client.streamAgentChat(
       {
+        clientId: connection?.clientId ?? clientId,
         agentId: typeof flags.agent === 'string' ? flags.agent : undefined,
         prompt,
         sessionId,
@@ -197,8 +202,10 @@ async function main(): Promise<void> {
       (ev) => {
         if (ev.type === 'delta') process.stdout.write(ev.text)
         else if (ev.type === 'tool_call') process.stderr.write(`\n[tool] ${ev.name}\n`)
-        else if (ev.type === 'error') process.stderr.write(`\n[error] ${ev.message}\n`)
-        else if (ev.type === 'done') process.stdout.write('\n')
+        else if (ev.type === 'error') {
+          process.stderr.write(`\n[error] ${ev.message}\n`)
+          process.exitCode = 1
+        } else if (ev.type === 'done') process.stdout.write('\n')
       },
     )
     return
@@ -207,7 +214,19 @@ async function main(): Promise<void> {
   await runDirectToolShortcutCommand(client, cmd, positional, flags, target)
 }
 
-void main().catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err))
-  process.exit(1)
-})
+void main()
+  .then((mode) => {
+    if (mode === 'keep-alive') return
+    // Explicitly exit after one-shot CLI commands so Undici HTTP keep-alive sockets
+    // and Windows IOCP/stdio handles never keep the CLI process hanging.
+    const code = typeof process.exitCode === 'number' ? process.exitCode : 0
+    process.stdout.write('', () => {
+      process.stderr.write('', () => {
+        process.exit(code)
+      })
+    })
+  })
+  .catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err))
+    process.exit(1)
+  })

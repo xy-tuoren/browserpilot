@@ -351,13 +351,36 @@ describe('@browserpilot/protocol', () => {
       expect(compressed[1].value).toBe('a@b.com')
 
       const compiled = compileRecordingArtifacts(compressed, 450)
+      expect(compiled.batchSteps.slice(2)).toEqual([
+        { action: 'check', target: '#agree' },
+        { action: 'dblclick', target: '#row-1' },
+        { action: 'assert_text', target: '#status', value: 'Saved' },
+      ])
       expect(compiled.playwrightScript).toContain('await page.getByPlaceholder("Email").fill("a@b.com");')
       expect(compiled.playwrightScript).toContain('await page.locator("#agree").check();')
       expect(compiled.playwrightScript).toContain('await page.locator("#row-1").dblclick();')
       expect(compiled.playwrightScript).toContain('await expect(page.locator("#status")).toContainText("Saved");')
       expect(compiled.execScript).toContain('await t.page.check("#agree");')
-      expect(compiled.execScript).toContain('await waitForText("Saved", { tab: t });')
+      expect(compiled.execScript).toContain('await t.locator("#status").assert("text", "Saved");')
       expect(compiled.skillMarkdown).toContain('## Playwright Test')
+    })
+
+    it('preserves assertions, idempotent toggles and scroll direction in batch JSON', () => {
+      const rec = { timestamp: 1, url: 'https://app.example.com' }
+      const { batchSteps } = compileRecordingArtifacts([
+        { ...rec, action: 'assert_visible', target: '#form' },
+        { ...rec, action: 'assert_value', target: '#sku', value: ' 001 ' },
+        { ...rec, action: 'assert_value', target: '#note', value: '' },
+        { ...rec, action: 'uncheck', target: '#opt-in' },
+        { ...rec, action: 'scroll', value: '-220' },
+      ], 200)
+      expect(batchSteps).toEqual([
+        { action: 'assert_visible', target: '#form' },
+        { action: 'assert_value', target: '#sku', value: ' 001 ' },
+        { action: 'assert_value', target: '#note', value: '' },
+        { action: 'uncheck', target: '#opt-in' },
+        { action: 'scroll', direction: 'up', amount: 220 },
+      ])
     })
   })
 

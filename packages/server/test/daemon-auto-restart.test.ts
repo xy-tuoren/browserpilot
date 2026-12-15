@@ -1,12 +1,22 @@
+import { spawn } from 'node:child_process'
+import fs from 'node:fs/promises'
 import http from 'node:http'
+import os from 'node:os'
 import type { AddressInfo } from 'node:net'
+import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BROWSERPILOT_VERSION } from '@browserpilot/protocol'
+import { resolveCrossPlatformSpawn } from '../src/agent/spawn-args.js'
 import { compareSemver, DaemonClient } from '../src/client.js'
 import { detectSystemLocale } from '../src/cli/locale.js'
 import { reconcileRunningDaemonForSetup } from '../src/cli/setup-doctor.js'
 import type { DaemonConfigFile } from '../src/config.js'
-import { buildNativeHostWrapperScript } from '../src/native-install.js'
+import {
+  buildNativeHostWrapperScript,
+  buildSetupAllowedExtensionIds,
+  CHROME_WEB_STORE_EXTENSION_ID,
+  installNativeHost,
+} from '../src/native-install.js'
 
 const TEST_CFG: DaemonConfigFile = { host: '127.0.0.1', port: 19999, token: 'test-token' }
 
@@ -337,8 +347,112 @@ describe('stale daemon auto-restart on setup and idle connectOrStart', () => {
       true,
     )
     expect(/[^\x00-\x7F]/.test(winCjk)).toBe(false)
-    expect(winCjk).toContain('chcp 65001 >nul 2>&1')
+    expect(winCjk).not.toContain('chcp 65001')
     expect(winCjk).toContain('\\u6211')
     expect(winCjk).toContain('pathToFileURL')
+
+    const winCjkNode = buildNativeHostWrapperScript(
+      'C:\\Users\\我\\nvm\\node.exe',
+      'C:\\Users\\我\\AppData\\Roaming\\npm\\node_modules\\browserpilot-cdp\\dist\\native-host.js',
+      true,
+    )
+    expect(winCjkNode).toContain('chcp 65001 >nul 2>&1')
+    expect(winCjkNode).toContain('\\u6211')
+  })
+
+  it('unwraps Windows npm .cmd shims directly to node.exe and falls back to cmd.exe for custom batch scripts', () => {
+    const npmShim = `@ECHO off\r\n"%_prog%" "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*\r\n`
+    const unwrapped = resolveCrossPlatformSpawn(
+      'C:\\Users\\我\\AppData\\Roaming\\npm\\claude.cmd',
+      ['-p', 'hello & world | 中文'],
+      {
+        platform: 'win32',
+        nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+        readFile: () => npmShim,
+      },
+    )
+    expect(unwrapped.command).toBe('C:\\Program Files\\nodejs\\node.exe')
+    expect(unwrapped.args).toEqual([
+      'C:\\Users\\我\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js',
+      '-p',
+      'hello & world | 中文',
+    ])
+
+    const customBatch = resolveCrossPlatformSpawn('C:\\Tools\\custom-agent.cmd', ['--flag'], {
+      platform: 'win32',
+      readFile: () => '@echo off\r\nmy-agent.exe %*\r\n',
+    })
+    expect(customBatch.command.toLowerCase()).toContain('cmd.exe')
+    expect(customBatch.args.slice(0, 4)).toEqual(['/d', '/s', '/c', 'C:\\Tools\\custom-agent.cmd'])
+
+    const posix = resolveCrossPlatformSpawn('/usr/local/bin/claude', ['-p', 'hi'], { platform: 'darwin' })
+    expect(posix).toEqual({ command: '/usr/local/bin/claude', args: ['-p', 'hi'] })
+  })
+
+  it('times out DaemonClient HTTP requests cleanly instead of hanging indefinitely on stalled daemons', async () => {
+    const stalled = http.createServer(() => {
+      // Intentionally never responds to simulate a hung daemon/socket
+    })
+    await new Promise<void>((resolve) => stalled.listen(0, '127.0.0.1', resolve))
+    const port = (stalled.address() as AddressInfo).port
+    try {
+      const client = new DaemonClient({ host: '127.0.0.1', port, token: 'tok' })
+      await expect(client.health(200)).rejects.toThrow(/timed out after 200ms/i)
+    } finally {
+      stalled.closeAllConnections?.()
+      await new Promise<void>((resolve) => stalled.close(() => resolve()))
+    }
+  })
+
+  it('fails fast on browserpilot exec when invoked with an unclosed empty non-TTY stdin pipe instead of hanging', async () => {
+    const cliEntry = path.resolve(import.meta.dirname, '..', 'dist', 'cli.js')
+    const daemon = await createMockDaemonServer({ version: BROWSERPILOT_VERSION, clients: [] })
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'bp-stdin-'))
+    try {
+      await fs.writeFile(path.join(home, 'daemon.json'), JSON.stringify({
+        host: '127.0.0.1', port: daemon.port, token: daemon.token,
+      }))
+      const proc = spawn(process.execPath, [cliEntry, 'exec'], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+        env: {
+          ...process.env,
+          BROWSERPILOT_HOME: home,
+          BROWSERPILOT_DAEMON_HOST: '127.0.0.1',
+          BROWSERPILOT_DAEMON_PORT: String(daemon.port),
+          BROWSERPILOT_DAEMON_TOKEN: daemon.token,
+        },
+      })
+      // Deliberately keep proc.stdin OPEN (never call end()) to mimic Windows/Agent non-TTY runners
+      let stderr = ''
+      proc.stderr.on('data', (c: Buffer) => {
+        stderr += c.toString('utf8')
+      })
+      const started = Date.now()
+      const exitCode = await new Promise<number | null>((resolve, reject) => {
+        const guard = setTimeout(() => {
+          proc.kill('SIGKILL')
+          reject(new Error('browserpilot exec hung on unclosed empty stdin pipe'))
+        }, 6_000)
+        proc.once('exit', (code) => {
+          clearTimeout(guard)
+          resolve(code)
+        })
+      })
+      expect(exitCode).toBe(1)
+      expect(stderr).toContain('Provide code with -e')
+      expect(Date.now() - started).toBeLessThan(5_000)
+    } finally {
+      await daemon.close()
+      await fs.rm(home, { recursive: true, force: true })
+    }
+  })
+
+  it('always includes the official Chrome Web Store extension ID in setup Native Messaging allowed_origins', async () => {
+    const ids = buildSetupAllowedExtensionIds(['  abcdefghijklmnopabcdefghijklmnop  ', '', CHROME_WEB_STORE_EXTENSION_ID])
+    expect(ids).toEqual([CHROME_WEB_STORE_EXTENSION_ID, 'abcdefghijklmnopabcdefghijklmnop'])
+    const dry = await installNativeHost({ extensionIds: ids, dryRun: true })
+    expect(dry.manifestJson.allowed_origins).toContain(`chrome-extension://${CHROME_WEB_STORE_EXTENSION_ID}/`)
+    expect(dry.manifestJson.allowed_origins).toContain('chrome-extension://abcdefghijklmnopabcdefghijklmnop/')
   })
 })

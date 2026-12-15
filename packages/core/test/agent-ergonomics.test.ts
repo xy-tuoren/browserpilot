@@ -1,28 +1,19 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { TabCDPSession } from '../src/cdp-client.js'
 import { resolveElement } from '../src/page/actionability.js'
 import { serializeEvaluateExpression } from '../src/page/context.js'
 import { SessionManager } from '../src/session-manager.js'
 import { buildScopeSelectors, SnapshotEngine } from '../src/snapshot.js'
+import { waitForSelector } from '../src/wait.js'
 import { DirectCDPTransport } from '../src/transport.js'
 
-const chromeCandidates = [
-  process.env.BROWSERPILOT_CHROME_BIN,
-  path.join(
-    os.homedir(),
-    'Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
-  ),
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-].filter(Boolean) as string[]
+const chromeBin = findTestChrome()
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -58,6 +49,16 @@ describe('agent ergonomics unit checks', () => {
     expect(buildScopeSelectors('#content .card')).toEqual(['#content .card'])
   })
 
+  it.each(['hidden', 'detached'] as const)('requires a successful observation to confirm %s', async (state) => {
+    const send = vi.fn().mockRejectedValueOnce(new Error('Execution context was destroyed'))
+      .mockResolvedValueOnce({ exceptionDetails: { text: 'Document changed' } })
+      .mockResolvedValue({ result: { value: 0 } })
+    const session = { tabId: 3, send } as unknown as TabCDPSession
+    await expect(waitForSelector(session, '#busy', { state, timeoutMs: 0 })).rejects.toThrow(/timed out/i)
+    await expect(waitForSelector(session, '#busy', { state, timeoutMs: 0 })).rejects.toThrow(/timed out/i)
+    await expect(waitForSelector(session, '#busy', { state, timeoutMs: 0 })).resolves.toBe(true)
+  })
+
   it('trims snapshot refs in getRef so whitespace-padded valid refs still resolve', () => {
     const engine = new SnapshotEngine()
     const ref = engine.registerRef(42, { backendDOMNodeId: 101, role: 'button', name: 'Save' })
@@ -65,6 +66,8 @@ describe('agent ergonomics unit checks', () => {
     expect(engine.getRef(42, ` ${ref} `)?.backendDOMNodeId).toBe(101)
     expect(engine.getRef(42, ` @${ref} `)?.backendDOMNodeId).toBe(101)
     expect(engine.getRef(42, ` aria-ref=${ref} `)?.backendDOMNodeId).toBe(101)
+    expect(engine.getRef(42, `[${ref}]`)?.backendDOMNodeId).toBe(101)
+    expect(engine.getRef(42, 'constructor')).toBeUndefined()
   })
 
   it('resolveElement fails immediately on unknown/expired snapshot refs instead of waiting 8s', async () => {
@@ -86,7 +89,7 @@ describe('agent ergonomics unit checks', () => {
   })
 })
 
-describe('agent ergonomics headless Chrome integration', () => {
+describe.skipIf(!chromeBin)('agent ergonomics headless Chrome integration', () => {
   let chrome: ChildProcess | undefined
   let profile: string | undefined
   let server: http.Server | undefined
@@ -95,14 +98,6 @@ describe('agent ergonomics headless Chrome integration', () => {
   let origin = ''
 
   beforeAll(async () => {
-    let executable: string | undefined
-    for (const candidate of chromeCandidates) {
-      if (await fs.access(candidate).then(() => true, () => false)) {
-        executable = candidate
-        break
-      }
-    }
-    if (!executable) return
 
     server = http.createServer((req, res) => {
       res.setHeader('Content-Type', 'text/html; charset=utf-8')
@@ -137,14 +132,10 @@ describe('agent ergonomics headless Chrome integration', () => {
     origin = `http://127.0.0.1:${port}`
 
     profile = await fs.mkdtemp(path.join(os.tmpdir(), 'browserpilot-ergonomics-'))
-    chrome = spawn(
-      executable,
+    chrome = spawnTestChrome(
+      chromeBin,
       [
-        '--headless=new',
         '--no-sandbox',
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--disable-background-networking',
         '--window-size=1200,800',
         '--remote-debugging-port=0',
         `--user-data-dir=${profile}`,
@@ -165,18 +156,10 @@ describe('agent ergonomics headless Chrome integration', () => {
     manager = new SessionManager(transport)
   }, 20_000)
 
-  beforeEach((context) => {
-    if (!manager) context.skip()
-  })
-
   afterAll(async () => {
     manager?.dispose()
     await transport?.close()
-    if (chrome && chrome.exitCode === null) {
-      const exited = new Promise<void>((resolve) => chrome!.once('exit', () => resolve()))
-      chrome.kill('SIGTERM')
-      await Promise.race([exited, delay(2_000)])
-    }
+    await stopTestChrome(chrome)
     if (server) await new Promise<void>((resolve) => server!.close(() => resolve()))
     if (profile) await fs.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {})
   })

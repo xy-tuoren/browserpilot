@@ -106,6 +106,8 @@ export interface AgentActiveTabContext {
 }
 
 export interface AgentChatRequest {
+  /** Browser connection for this turn. The daemon resolves selectors to a stable connection ID. */
+  clientId?: string
   /** Adapter ID from GET /api/agents (defaults to highest-priority available agent) */
   agentId?: string
   /** User message or instruction */

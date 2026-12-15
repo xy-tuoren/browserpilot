@@ -4,13 +4,20 @@ import type {
   AgentPermissionDecision,
   AgentStreamEvent,
   DetectedAgentInfo,
+  ExtensionLanguage,
+  ResolvedBrowserTarget,
+  ShortcutStreamEvent,
 } from '@browserpilot/protocol'
+import { readAgentEventStream, readShortcutEventStream } from '@browserpilot/protocol'
+import { MESSAGES } from '../i18n.js'
 
 export interface DaemonConnectionInfo {
   httpUrl: string
   token: string
   version?: string
   clientId?: string
+  browser?: string
+  profile?: string
 }
 
 export function safeSendMessage<T = unknown>(message: unknown): Promise<T | null> {
@@ -29,11 +36,17 @@ export async function getActiveTabContext(): Promise<AgentActiveTabContext | nul
   return await safeSendMessage<AgentActiveTabContext>({ type: 'browserpilot:get-active-tab-context' })
 }
 
+export class DaemonHttpError extends Error {
+  constructor(readonly status: number, message?: string) {
+    super(message || 'HTTP ' + status)
+  }
+}
+
 export async function daemonFetchJson<T>(
   route: string,
-  init: { method?: string; body?: unknown; keepalive?: boolean } = {},
+  init: { method?: string; body?: unknown; keepalive?: boolean; connection?: DaemonConnectionInfo } = {},
 ): Promise<T> {
-  const conn = await getDaemonConnection()
+  const conn = init.connection ?? await getDaemonConnection()
   if (!conn) throw new Error('BrowserPilot local daemon is offline')
   const res = await fetch(`${conn.httpUrl}${route}`, {
     method: init.method ?? 'GET',
@@ -44,11 +57,56 @@ export async function daemonFetchJson<T>(
     body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
     keepalive: init.keepalive,
   })
-  const data = (await res.json()) as T & { error?: string }
   if (!res.ok) {
-    throw new Error(data.error || `HTTP ${res.status}`)
+    const data = await res.json().catch(() => null) as { error?: string } | null
+    throw new DaemonHttpError(res.status, data?.error)
   }
-  return data
+  return await res.json() as T
+}
+
+export type PanelShortcutResult = Extract<ShortcutStreamEvent, { type: 'finish' }> |
+  { type: 'legacy'; status: 'done' | 'failed'; output: string }
+export type PanelRunMode = { kind: 'run' | 'step' } | { kind: 'recheck'; index: number }
+
+/** Never resend this request, including when a daemon returns the older JSON response. */
+export async function runPanelShortcut(
+  request: ResolvedBrowserTarget & { name: string; revision?: string; pageDigest?: string; mode: PanelRunMode; demo?: boolean },
+  connection: DaemonConnectionInfo,
+  lang: ExtensionLanguage,
+  onProgress: (event: Exclude<ShortcutStreamEvent, { type: 'finish' }>) => void,
+): Promise<PanelShortcutResult> {
+  const t = MESSAGES[lang]
+  const { mode, demo, ...body } = request
+  const res = await fetch(connection.httpUrl + (demo ? '/api/demo/' : '/api/shortcuts/') + mode.kind, {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + connection.token,
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    },
+    body: JSON.stringify(mode.kind === 'recheck' ? { ...body, index: mode.index } : body),
+  })
+  if (res.ok && res.headers.get('content-type')?.startsWith('text/event-stream') && res.body) {
+    return readShortcutEventStream(res.body.getReader(), onProgress, t.wfUnknown)
+  }
+
+  const response = await res.json() as {
+    ok?: boolean
+    reason?: string
+    result?: { content?: Array<{ text?: string }>; isError?: boolean }
+  }
+  if (res.status === 409 && response?.reason === 'busy') {
+    return { type: 'legacy', status: 'failed', output: lang === 'zh' ? '此页面已有快捷流在运行。' : 'A flow is already running on this tab.' }
+  }
+  if (res.status >= 400 && res.status < 500) return { type: 'legacy', status: 'failed', output: t.wfTargetMissing }
+  if (demo) throw new Error(t.wfUnknown)
+  const content = response?.result?.content
+  const output = Array.isArray(content) ? content.map((item) => item?.text).filter(Boolean).join('\n') : ''
+  if (response?.ok === false || response?.result?.isError) {
+    return { type: 'legacy', status: 'failed', output: output ? t.wfRunFailed + ' · ' + output : t.wfRunFailed }
+  }
+  if (!res.ok || response?.ok !== true || !Array.isArray(content) || !content.length) throw new Error(t.wfUnknown)
+  return { type: 'legacy', status: 'done', output: output || t.wfRanOk }
 }
 
 export async function fetchDetectedAgents(): Promise<DetectedAgentInfo[]> {
@@ -68,9 +126,11 @@ export async function streamDaemonChat(
   req: AgentChatRequest,
   onEvent: (event: AgentStreamEvent) => void,
   signal: AbortSignal,
+  lang: ExtensionLanguage = 'zh',
 ): Promise<void> {
   const conn = await getDaemonConnection()
-  if (!conn) throw new Error('BrowserPilot local daemon is offline')
+  const t = MESSAGES[lang]
+  if (!conn?.clientId || req.activeTab?.tabId === undefined) throw new Error(t.wfTargetMissing)
 
   const res = await fetch(`${conn.httpUrl}/api/agent/chat`, {
     method: 'POST',
@@ -78,8 +138,11 @@ export async function streamDaemonChat(
       Authorization: `Bearer ${conn.token}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify(req),
+    body: JSON.stringify({ ...req, clientId: conn.clientId }),
     signal,
+  }).catch((err) => {
+    if (signal.aborted) throw err
+    throw new Error(t.wfUnknown, { cause: err })
   })
   if (!res.ok || !res.body) {
     let errText = `HTTP ${res.status}`
@@ -90,28 +153,5 @@ export async function streamDaemonChat(
     throw new Error(errText)
   }
 
-  const reader = res.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-
-  try {
-    while (true) {
-      const { value, done } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const chunks = buffer.split('\n\n')
-      buffer = chunks.pop() ?? ''
-      for (const chunk of chunks) {
-        const dataLine = chunk.split('\n').find((l) => l.startsWith('data:'))
-        if (!dataLine) continue
-        try {
-          onEvent(JSON.parse(dataLine.slice(5).trim()) as AgentStreamEvent)
-        } catch {}
-      }
-    }
-  } finally {
-    try {
-      reader.releaseLock()
-    } catch {}
-  }
+  await readAgentEventStream(res.body.getReader(), onEvent, t.wfUnknown)
 }

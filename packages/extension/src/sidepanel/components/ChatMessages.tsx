@@ -1,5 +1,6 @@
 import { render } from 'preact'
 import { useRef, useState } from 'preact/hooks'
+import { WelcomeView, type WelcomeProps } from './Welcome.js'
 import type { ExtensionLanguage } from '@browserpilot/protocol'
 import { MESSAGES } from '../../i18n.js'
 import {
@@ -11,63 +12,11 @@ import {
   type ChatToolItem,
 } from '../chat-utils.js'
 
-export interface ChatMessagesProps {
+export interface ChatMessagesProps extends WelcomeProps {
   lang: ExtensionLanguage
   messages: ChatMessage[]
-  onQuickPrompt: (prompt: string) => void
   onResolvePermission: (msg: ChatMessage, perm: ChatPermissionItem, optionId: string, label: string, allow: boolean) => void
   onSaveShortcut: (name: string, steps: Array<Record<string, unknown>>) => Promise<void>
-}
-
-function WelcomeView({ lang, onQuickPrompt }: { lang: ExtensionLanguage; onQuickPrompt: (prompt: string) => void }) {
-  const t = MESSAGES[lang]
-  const presets = [t.chatPromptSummarize, t.chatPromptDebug, t.chatPromptOrganize]
-  return (
-    <div class="chat-welcome">
-      <div class="chat-welcome-head">
-        <span class="chat-welcome-icon">
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <circle cx="12" cy="12" r="9" />
-            <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />
-          </svg>
-        </span>
-        <div class="chat-welcome-title">{t.chatWelcomeTitle}</div>
-      </div>
-      <div class="chat-welcome-desc">{t.chatWelcomeDesc}</div>
-      <div class="chat-quick-prompts">
-        {presets.map((text, idx) => (
-          <button
-            key={idx}
-            type="button"
-            class="quick-chip"
-            data-q={String(idx)}
-            onClick={() => onQuickPrompt(text)}
-          >
-            <span>{text}</span>
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <polyline points="9 18 15 12 9 6" />
-            </svg>
-          </button>
-        ))}
-      </div>
-    </div>
-  )
 }
 
 function ToolCallRow({ tool, runningLabel }: { tool: ChatToolItem; runningLabel: string }) {
@@ -261,7 +210,9 @@ function MessageBubble({
     .filter(Boolean)
     .join(' · ')
   const showTyping = Boolean(msg.streaming && !msg.text && !msg.thinking && msg.tools.length === 0)
-  const replaySteps = !msg.streaming ? extractReplayStepsFromChatTools(msg.tools) : []
+  const completed = !msg.streaming && !msg.error && !msg.cancelled && !msg.interrupted &&
+    msg.tools.every((tool) => tool.status === 'ok')
+  const replaySteps = completed ? extractReplayStepsFromChatTools(msg.tools) : []
 
   // Keep fixed positional slots so Preact preserves <details> DOM node identity and `.open`
   // state across streaming deltas, tool updates, and completion events.
@@ -300,6 +251,9 @@ function MessageBubble({
         ) : null}
         {showTyping ? <div class="muted">…</div> : null}
         {msg.error ? <div class="detail error">{msg.error}</div> : null}
+        {msg.cancelled || msg.interrupted ? (
+          <div class="detail muted" role="status">{msg.cancelled ? t.chatCancelled : t.wfUnknown}</div>
+        ) : null}
         {replaySteps.length > 0 ? (
           <SaveShortcutRow
             lang={lang}
@@ -315,7 +269,7 @@ function MessageBubble({
 
 function ChatMessageList(props: ChatMessagesProps) {
   if (props.messages.length === 0) {
-    return <WelcomeView lang={props.lang} onQuickPrompt={props.onQuickPrompt} />
+    return <WelcomeView {...props} />
   }
   return (
     <>

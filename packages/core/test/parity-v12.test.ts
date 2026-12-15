@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
@@ -12,27 +13,7 @@ import {
   SessionManager,
 } from '../src/index.js'
 
-const CHROME_CANDIDATES = [
-  process.env.BROWSERPILOT_CHROME_BIN,
-  path.join(
-    os.homedir(),
-    'Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
-  ),
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium-browser',
-  '/usr/bin/chromium',
-].filter(Boolean) as string[]
-
-async function findChrome(): Promise<string | null> {
-  for (const bin of CHROME_CANDIDATES) {
-    try {
-      await fs.access(bin)
-      return bin
-    } catch {}
-  }
-  return null
-}
+const chromeBin = findTestChrome()
 
 async function getFreePort(): Promise<number> {
   return await new Promise((resolve, reject) => {
@@ -79,19 +60,15 @@ describe('v1.2.0 unit tests: ActionRecorder compression & Smart Demo Segments', 
   })
 })
 
-describe('v1.2.0 real Chromium E2E: Downloads, Action Recorder & Smart Idle/Audio Video Recording', () => {
+describe.skipIf(!chromeBin)('v1.2.0 real Chromium E2E: Downloads, Action Recorder & Smart Idle/Audio Video Recording', () => {
   let server: http.Server
   let baseUrl = ''
   let chromeProc: ChildProcess | null = null
   let userDataDir = ''
   let transport: DirectCDPTransport | null = null
   let manager: SessionManager | null = null
-  let available = false
 
   beforeAll(async () => {
-    const bin = await findChrome()
-    if (!bin) return
-    available = true
 
     const httpPort = await getFreePort()
     server = http.createServer((req, res) => {
@@ -148,12 +125,9 @@ describe('v1.2.0 real Chromium E2E: Downloads, Action Recorder & Smart Idle/Audi
 
     const debugPort = await getFreePort()
     userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'browserpilot-v12-e2e-'))
-    chromeProc = spawn(
-      bin,
+    chromeProc = spawnTestChrome(
+      chromeBin,
       [
-        '--headless=new',
-        '--no-first-run',
-        '--no-default-browser-check',
         '--disable-gpu',
         '--autoplay-policy=no-user-gesture-required',
         ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
@@ -179,13 +153,13 @@ describe('v1.2.0 real Chromium E2E: Downloads, Action Recorder & Smart Idle/Audi
   afterAll(async () => {
     manager?.dispose()
     await transport?.close()
-    if (chromeProc) chromeProc.kill('SIGTERM')
+    await stopTestChrome(chromeProc)
     if (server) await new Promise<void>((r) => server.close(() => r()))
     if (userDataDir) await fs.rm(userDataDir, { recursive: true, force: true }).catch(() => {})
   })
 
   it('tracks downloads to disk, records multi-step user actions across navigation, and generates smart idle-sped demo videos with audio tap', async () => {
-    if (!available || !manager) return
+    if (!manager) throw new Error('Browser fixture failed to initialize')
 
     const tab = await manager.openTab({ url: 'about:blank' })
     await tab.page.navigate(baseUrl, { waitUntil: 'load' })

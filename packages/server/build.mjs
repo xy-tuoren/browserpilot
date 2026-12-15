@@ -12,12 +12,16 @@ const distDir = path.join(serverRoot, 'dist')
 const typesDir = path.join(distDir, 'types')
 const bundledExtDir = path.join(serverRoot, 'extension')
 const sourceExtDist = path.join(repoRoot, 'packages', 'extension', 'dist')
-const skillMdPath = path.join(repoRoot, 'skills', 'browserpilot', 'SKILL.md')
+const skillDir = path.join(repoRoot, 'skills', 'browserpilot')
 
 await fs.rm(distDir, { recursive: true, force: true })
 await fs.rm(bundledExtDir, { recursive: true, force: true })
 
-const skillMdRaw = await fs.readFile(skillMdPath, 'utf8')
+const skillDest = path.join(distDir, 'skills', 'browserpilot')
+await fs.mkdir(skillDest, { recursive: true })
+for (const file of ['SKILL.md', 'REFERENCE.md']) {
+  await fs.copyFile(path.join(skillDir, file), path.join(skillDest, file))
+}
 
 // Bundle CLI, Native Messaging host, and SDK entrypoints with ESM code-splitting enabled so
 // @browserpilot/core & @browserpilot/protocol are shared once in dist/chunk-*.js instead of duplicated.
@@ -35,9 +39,6 @@ await esbuild.build({
   platform: 'node',
   target: ['node22'],
   sourcemap: process.env.BROWSERPILOT_SOURCEMAP === '1',
-  define: {
-    __BROWSERPILOT_SKILL_MD__: JSON.stringify(skillMdRaw),
-  },
   external: [
     '@modelcontextprotocol/sdk',
     '@modelcontextprotocol/sdk/*',
@@ -132,8 +133,20 @@ try {
   )
 }
 
-// Copy README & LICENSE for npmjs package page
-await fs.copyFile(path.join(repoRoot, 'README.md'), path.join(serverRoot, 'README.md'))
-await fs.copyFile(path.join(repoRoot, 'LICENSE'), path.join(serverRoot, 'LICENSE'))
+// Keep local quickstarts usable after extraction. Only development files
+// that are outside the npm package need links back to the repository.
+const { homepage } = JSON.parse(await fs.readFile(path.join(serverRoot, 'package.json'), 'utf8'))
+const { origin, pathname } = new URL(homepage)
+const repository = origin + pathname
+for (const file of ['README.md', 'README.zh-CN.md']) {
+  const doc = (await fs.readFile(path.join(repoRoot, file), 'utf8'))
+    .replaceAll('](./skills/browserpilot/', '](./dist/skills/browserpilot/')
+    .replaceAll('](./packages/', '](' + repository + '/tree/main/packages/')
+    .replaceAll('](benchmarks/', '](' + repository + '/blob/main/benchmarks/')
+  await fs.writeFile(path.join(serverRoot, file), doc)
+}
+for (const file of ['CHANGELOG.md', 'LICENSE']) {
+  await fs.copyFile(path.join(repoRoot, file), path.join(serverRoot, file))
+}
 
 console.log('Built standalone npm package browserpilot ->', distDir, '(+ types & extension/)')

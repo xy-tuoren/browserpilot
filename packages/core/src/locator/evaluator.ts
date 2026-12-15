@@ -1,5 +1,6 @@
 import { computeStableDomSelector } from '@browserpilot/protocol'
 import type { ResolvedFrameContext, TabCDPSession } from '../cdp-client.js'
+import { isSnapshotRefSyntax, SnapshotRefError, type SnapshotEngine } from '../snapshot.js'
 import { splitLocatorChain } from './parser.js'
 
 export type LocatorVisibilityMode = 'prefer-visible' | 'visible-only' | 'any'
@@ -11,6 +12,19 @@ export interface LocatorQueryResult {
   frameOffset: { x: number; y: number }
   count: number
 }
+
+// Use the same visibility predicate for locator queries and existing snapshot nodes.
+const IS_VISIBLE = `function isVisible(el) {
+  if (!el || el.nodeType !== 1) return false;
+  const tag = el.tagName?.toLowerCase();
+  if (tag === 'option') return true;
+  const win = el.ownerDocument?.defaultView || window;
+  const st = win.getComputedStyle(el);
+  if (!st || st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return false;
+  if (parseFloat(st.opacity) === 0 && tag !== 'input') return false;
+  const r = el.getBoundingClientRect();
+  return (r.width > 0 || r.height > 0) && el.getClientRects().length > 0;
+}`
 
 /**
  * Builds the in-browser evaluator expression that resolves a multi-stage locator chain.
@@ -57,17 +71,7 @@ function buildInPageChainEvaluator(
       return (text) => text.toLowerCase().includes(needle);
     }
 
-    function isVisible(el) {
-      if (!el || el.nodeType !== 1) return false;
-      const tag = el.tagName?.toLowerCase();
-      if (tag === 'option') return true;
-      const win = el.ownerDocument?.defaultView || window;
-      const st = win.getComputedStyle(el);
-      if (!st || st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return false;
-      if (parseFloat(st.opacity) === 0 && tag !== 'input') return false;
-      const r = el.getBoundingClientRect();
-      return (r.width > 0 || r.height > 0) && el.getClientRects().length > 0;
-    }
+    ${IS_VISIBLE}
 
     function dedupe(list) {
       const out = [];
@@ -541,21 +545,26 @@ async function evaluateStages(
     .catch(() => null)
   const obj = res?.result
   const miss = { count: 0, frameOffset: opts.frameOffset }
+  // Only a numeric count of zero proves absence. A navigation can invalidate either side of a frame handoff.
+  const unresolved = () => {
+    if (opts.mode === 'count') throw new Error('Unable to observe locator state in the current document')
+    return miss
+  }
   if (opts.mode === 'count' && typeof obj?.value === 'number') return { ...miss, count: obj.value }
-  if (!obj?.objectId) return miss
+  if (!obj?.objectId) return unresolved()
 
   if (obj.subtype !== 'node') {
     const handoff = await readFrameHandoff(session, obj.objectId, opts.sessionId)
-    if (!handoff || handoff.nextStage <= 0 || handoff.nextStage >= stages.length) return miss
+    if (!handoff || handoff.nextStage <= 0 || handoff.nextStage >= stages.length) return unresolved()
     let route: Pick<ResolvedFrameContext, 'sessionId' | 'contextId'> | undefined =
       session.getChildSessions().find((child) => child.targetId === handoff.frameId)
     if (!route) {
       // In-process cross-origin frames have no target of their own. Resolve the exact
       // frame ID in its owning session, never another frame with a similar URL.
       const frame = (await session.listFrames()).find((f) => f.frameId === handoff.frameId)
-      if (!frame) return miss
+      if (!frame) return unresolved()
       route = await session.resolveFrameContext(frame).catch(() => undefined)
-      if (!route) return miss
+      if (!route) return unresolved()
     }
     return await evaluateStages(session, stages.slice(handoff.nextStage), {
       ...opts,
@@ -627,15 +636,79 @@ export async function queryLocator(
   })
 }
 
+interface CountOptions {
+  visibilityMode?: LocatorVisibilityMode
+  snapshots?: SnapshotEngine
+  frameId?: string
+  sessionId?: string
+  contextId?: number
+}
+
+type LocatorSample<T> = { state: 'detached' | 'hidden' } | { state: 'visible'; value: T }
+
+/** Read the property and visibility in the same evaluation on the same node. No scrolling or focus. */
+export async function sampleLocator<T>(
+  session: TabCDPSession,
+  selector: string,
+  options: CountOptions,
+  read = 'function() { return true }',
+): Promise<LocatorSample<T>> {
+  const { snapshots } = options
+  const isRef = isSnapshotRefSyntax(selector)
+  const ref = isRef ? snapshots?.getRef(session.tabId, selector) : undefined
+  if (isRef && !ref) throw new SnapshotRefError(`Unknown or expired snapshot ref "${selector}". Take a fresh snapshot to get updated refs.`)
+  if (ref && options.frameId && (ref.frameId !== options.frameId || ref.sessionId !== options.sessionId)) {
+    throw new SnapshotRefError('Snapshot ref belongs to a different frame. Take a fresh snapshot in the selected frame.')
+  }
+  const checkDocument = ref && snapshots?.observeDocument(session.tabId)
+  let sessionId = ref?.sessionId
+  let objectId: string | undefined
+  try {
+    if (ref) {
+      try {
+        const node = await session.send<{ object?: { objectId?: string } }>(
+          'DOM.resolveNode', { backendNodeId: ref.backendDOMNodeId }, { sessionId },
+        )
+        objectId = node.object?.objectId
+      } catch (error) {
+        // A removed node may have been collected. Lost sessions are not evidence of removal.
+        if (error instanceof Error && /No node with given id|Could not find node with given id/i.test(error.message)) {
+          return { state: 'detached' }
+        }
+        throw error
+      }
+      if (!objectId) throw new SnapshotRefError('Cannot resolve snapshot ref. Take a fresh snapshot.')
+    } else {
+      const hit = await queryLocator(session, selector, { ...options, visibilityMode: 'visible-only', skipMetaRead: true })
+      if (!hit.objectId) return { state: 'detached' }
+      objectId = hit.objectId
+      sessionId = hit.sessionId
+    }
+    const result = await session.send<{ result?: { value?: LocatorSample<T> } }>('Runtime.callFunctionOn', {
+      objectId, returnByValue: true,
+      functionDeclaration: `function() { ${IS_VISIBLE}
+        if (!this.isConnected) return { state: 'detached' };
+        if (!isVisible(this)) return { state: 'hidden' };
+        return { state: 'visible', value: (${read}).call(this) };
+      }`,
+    }, { sessionId })
+    if (!result.result?.value) throw new Error('Could not check element state')
+    return result.result.value
+  } finally {
+    if (objectId) void session.send('Runtime.releaseObject', { objectId }, { sessionId }).catch(() => {})
+    checkDocument?.()
+  }
+}
+
 export async function countLocatorMatches(
   session: TabCDPSession,
   rawSelector: string,
-  options: {
-    visibilityMode?: LocatorVisibilityMode
-    sessionId?: string
-    contextId?: number
-  } = {},
+  options: CountOptions = {},
 ): Promise<number> {
+  if (isSnapshotRefSyntax(rawSelector)) {
+    const { state } = await sampleLocator(session, rawSelector, options)
+    return Number(state === 'visible' || (state === 'hidden' && options.visibilityMode !== 'visible-only'))
+  }
   const stages = splitLocatorChain(rawSelector)
   if (!stages.length) return 0
   const result = await evaluateStages(session, stages, {

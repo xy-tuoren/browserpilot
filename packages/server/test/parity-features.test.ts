@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
@@ -12,26 +13,7 @@ import {
   type ToolRuntimeContext,
 } from '../src/index.js'
 
-const CHROME_CANDIDATES = [
-  process.env.BROWSERPILOT_CHROME_BIN,
-  path.join(
-    os.homedir(),
-    'Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
-  ),
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-].filter(Boolean) as string[]
-
-async function findChrome(): Promise<string | null> {
-  for (const bin of CHROME_CANDIDATES) {
-    try {
-      await fs.access(bin)
-      return bin
-    } catch {}
-  }
-  return null
-}
+const chromeBin = findTestChrome()
 
 async function getFreePort(): Promise<number> {
   return await new Promise((resolve, reject) => {
@@ -81,17 +63,13 @@ describe('@browserpilot/server parity features: shortcuts, scheduler, local site
     await new Promise<void>((r) => httpServer.listen(port, '127.0.0.1', r))
     baseUrl = `http://127.0.0.1:${port}`
 
-    const chromeBin = await findChrome()
     if (!chromeBin) return
 
     const cdpPort = await getFreePort()
     chromeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bp-srv-parity-chrome-'))
-    chromeProc = spawn(
+    chromeProc = spawnTestChrome(
       chromeBin,
       [
-        '--headless=new',
-        '--no-first-run',
-        '--no-default-browser-check',
         '--disable-gpu',
         ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
         `--remote-debugging-port=${cdpPort}`,
@@ -132,7 +110,7 @@ describe('@browserpilot/server parity features: shortcuts, scheduler, local site
 
     manager?.dispose()
     await transport?.close()
-    if (chromeProc) chromeProc.kill('SIGTERM')
+    await stopTestChrome(chromeProc)
     if (httpServer) await new Promise<void>((r) => httpServer.close(() => r()))
     if (chromeDir) await fs.rm(chromeDir, { recursive: true, force: true }).catch(() => {})
     if (fakeHome) await fs.rm(fakeHome, { recursive: true, force: true }).catch(() => {})
@@ -177,8 +155,8 @@ describe('@browserpilot/server parity features: shortcuts, scheduler, local site
     expect(afterDel.content[0].text).toContain('no site memories')
   })
 
-  it('executes saved shortcuts, Daemon schedules (HTTP API + headless run_now), Trust-This-Site persistence, and MCP find/gif/tabs_context', async () => {
-    if (!runtimeCtx || !manager) return
+  it.skipIf(!chromeBin)('executes saved shortcuts, Daemon schedules (HTTP API + headless run_now), Trust-This-Site persistence, and MCP find/gif/tabs_context', async () => {
+    if (!runtimeCtx || !manager) throw new Error('Browser fixture failed to initialize')
 
     const tab = await manager.openTab({ url: baseUrl })
     await tab.page.navigate(baseUrl, { waitUntil: 'load' })

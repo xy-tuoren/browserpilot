@@ -5,7 +5,7 @@ let codegenActive = false
 let codegenAssertMode = false
 let codegenBound = false
 const pendingCodegenInputs = new Map<Element, ReturnType<typeof setTimeout>>()
-const lastCodegenEmittedValue = new WeakMap<Element, string>()
+let lastCodegenEmittedValue = new WeakMap<Element, string>()
 
 function isElementNode(raw: unknown): raw is Element {
   return Boolean(raw && typeof raw === 'object' && (raw as Node).nodeType === 1)
@@ -80,7 +80,9 @@ function bindDocumentListeners(doc: Document): void {
         const sel = computeStableDomSelector(el)
         const tag = el.tagName.toLowerCase()
         if ((tag === 'input' || tag === 'textarea' || tag === 'select') && typeof (el as HTMLInputElement).value === 'string') {
-          emitCodegenStep({ action: 'assert_value', target: sel, value: (el as HTMLInputElement).value })
+          const input = el as HTMLInputElement
+          const value = tag === 'input' && input.type === 'password' ? '<REDACTED_PASSWORD>' : input.value
+          emitCodegenStep({ action: 'assert_value', target: sel, value })
         } else {
           const txt = ((el as HTMLElement).innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120)
           if (txt) emitCodegenStep({ action: 'assert_text', target: sel, value: txt, text: txt })
@@ -147,11 +149,9 @@ function bindDocumentListeners(doc: Document): void {
       const raw = e.composedPath?.()[0] ?? e.target
       if (!isElementNode(raw) || raw.closest('#__browserpilot_ui_host')) return
       const prev = pendingCodegenInputs.get(raw)
-      if (prev) {
-        clearTimeout(prev)
-        pendingCodegenInputs.delete(raw)
-      }
-      recordCodegenInputNow(raw)
+      if (!prev && raw.tagName.toLowerCase() !== 'select') return
+      flushCodegenInputs()
+      if (!prev) recordCodegenInputNow(raw)
     },
     true,
   )
@@ -201,6 +201,7 @@ function ensureCodegenListeners(): void {
 }
 
 export function setSidePanelCodegenState(active: boolean, assertMode = false): void {
+  if (active && !codegenActive) lastCodegenEmittedValue = new WeakMap()
   if (!active) flushCodegenInputs()
   codegenActive = active
   codegenAssertMode = assertMode

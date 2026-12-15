@@ -401,7 +401,7 @@ export async function probeAndScrollPage(
 
 export async function scrollPageUntilTarget(
   deps: {
-    resolveTargetNow: (target: string) => Promise<ResolvedElement | null>
+    revealTarget: (target: string, settleMs: number) => Promise<boolean>
     scroll: (opts: {
       target?: string
       direction?: 'up' | 'down' | 'left' | 'right'
@@ -417,7 +417,7 @@ export async function scrollPageUntilTarget(
   const maxScrolls = Math.max(1, Math.min(100, options.maxScrolls ?? 20))
   const delayMs = Math.max(20, options.delayMs ?? 110)
 
-  if (await deps.resolveTargetNow(target)) {
+  if (await deps.revealTarget(target, delayMs)) {
     return { found: true, attempts: 0 }
   }
 
@@ -433,7 +433,7 @@ export async function scrollPageUntilTarget(
       settleMs: delayMs,
     })
 
-    if (await deps.resolveTargetNow(target)) {
+    if (await deps.revealTarget(target, delayMs)) {
       return { found: true, attempts: i, lastScroll }
     }
 
@@ -448,7 +448,7 @@ export async function scrollPageUntilTarget(
         return { found: false, attempts: i, lastScroll }
       }
       await sleep(Math.max(delayMs, 220))
-      if (await deps.resolveTargetNow(target)) {
+      if (await deps.revealTarget(target, delayMs)) {
         return { found: true, attempts: i, lastScroll }
       }
     } else {

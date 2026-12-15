@@ -50,6 +50,7 @@ export interface ExtensionMessages {
   chatNew: string
   chatSend: string
   chatStop: string
+  chatCancelled: string
   chatPlaceholder: string
   chatComposerHint: string
   chatContextLabel: string
@@ -70,6 +71,7 @@ export interface ExtensionMessages {
   chatPermBadgeAuto: string
   chatPermDescAuto: string
   chatOfflineHint: string
+  chatAgentsFailed: string
   chatNoAgents: string
   chatNotInstalled: string
   chatWelcomeTitle: string
@@ -101,6 +103,10 @@ export interface ExtensionMessages {
   wfRun: string
   wfRunning: string
   wfRanOk: string
+  wfRunFailed: string
+  recordFailed: string
+  wfTargetMissing: string
+  wfUnknown: string
   wfTest: string
   wfTesting: string
   wfAddAgent: string
@@ -226,6 +232,7 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     chatNew: '新对话',
     chatSend: '发送',
     chatStop: '停止',
+    chatCancelled: '已停止。请核对页面上已执行的操作。',
     chatPlaceholder: '输入指令操作当前网页，输入 / 唤起快捷流',
     chatComposerHint: 'Enter 发送 · Shift+Enter 换行',
     chatContextLabel: '附带当前页',
@@ -245,11 +252,12 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     chatPermOptAuto: '完全放行',
     chatPermBadgeAuto: 'Auto',
     chatPermDescAuto: '自动执行本地文件与命令，免手动确认',
-    chatOfflineHint: '本地 Daemon 未连接，请先启动 BrowserPilot（browserpilot daemon start）。',
-    chatNoAgents: '未检测到本地 CLI Agent（可安装 claude / agy / codex / gemini / opencode，或在 ~/.browserpilot/agents.json 自定义）。',
+    chatOfflineHint: '尚未连接本地桥接。首次使用请在终端运行：npm i -g browserpilot-cdp && browserpilot setup',
+    chatAgentsFailed: '未能读取 Agent 列表。可以刷新重试，或直接使用快捷流。',
+    chatNoAgents: '未检测到本地 Agent。你仍可录制和运行快捷流，或在设置中添加 Agent 开始对话。',
     chatNotInstalled: '未安装',
-    chatWelcomeTitle: '本机 CLI Agent 浏览器助手',
-    chatWelcomeDesc: '复用本机已登录的 CLI Agent（ACP / JSONL），免配 API\u00A0Key，自动感知当前网页。',
+    chatWelcomeTitle: '让 Agent 处理当前页面',
+    chatWelcomeDesc: '选择一个任务，或在下方输入你想做的事。',
     chatPromptSummarize: '总结当前页面核心内容',
     chatPromptDebug: '检查当前页报错与失败请求',
     chatPromptOrganize: '按主题整理当前所有标签页',
@@ -276,6 +284,10 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     wfRun: '运行',
     wfRunning: '运行中…',
     wfRanOk: '已完成',
+    wfRunFailed: '快捷流运行失败',
+    recordFailed: '录制操作未确认。请切回允许录制的网页，检查录制状态后再试。',
+    wfTargetMissing: '无法确认目标页面。请检查浏览器连接，并切回要操作的标签页。',
+    wfUnknown: '未收到完整的运行结果。请先检查页面，再决定是否重试。',
     wfTest: '测试',
     wfTesting: '测试中…',
     wfAddAgent: '添加自定义本地 CLI Agent',
@@ -285,7 +297,7 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     wfAgentArgsPh: '参数（选填，支持 {{prompt}}，如 run --json {{prompt}}）',
     wfAgentMissing: '请填写 Agent ID 和可执行命令',
     wfAgentCustomBadge: '自定义',
-    wfNoShortcuts: '暂无已保存快捷流（可通过录制或 MCP browser_shortcuts 保存）。',
+    wfNoShortcuts: '录制一次操作，以后就能在这里重复运行。',
     wfNoSchedules: '暂无定时任务，可在下方直接创建定时 AI Agent 巡检任务。',
     wfNoMemory: '暂无本地站点记忆（100% 存储在 ~/.browserpilot/memory.json）。',
     wfEnabled: '已启用',
@@ -308,8 +320,8 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     shortcutSaved: '已存为快捷流',
     activeTabsHeading: '当前受控标签页',
     noTabsShort: '暂无受控标签页',
-    activityHeading: 'AI 实时操作动态',
-    waitingCommands: '等待 AI 指令…',
+    activityHeading: '浏览器操作',
+    waitingCommands: '操作记录会显示在这里。',
     clearActivity: '清空',
     exportFlow: '导出 flow.json',
     exported: '已导出',
@@ -398,6 +410,7 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     chatNew: 'New',
     chatSend: 'Send',
     chatStop: 'Stop',
+    chatCancelled: 'Stopped. Check the page for actions already performed.',
     chatPlaceholder: 'Ask agent to act on this page, or type / for shortcuts',
     chatComposerHint: 'Enter to send · Shift+Enter newline',
     chatContextLabel: 'Page Context',
@@ -417,11 +430,12 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     chatPermOptAuto: 'Full Access',
     chatPermBadgeAuto: 'Auto',
     chatPermDescAuto: 'Auto-approve local files & shell commands',
-    chatOfflineHint: 'Local daemon offline. Start it with: browserpilot daemon start',
-    chatNoAgents: 'No local CLI agents found in PATH. Install claude, agy, codex, gemini, opencode, or register in ~/.browserpilot/agents.json.',
+    chatOfflineHint: 'Local bridge not connected. First time? Run: npm i -g browserpilot-cdp && browserpilot setup',
+    chatAgentsFailed: 'Could not load local agents. Refresh to retry or continue with flows.',
+    chatNoAgents: 'No local agent found. You can still record and run flows. Add an agent in Settings to chat.',
     chatNotInstalled: 'not installed',
-    chatWelcomeTitle: 'Local CLI Agent Assistant',
-    chatWelcomeDesc: 'Reuse your logged-in local CLI agents (ACP / JSONL / Custom) right inside Chrome — no API keys needed.',
+    chatWelcomeTitle: 'Ask about this page',
+    chatWelcomeDesc: 'Pick a task or type a request below.',
     chatPromptSummarize: 'Summarize this page',
     chatPromptDebug: 'Inspect console errors & failed requests',
     chatPromptOrganize: 'Organize open tabs by topic',
@@ -448,6 +462,10 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     wfRun: 'Run',
     wfRunning: 'Running…',
     wfRanOk: 'Done',
+    wfRunFailed: 'Shortcut failed',
+    recordFailed: 'Recording was not confirmed. Return to an allowed page and check the recording state before retrying.',
+    wfTargetMissing: 'Cannot confirm the target page. Check the browser connection and select the intended tab.',
+    wfUnknown: 'The result was not received. Check the page before retrying.',
     wfTest: 'Test',
     wfTesting: 'Testing…',
     wfAddAgent: 'Add Custom Local CLI Agent',
@@ -457,7 +475,7 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     wfAgentArgsPh: 'Args (optional, supports {{prompt}}, e.g. run {{prompt}})',
     wfAgentMissing: 'Please enter both Agent ID and executable command',
     wfAgentCustomBadge: 'Custom',
-    wfNoShortcuts: 'No saved shortcuts yet (save via Record or browser_shortcuts).',
+    wfNoShortcuts: 'Record a task once and run it again from here.',
     wfNoSchedules: 'No recurring tasks yet. Create a scheduled AI agent task below.',
     wfNoMemory: 'No site memories yet (stored locally in ~/.browserpilot/memory.json).',
     wfEnabled: 'Active',
@@ -480,8 +498,8 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     shortcutSaved: 'Saved shortcut',
     activeTabsHeading: 'Active Controlled Tabs',
     noTabsShort: 'No tabs attached yet.',
-    activityHeading: 'Live AI Activity',
-    waitingCommands: 'Waiting for agent commands…',
+    activityHeading: 'Browser actions',
+    waitingCommands: 'Browser actions will appear here.',
     clearActivity: 'Clear',
     exportFlow: 'Export flow.json',
     exported: 'Exported',
@@ -524,6 +542,23 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
   },
 }
 
+export function detectDefaultExtensionLanguage(uiLangOverride?: string): ExtensionLanguage {
+  try {
+    const raw =
+      uiLangOverride !== undefined
+        ? uiLangOverride
+        : typeof chrome !== 'undefined' && typeof chrome.i18n?.getUILanguage === 'function'
+          ? chrome.i18n.getUILanguage()
+          : typeof navigator !== 'undefined' && typeof navigator.language === 'string'
+            ? navigator.language
+            : ''
+    if (raw.trim().toLowerCase().startsWith('zh')) return 'zh'
+    if (raw.trim()) return 'en'
+  } catch {}
+  return 'en'
+}
+
 export function resolveLang(lang?: ExtensionLanguage): ExtensionLanguage {
-  return lang === 'en' ? 'en' : 'zh'
+  if (lang === 'en' || lang === 'zh') return lang
+  return detectDefaultExtensionLanguage()
 }

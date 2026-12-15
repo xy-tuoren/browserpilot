@@ -1607,6 +1607,11 @@ button.perm-opt.active.tone-auto:hover:not(:disabled) {
   color: var(--err);
   flex-shrink: 0;
 }
+.chat-banner.is-help {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--muted-strong);
+}
 .chat-messages {
   flex: 1;
   min-height: 0;
@@ -1617,44 +1622,82 @@ button.perm-opt.active.tone-auto:hover:not(:disabled) {
   gap: 14px;
 }
 
-/* Refined Concentric Welcome Card (16px outer -> 11px prompt items) */
+/* One next action while connecting, practicing, or starting a conversation. */
 .chat-welcome {
+  flex: none;
   margin: auto 0;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 16px;
-  padding: 16px;
+  padding: 18px;
   box-shadow: var(--shadow-card);
+  overflow-wrap: anywhere;
 }
-.chat-welcome-head {
+.chat-welcome h2 {
+  color: var(--text-strong);
+  font-size: 17px;
+  letter-spacing: -0.018em;
+  font-weight: 650;
+  line-height: 1.4;
+  margin: 0;
+  text-wrap: balance;
+}
+.chat-welcome p {
+  font-size: 12.5px;
+  line-height: 1.6;
+  margin: 6px 0 13px;
+  color: var(--muted-strong);
+}
+.welcome-example {
   display: flex;
   align-items: center;
-  gap: 9px;
-  margin-bottom: 7px;
-}
-.chat-welcome-icon {
-  width: 28px;
-  height: 28px;
-  border-radius: 9px;
-  background: var(--pill-on-bg);
-  color: var(--pill-on-text);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-}
-.chat-welcome-icon svg { width: 15px; height: 15px; }
-.chat-welcome-title {
-  font-weight: 600;
-  font-size: 13.5px;
-  color: var(--text-strong);
-  letter-spacing: -0.01em;
-}
-.chat-welcome-desc {
+  gap: 6px;
+  margin-bottom: 11px;
   font-size: 12px;
-  line-height: 1.62;
-  color: var(--muted);
-  margin-bottom: 13px;
+  font-weight: 550;
+  color: var(--pill-on-text);
+}
+.chat-welcome button.primary {
+  width: 100%;
+  height: 37px;
+  font-size: 13px;
+  font-weight: 600;
+  border-color: #0f766e;
+  background: #0f766e;
+}
+.chat-welcome button.primary:hover:not(:disabled) { background: #10665f; }
+.chat-welcome button.primary svg { width: 15px; height: 15px; }
+.welcome-next.divided {
+  border-top: 1px solid var(--border);
+  margin-top: 17px;
+  padding-top: 14px;
+}
+.welcome-next.divided h2 {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-strong);
+  margin: 0 0 9px;
+}
+.welcome-next.divided p { margin-top: 0; }
+.welcome-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.welcome-record { color: var(--pill-on-text); }
+.welcome-command {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.welcome-command code {
+  user-select: all;
+  font: 12px/1.5 var(--font-mono);
+  color: var(--text-strong);
+  flex: 1 1 165px;
+}
+.chat-welcome p.welcome-help { margin: 10px 0 0; font-size: 11.5px; }
+.welcome-error, .chat-welcome .welcome-error { color: var(--err); margin: 9px 0 0; }
+@media (prefers-reduced-motion: reduce) {
+  .chat-welcome :is(button, svg) { transition: none; transform: none; }
 }
 .chat-quick-prompts {
   display: flex;

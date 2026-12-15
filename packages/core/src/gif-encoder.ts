@@ -244,7 +244,7 @@ export interface GifExportResult {
 
 async function runFfmpegCmd(args: string[]): Promise<boolean> {
   return await new Promise<boolean>((resolve) => {
-    const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'ignore'] })
+    const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'ignore'], windowsHide: true })
     proc.once('error', () => resolve(false))
     proc.once('close', (code) => resolve(code === 0))
   })

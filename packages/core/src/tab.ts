@@ -204,11 +204,13 @@ export class BrowserPilotTab {
   }
 
   resetAfterDetach(): void {
+    this.page.invalidateDocument()
     this.initialized = false
     this.session.resetDomains()
   }
 
   dispose(): void {
+    this.page.invalidateDocument()
     void this.recorder.cancel().catch(() => {})
     this.gif.clear()
     this.trace.dispose()

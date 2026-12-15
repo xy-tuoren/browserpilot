@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
@@ -6,26 +7,7 @@ import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { DirectCDPTransport, SessionManager } from '../src/index.js'
 
-const CHROME_CANDIDATES = [
-  process.env.BROWSERPILOT_CHROME_BIN,
-  path.join(
-    os.homedir(),
-    'Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
-  ),
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-].filter(Boolean) as string[]
-
-async function findChrome(): Promise<string | null> {
-  for (const bin of CHROME_CANDIDATES) {
-    try {
-      await fs.access(bin)
-      return bin
-    } catch {}
-  }
-  return null
-}
+const chromeBin = findTestChrome()
 
 async function getFreePort(): Promise<number> {
   return await new Promise((resolve, reject) => {
@@ -404,7 +386,7 @@ const OOPIF_HTML = `<!doctype html>
 </body>
 </html>`
 
-describe('@browserpilot/core v1.5 real-world complex SPA stress tests (real Chromium)', () => {
+describe.skipIf(!chromeBin)('@browserpilot/core v1.5 real-world complex SPA stress tests (real Chromium)', () => {
   let mainServer: http.Server
   let oopifServer: http.Server
   let baseUrl = ''
@@ -418,8 +400,6 @@ describe('@browserpilot/core v1.5 real-world complex SPA stress tests (real Chro
   let manager: SessionManager | null = null
 
   beforeAll(async () => {
-    const chromeBin = await findChrome()
-    if (!chromeBin) return
 
     tmpFilesDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bp-v15-files-'))
     fileA = path.join(tmpFilesDir, 'alpha.txt')
@@ -566,12 +546,9 @@ describe('@browserpilot/core v1.5 real-world complex SPA stress tests (real Chro
 
     const cdpPort = await getFreePort()
     userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bp-v15-chrome-'))
-    chromeProc = spawn(
+    chromeProc = spawnTestChrome(
       chromeBin,
       [
-        '--headless=new',
-        '--no-first-run',
-        '--no-default-browser-check',
         '--disable-gpu',
         '--window-size=1280,800',
         ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
@@ -597,7 +574,7 @@ describe('@browserpilot/core v1.5 real-world complex SPA stress tests (real Chro
   afterAll(async () => {
     manager?.dispose()
     await transport?.close()
-    if (chromeProc) chromeProc.kill('SIGTERM')
+    await stopTestChrome(chromeProc)
     if (mainServer) await new Promise<void>((r) => mainServer.close(() => r()))
     if (oopifServer) await new Promise<void>((r) => oopifServer.close(() => r()))
     if (userDataDir) await fs.rm(userDataDir, { recursive: true, force: true }).catch(() => {})
@@ -605,7 +582,7 @@ describe('@browserpilot/core v1.5 real-world complex SPA stress tests (real Chro
   })
 
   it('survives rapid React/Vue remounts, transient overlays/disabled/animations, strict mode, rich-text editors, sticky headers & deep OOPIF', async () => {
-    if (!manager) return
+    if (!manager) throw new Error('Browser fixture failed to initialize')
     const tab = await manager.openTab({ url: baseUrl })
     await tab.page.navigate(baseUrl, { waitUntil: 'load' })
 
@@ -674,7 +651,7 @@ describe('@browserpilot/core v1.5 real-world complex SPA stress tests (real Chro
   }, 45_000)
 
   it('supports dynamic code-level route() + route.fetch() + Response-stage mutation + off-DOM filechooser + sandbox exec parity', async () => {
-    if (!manager) return
+    if (!manager) throw new Error('Browser fixture failed to initialize')
     const tab = await manager.openTab({ url: baseUrl })
     await tab.page.navigate(baseUrl, { waitUntil: 'load' })
 
@@ -787,7 +764,7 @@ describe('@browserpilot/core v1.5 real-world complex SPA stress tests (real Chro
   }, 45_000)
 
   it('handles real-world UI library traps: scroll-sensitive portal dropdowns, sr-only switches, SVG buttons, inner-clipped lists, POST route patching & chooser cancel', async () => {
-    if (!manager) return
+    if (!manager) throw new Error('Browser fixture failed to initialize')
     const tab = await manager.openTab({ url: `${baseUrl}/ui-traps` })
     await tab.page.navigate(`${baseUrl}/ui-traps`, { waitUntil: 'load' })
 
@@ -861,7 +838,7 @@ describe('@browserpilot/core v1.5 real-world complex SPA stress tests (real Chro
   }, 45_000)
 
   it('preserves snapshot refs across scoped/viewport snapshots, fast-fails stale refs, handles multiline/multi-point hits, enforces OOPIF internal occlusion, and maps punctuation/Shift/Plus keys', async () => {
-    if (!manager) return
+    if (!manager) throw new Error('Browser fixture failed to initialize')
     const tab = await manager.openTab({ url: `${baseUrl}/accuracy-lab` })
     await tab.page.navigate(`${baseUrl}/accuracy-lab`, { waitUntil: 'load' })
 

@@ -1,4 +1,6 @@
-import type { AgentPermissionMode, AgentPermissionOption } from '@browserpilot/protocol'
+import { validateWorkflowSteps, type AgentPermissionMode, type AgentPermissionOption } from '@browserpilot/protocol'
+
+export type AgentStatus = 'loading' | 'available' | 'missing' | 'failed'
 
 export interface ChatToolItem {
   callId: string
@@ -26,6 +28,8 @@ export interface ChatMessage {
   permissions: ChatPermissionItem[]
   error?: string
   streaming?: boolean
+  cancelled?: boolean
+  interrupted?: boolean
   agentName?: string
   durationMs?: number
 }
@@ -203,6 +207,23 @@ export function renderMarkdownSafe(raw: string): string {
   return htmlParts.join('')
 }
 
+const sensitiveField = /password|passwd|pwd|secret|token/i
+
+function chatWaitStep(args: Record<string, unknown>): Record<string, unknown> | null {
+  const timeout = typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}
+  if (args.expectedText !== undefined || args.expectedValue !== undefined) {
+    if (typeof args.selector !== 'string' || sensitiveField.test(args.selector)) return null
+    const action = args.expectedValue !== undefined ? 'assert_value' : 'assert_text'
+    return { action, target: args.selector, value: args.expectedValue ?? args.expectedText, ...timeout }
+  }
+  if (args.popup || args.responseUrl || args.fn) return null
+  const step: Record<string, unknown> = { action: 'wait', ...timeout }
+  for (const key of ['selector', 'state', 'text', 'gone', 'url', 'frame', 'ms']) {
+    if (args[key] !== undefined) step[key] = args[key]
+  }
+  return step
+}
+
 /**
  * Extracts replayable BrowserPilot workflow steps from successful tool calls inside
  * an assistant message so users can promote a proven AI run into a reusable `/shortcut`
@@ -218,6 +239,25 @@ export function extractReplayStepsFromChatTools(tools: ChatToolItem[]): Array<Re
     const target = typeof args.target === 'string' ? args.target : undefined
 
     switch (normalizedName) {
+      case 'browser_batch': {
+        // Never turn a partially understood batch into a shorter workflow.
+        try {
+          const batch = validateWorkflowSteps(args.steps)
+          for (const step of batch) {
+            if (sensitiveField.test(step.target ?? step.selector ?? '') || step.fn) return []
+            steps.push({ ...step })
+          }
+        } catch {
+          return []
+        }
+        break
+      }
+      case 'browser_wait': {
+        const step = chatWaitStep(args)
+        if (!step) return []
+        steps.push(step)
+        break
+      }
       case 'browser_navigate':
         if (typeof args.url === 'string' && args.url) {
           steps.push({ action: 'navigate', url: args.url })
@@ -230,11 +270,12 @@ export function extractReplayStepsFromChatTools(tools: ChatToolItem[]): Array<Re
         break
       case 'browser_fill': {
         if (!target) break
-        if (/password|passwd|pwd|secret|token/i.test(target)) break
+        if (sensitiveField.test(target)) break
         steps.push({ action: 'fill', target, value: String(args.value ?? '') })
         break
       }
       case 'browser_type':
+        if (target && sensitiveField.test(target)) break
         if (typeof args.text === 'string') {
           steps.push({ action: 'type', ...(target ? { target } : {}), text: args.text })
         }
@@ -260,6 +301,8 @@ export function extractReplayStepsFromChatTools(tools: ChatToolItem[]): Array<Re
           ...(target ? { target } : {}),
           ...(args.untilTarget ? { untilTarget: String(args.untilTarget) } : {}),
           ...(args.direction ? { direction: String(args.direction) } : {}),
+          ...(typeof args.amount === 'number' ? { amount: args.amount } : {}),
+          ...(typeof args.maxScrolls === 'number' ? { maxScrolls: args.maxScrolls } : {}),
         })
         break
       case 'browser_drag':
@@ -300,6 +343,7 @@ export function sanitizeConversationForStorage(conv: PersistedConversation): Per
     messages: conv.messages.slice(-MAX_MESSAGES_PER_CONVERSATION).map((m) => ({
       ...m,
       streaming: false,
+      ...(m.streaming ? { interrupted: true } : {}),
       thinking: (m.thinking || '').slice(0, 4000),
       text: (m.text || '').slice(0, 12000),
       tools: (m.tools ?? []).map((t) => ({

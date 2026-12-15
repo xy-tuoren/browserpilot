@@ -293,7 +293,9 @@ export function formatAXTree(nodes: RawAXNode[], options: FormatAXTreeOptions = 
     let assignedRef: string | null = null
     let allocatedNewRef = false
     let refPrefix = ''
-    if (isInteractive && node.backendDOMNodeId && (!visibleSet || selfVisible)) {
+    // Live regions are assertion targets, including inside nested frames. Keep action-only snapshots lean.
+    const isReceipt = !interactiveOnly && (role === 'status' || role === 'alert')
+    if ((isInteractive || isReceipt) && node.backendDOMNodeId && (!visibleSet || selfVisible)) {
       const backendKey = `${options.sessionId ?? ''}:${node.backendDOMNodeId}`
       const reusedRef = options.existingRefByBackendKey?.get(backendKey)
       const ref = reusedRef ?? `e${refCounter++}`
@@ -370,6 +372,11 @@ export function formatAXTree(nodes: RawAXNode[], options: FormatAXTreeOptions = 
     // Prune completely empty non-interactive landmark containers
     if (!isInteractive && !name && attrs.length === 0 && lines.length === lineStartIndex + 1) {
       lines.pop()
+      if (assignedRef) {
+        delete refs[assignedRef]
+        emittedRefCount--
+        if (allocatedNewRef) refCounter = refsStartIndex
+      }
     }
   }
 

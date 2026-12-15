@@ -4,7 +4,53 @@ All notable changes to **BrowserPilot** (`browserpilot-cdp`) are documented in t
 
 > BrowserPilot follows pre-1.0 Semantic Versioning (`0.x.y`) while core APIs, extension UX, and real-world site compatibility continue to mature toward `1.0.0`.
 
-## [Unreleased]
+## [0.5.3] - 2026-12-15
+
+### Added
+- **Chrome Web Store Readiness & Privacy Policy (`PRIVACY.md`, `packages/server/src/{native-install,cli/setup-doctor}.ts`, `packages/extension/src/{i18n,bg/state,content/overlay,sidepanel/components/Welcome}.ts*`)**:
+  - Automatically allowlisted BrowserPilot's official Chrome Web Store Extension ID (`mpgcgmlcjjgbjbbpliclpebjhkjkaebj`) in `browserpilot setup` Native Messaging host manifests so Chrome Web Store installs pair automatically with zero manual token or `--extension-id` steps.
+  - Added [`PRIVACY.md`](PRIVACY.md) documenting the local-only architecture and Chrome Web Store Limited Use compliance.
+  - Added browser UI language auto-detection (`detectDefaultExtensionLanguage()`) in the Chrome extension (defaults to English in English Chrome and Chinese in Chinese Chrome, with manual toggle preserved) and updated offline onboarding instructions to `npm i -g browserpilot-cdp && browserpilot setup`.
+- **Agent Control, Batch Receipts & Interactive Side Panel Flows**:
+  - Agents can track a batch with the `operationId` returned by an observation. Duplicate calls return progress or a prior receipt. After a dropped response the client can recover the receipt without resending the steps.
+  - An agent can resume from a failed assertion using just the remaining steps. Explicit `returnSnapshot: true` also includes the current viewport on a failed check. A stale page, changed plan or overlapping tracked task on the same tab stops the request.
+  - Opt-in `recoverFields` recognizes native form fields remounted during the batch. The original public refs remain unchanged. The CLI exposes the same controls via `--operation-id`, `--status`, `--resume-from` and `--recover-fields`.
+  - Agents can request a stop with `cancel: true` or `batch --cancel <id>`. A cancellation stops pending steps and preserves confirmed progress and uncertain writes.
+  - Snapshot refs expire on document changes. Waits and assertions accept refs across frames, read the visible node and detect results inside open shadow roots. Full snapshots include refs for visible status and alert regions.
+  - Strict batch actions reject ambiguous controls. A missed scroll target stops the batch. Checkbox actions verify control type and state. Multi-select validates all choices before changing the selection.
+  - An unreadable page cannot confirm an element disappeared. A missing post-action snapshot preserves completed steps. Lost mutation replies return an unknown outcome without replaying the request.
+  - Browser-only agents get `browser_batch` in their 20-tool profile. MCP hosts receive instructions for the tools they actually advertise. External clients using the standard profile can add `--caps=interaction`.
+  - `browser_open_tab` and `browser_navigate` can return fresh refs in the same call. MCP receipts include browser and tab IDs, completed steps, failed step, reason and recovery hints. A final assertion distinguishes a verified result from an executed batch.
+  - Shell agents can pipe workflows to `browserpilot batch - --json`, request a snapshot with `--snapshot` and recheck a field or message via `wait --expected-value` or `--expected-text`.
+  - Run a three-step order demo in a local tab from Chat or Flows without an agent. The demo can simulate a badge mismatch, recheck the corrected step and return to the previous tab.
+  - The panel explains read-only fields, disabled or covered controls and moving targets. A timed-out retry retains the last confirmed interaction problem.
+  - Failed side panel checks distinguish missing elements, read failures and mismatches. Short displayable text is compared inline. Field values and recognized sensitive content stay hidden.
+  - The Chrome side panel previews saved steps and targets, streams verified progress and supports stepping through a flow, takeover, stop, isolated assertion rechecks and confirmed replay. Chat slash commands share the same run. Activity shows up to eight run summaries for the panel session.
+  - A real Chrome side panel test covers manual takeover, switching tabs, failed checks, rechecks, replay and stopping a stepped flow.
+  - `doctor --check` reports browser readiness. `doctor --smoke` reads a local demo in a temporary tab. Both support JSON output and return a nonzero status on failure.
+  - `skill --path` locates the installable folder with `SKILL.md` and `REFERENCE.md`. Use `--raw` or `--reference` to read either bundled file.
+  - Version 1 workflow files support scoped text and value assertions, double clicks and explicit checkbox states. CLI, shortcuts, schedules and MCP batches validate the complete sequence before replay. Traces include element assertions and open on the first failed action.
+
+### Changed
+- The npm package includes the English and Chinese quickstarts, changelog and links to the bundled skill.
+- The panel requests compact flow previews that omit scripts, form values and URL paths. A slow or unavailable agent list no longer blocks saved slash commands. A draft stays in the composer across a daemon reconnect.
+- When multiple browsers are connected, select a client explicitly or use `browserpilot daemon use <id>`. Agent MCP calls use the selected browser and default to the originating tab. Replay, recording and scheduled runs keep their original targets.
+- Standalone `run --cdp` requires one page. Use `connect-cdp` followed by `run --client <id> --tab <id>` for multiple tabs. Re-record old exports where an assertion or gesture was already lost.
+- Setup hides pairing tokens by default. `setup --dry-run` leaves existing files untouched. Add `--show-token` to display an existing token for manual pairing.
+- Ephemeral headless Chrome uses a mock keychain on macOS. Managed launches reject `--ephemeral` with a caller-supplied profile.
+
+### Fixed
+- **Windows CLI & Local Daemon Stability (`packages/server/src/{cli,client,daemon,native-host,native-install,cli/daemon-browser,cli/launch,agent/spawn-args,agent/acp-client,agent/runner}.ts`, `packages/core/src/{recorder,gif-encoder}.ts`)**:
+  - Added `windowsHide: true` to child `spawn()` calls to prevent flashing console windows on Windows.
+  - Flushed stdout/stderr and exited cleanly after one-shot CLI commands so leftover keep-alive sockets or handles cannot leave the CLI hanging.
+  - Bounded implicit non-TTY `browserpilot exec` stdin probing with a 1s first-byte timeout so unclosed agent pipes fail fast instead of hanging indefinitely.
+  - Added `AbortSignal.timeout()` to `DaemonClient` HTTP requests (`health` 5s, dynamic tool timeouts) and 15s WebSocket `ping`/`pong` heartbeats + closed-socket fail-fast in the daemon, plus `stdin` `close`/`error` teardown in `native-host.ts`.
+  - Added `resolveCrossPlatformSpawn()` to unwrap Windows npm `.cmd` agent shims directly to `node.exe <cli.js>` (avoiding `cmd.exe` quoting corruption and orphan processes) and kill Windows process trees cleanly via `taskkill /T /F`.
+  - Made `syncExtensionToHome()` retry-resilient against Windows file locks (`maxRetries: 8`, `force: true`) and skipped redundant `chcp 65001` in the `.cmd` Native Messaging wrapper when `node.exe` is ASCII.
+- Saved flows reject changed definitions and stale targets before replay. A panel disconnect stops subsequent steps. A lost response during an action is reported as unconfirmed. The activity feed omits duplicate logging calls.
+- Saving successful chat turns as shortcuts preserves supported batch actions and element assertions. Cancelled or incomplete turns cannot be saved as successful workflows.
+- Failed agent probes, interrupted chats, lost action responses and unsuccessful shortcuts no longer report success. Codegen requires startup confirmation and checks the recording ID before export.
+- Repeated recordings start with a clean input history. Password assertions are masked by default and JSON replay stops before entering redaction placeholders.
 
 ## [0.5.2] - 2026-12-10
 

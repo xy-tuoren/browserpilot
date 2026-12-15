@@ -1,6 +1,7 @@
-import type { FrameInfo } from '@browserpilot/protocol'
+import type { AssertionDiagnostic, FrameInfo } from '@browserpilot/protocol'
 import type { TabCDPSession } from './cdp-client.js'
 import { Locator, STABLE_LOCATOR_FUNCTION } from './locator.js'
+import { sampleLocator } from './locator/evaluator.js'
 import {
   readElementViewportBox,
   releaseResolvedElement,
@@ -44,6 +45,7 @@ import {
 } from './page/forms.js'
 import { requestActionApproval, requestHumanHandoff, type ActionApprovalResult } from './page/handoff.js'
 import { modifierBitmask, PageInputDriver } from './page/input.js'
+import { READ_ASSERTION_TEXT, textMismatch } from './page/assertion.js'
 import { isSensitiveInput } from './page/sensitive-input.js'
 import type {
   ClickOptions,
@@ -69,8 +71,8 @@ import type {
   SwipeOptions,
   WaitForFileChooserOptions,
 } from './page/types.js'
-import type { SnapshotEngine } from './snapshot.js'
-import { waitForPageLoad, waitForSelector, type WaitSelectorState } from './wait.js'
+import { SnapshotRefError, isSnapshotRefSyntax, type SnapshotEngine } from './snapshot.js'
+import { sleep, waitForCondition, waitForPageLoad, waitForSelector, WaitTimeoutError, type WaitSelectorState } from './wait.js'
 
 export type { ActionApprovalResult, FindElementMatch, FindElementsOptions }
 export type {
@@ -110,12 +112,30 @@ export class PageController {
   private traceHook?: PageTraceHook
   private gifCaptureHook?: { isRecording: () => boolean; captureFrame: (label: string, point?: { x: number; y: number }) => Promise<unknown> }
   private traceDepth = 0
+  private view = Symbol()
+
+  /** In-memory identity for actions tied to an observed page, including same-document route changes. */
+  get navigationToken(): symbol { return this.view }
 
   constructor(session: TabCDPSession, snapshotEngine: SnapshotEngine) {
     this.session = session
     this.snapshotEngine = snapshotEngine
+    session.on('Page.frameNavigated', ({ frame }, sessionId) => {
+      if (!sessionId && frame && !(frame as { parentId?: string }).parentId) {
+        this.invalidateDocument()
+      }
+    })
+    session.on('Page.navigatedWithinDocument', (_params, sessionId) => {
+      if (!sessionId) this.view = Symbol()
+    })
     this.input = new PageInputDriver(session)
     this.initScripts = new PageInitScriptRegistry(session, <T = unknown>(expr: string) => this.evaluate<T>(expr))
+  }
+
+  /** A detached session may have missed a reload while CDP events were unavailable. */
+  invalidateDocument(): void {
+    this.view = Symbol()
+    this.snapshotEngine.documentChanged(this.session.tabId)
   }
 
   setTraceHook(hook?: PageTraceHook): void {
@@ -193,7 +213,7 @@ export class PageController {
       resolveElement: (t, timeout, opts) => this.resolveElement(t, timeout, opts),
       resolveActionableForClick: (t, opts) => resolveActionableForClick(this.actionabilityDeps, t, opts),
       resolveActionableForFill: (t, opts) => resolveActionableForFill(this.actionabilityDeps, t, opts),
-      mouseClick: (x, y) => this.mouseClick(x, y),
+      mouseClick: (x, y, underOwnPill) => this.clickPoint(x, y, underOwnPill),
       pressKey: (combo) => this.pressKey(combo),
       click: (target, opts) => this.click(target, opts),
     }
@@ -213,9 +233,56 @@ export class PageController {
 
   async waitForLocator(
     selector: string,
-    options: { state?: WaitSelectorState; timeoutMs?: number; frame?: string } = {},
+    options: { state?: WaitSelectorState; timeoutMs?: number; frame?: string; signal?: AbortSignal } = {},
   ): Promise<boolean> {
-    return await waitForSelector(this.session, selector, options)
+    return this.runTraced(
+      { action: 'waitForSelector', target: selector, title: `wait for ${options.state ?? 'visible'} ${selector}`, captureBeforeImmediately: true },
+      () => waitForSelector(this.session, selector, options, this.snapshotEngine),
+    )
+  }
+
+  /** Poll after re-renders. Keep both the form value and the expectation out of trace labels and errors. */
+  async assertLocator(
+    selector: string, kind: 'text' | 'value', expected: string, timeoutMs = 5_000,
+    onFailure?: (diagnostic: AssertionDiagnostic) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const action = `assert_${kind}`
+    const title = `${action} ${selector}`
+    const read = kind === 'text' ? READ_ASSERTION_TEXT
+      : `function() { return { text: this.isContentEditable ? this.innerText : ('value' in this ? String(this.value) : null) }; }`
+    const wanted = kind === 'text' ? expected.replace(/\s+/g, ' ').trim() : expected
+    if (kind === 'text' && !wanted) throw new Error('Expected text cannot be empty')
+    await this.runTraced({ action, title, target: selector, captureBeforeImmediately: true }, async () => {
+      let diagnostic: AssertionDiagnostic = { kind, problem: 'unreadable' }
+      try {
+        await waitForCondition(async () => {
+          const sample = await sampleLocator<{ text: string | null; preview?: boolean }>(
+            this.session, selector, { snapshots: this.snapshotEngine }, read,
+          )
+          if (sample.state === 'detached' && isSnapshotRefSyntax(selector)) {
+            throw new SnapshotRefError(`Stale snapshot ref "${selector}". Take a fresh snapshot before checking again.`)
+          }
+          if (sample.state !== 'visible') {
+            diagnostic = { kind, problem: 'not-visible' }
+            return false
+          }
+          if (kind === 'text') {
+            const actual = (sample.value.text ?? '').replace(/\s+/g, ' ').trim()
+            if (actual.includes(wanted)) return true
+            if (onFailure) diagnostic = textMismatch(selector, wanted, actual, Boolean(sample.value.preview))
+            return false
+          }
+          diagnostic = { kind, problem: 'mismatch' }
+          return sample.value.text === wanted
+        }, { timeoutMs, description: title, signal })
+      } catch (cause) {
+        signal?.throwIfAborted()
+        if (cause instanceof SnapshotRefError) throw cause
+        onFailure?.(diagnostic)
+        throw new Error(`Assertion failed (${title}) after ${timeoutMs}ms`, { cause })
+      }
+    })
   }
 
   get tabId(): number {
@@ -413,22 +480,29 @@ export class PageController {
             .catch(() => {})
         }
 
-        if (underOwnPill) {
-          await this.evaluate(
-            `(() => { const h = document.getElementById('__browserpilot_ui_host'); if (h) h.style.display = 'none'; })()`,
-          ).catch(() => {})
-        }
-        try {
-          await this.mouseClick(x, y, { button, clickCount, modifiers })
-        } finally {
-          if (underOwnPill) {
-            await this.evaluate(
-              `(() => { const h = document.getElementById('__browserpilot_ui_host'); if (h) h.style.display = ''; })()`,
-            ).catch(() => {})
-          }
-        }
+        await this.clickPoint(x, y, underOwnPill, { button, clickCount, modifiers })
       },
     )
+  }
+
+  private async clickPoint(
+    x: number, y: number, underOwnPill = false,
+    options: { button?: MouseButton; clickCount?: number; modifiers?: number } = {},
+  ): Promise<void> {
+    if (underOwnPill) {
+      await this.evaluate(
+        `(() => { const h = document.getElementById('__browserpilot_ui_host'); if (h) h.style.display = 'none'; })()`,
+      ).catch(() => {})
+    }
+    try {
+      await this.mouseClick(x, y, options)
+    } finally {
+      if (underOwnPill) {
+        await this.evaluate(
+          `(() => { const h = document.getElementById('__browserpilot_ui_host'); if (h) h.style.display = ''; })()`,
+        ).catch(() => {})
+      }
+    }
   }
 
   async dblclick(targetOrCoords: string | { x: number; y: number }): Promise<void> {
@@ -650,11 +724,22 @@ export class PageController {
   scrollUntil(target: string, options: ScrollUntilOptions = {}): Promise<ScrollUntilResult> {
     return scrollPageUntilTarget(
       {
-        resolveTargetNow: async (sel) => {
+        revealTarget: async (sel, settleMs) => {
+          const locator = this.locator(sel)
+          // Probe without scrolling. Once a virtual row is present, don't advance the wheel
+          // while centering it can synchronously or asynchronously replace its DOM node.
+          if (!isSnapshotRefSyntax(sel) && !(await locator.isVisible())) return false
+          const renderBudget = Math.max(400, Math.min(settleMs * 4, 1_500))
           try {
-            return await this.resolveElement(sel, 0)
-          } catch {
-            return null
+            const match = await this.resolveElement(sel, renderBudget)
+            releaseResolvedElement(this.session, match)
+            await sleep(settleMs)
+            return await waitForCondition(() => locator.isVisible(), {
+              timeoutMs: renderBudget, intervalMs: 40, description: 'the revealed row to render',
+            })
+          } catch (error) {
+            if (error instanceof WaitTimeoutError) return false
+            throw error
           }
         },
         scroll: (opts) => this.scroll(opts),
@@ -746,13 +831,13 @@ export class PageController {
     )
   }
 
-  async check(target: string, options: { timeoutMs?: number; force?: boolean } = {}): Promise<boolean> {
+  async check(target: string, options: Pick<ClickOptions, 'timeoutMs' | 'force' | 'strict'> = {}): Promise<boolean> {
     return await this.runTraced({ action: 'check', title: `check ${target}`, target }, (markReady) =>
       setCheckboxState(this.formsDeps, target, true, options, markReady),
     )
   }
 
-  async uncheck(target: string, options: { timeoutMs?: number; force?: boolean } = {}): Promise<boolean> {
+  async uncheck(target: string, options: Pick<ClickOptions, 'timeoutMs' | 'force' | 'strict'> = {}): Promise<boolean> {
     return await this.runTraced({ action: 'uncheck', title: `uncheck ${target}`, target }, (markReady) =>
       setCheckboxState(this.formsDeps, target, false, options, markReady),
     )
@@ -777,7 +862,9 @@ export class PageController {
     )
   }
 
-  async selectOption(target: string, valueOrLabels: string | string[]): Promise<string[]> {
+  async selectOption(
+    target: string, valueOrLabels: string | string[], options: Pick<ClickOptions, 'timeoutMs' | 'strict'> = {},
+  ): Promise<string[]> {
     const wanted = Array.isArray(valueOrLabels) ? valueOrLabels : [valueOrLabels]
     return await this.runTraced(
       {
@@ -786,7 +873,7 @@ export class PageController {
         target,
         value: wanted.join(','),
       },
-      (markReady) => selectDropdownOption(this.formsDeps, target, wanted, markReady),
+      (markReady) => selectDropdownOption(this.formsDeps, target, wanted, markReady, options),
     )
   }
 

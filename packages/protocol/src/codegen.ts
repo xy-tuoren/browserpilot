@@ -142,13 +142,13 @@ export function buildBatchSteps(steps: RecordedStep[]): Array<Record<string, unk
       case 'dblclick':
       case 'check':
       case 'uncheck':
-        out.push({ action: 'click', target: s.target })
+      case 'assert_visible':
+        out.push({ action: s.action, target: s.target })
         break
       case 'fill':
-        out.push({ action: 'fill', target: s.target, value: s.value ?? '' })
-        break
       case 'select_option':
-        out.push({ action: 'select_option', target: s.target, value: s.value ?? '' })
+      case 'assert_value':
+        out.push({ action: s.action, target: s.target, value: s.value ?? '' })
         break
       case 'press_key':
         out.push({ action: 'press_key', key: s.key ?? 'Enter' })
@@ -158,14 +158,8 @@ export function buildBatchSteps(steps: RecordedStep[]): Array<Record<string, unk
         out.push({ action: 'scroll', direction: dy >= 0 ? 'down' : 'up', amount: Math.abs(dy) })
         break
       }
-      case 'assert_visible':
-        out.push({ action: 'wait', selector: s.target })
-        break
       case 'assert_text':
-        out.push({ action: 'wait', text: s.value ?? s.text ?? '' })
-        break
-      case 'assert_value':
-        out.push({ action: 'wait', selector: s.target })
+        out.push({ action: s.action, target: s.target, value: s.value ?? s.text ?? '' })
         break
     }
   }
@@ -210,15 +204,13 @@ export function generateBrowserPilotScript(steps: RecordedStep[]): string {
         break
       }
       case 'assert_visible':
-        lines.push(`await waitForSelector(${target}, { state: 'visible', tab: t });`)
+        lines.push(`await t.locator(${target}).waitFor({ state: 'visible' });`)
         break
       case 'assert_text':
-        lines.push(`await waitForText(${JSON.stringify(s.value ?? s.text ?? '')}, { tab: t });`)
+        lines.push(`await t.locator(${target}).assert("text", ${JSON.stringify(s.value ?? s.text ?? '')});`)
         break
       case 'assert_value':
-        lines.push(
-          `if ((await t.locator(${target}).inputValue()) !== ${JSON.stringify(s.value ?? '')}) throw new Error('Expected input value ${String(s.value ?? '').replace(/'/g, "\\'")}');`,
-        )
+        lines.push(`await t.locator(${target}).assert("value", ${JSON.stringify(s.value ?? '')});`)
         break
     }
   }

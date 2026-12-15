@@ -71,7 +71,7 @@ export function forwardDebuggerEvent(
   })
 }
 
-function detectBrowserBrand(): string {
+export function detectBrowserBrand(): string {
   const ua = navigator.userAgent
   if (ua.includes('Edg/')) return 'Edge'
   if (ua.includes('OPR/') || ua.includes('Opera')) return 'Opera'
@@ -232,7 +232,9 @@ async function handleBridgeMessage(msg: BridgeMessage): Promise<void> {
     if (!rpcExecutor) throw new Error('Bridge RPC executor not initialized')
     const result = await rpcExecutor(req.method, req.params ?? {})
     response = { type: 'response', id: req.id, ok: true, result }
-    if (req.method !== 'cdp.send' && req.method !== 'tabs.list' && req.method !== 'extension.getState') {
+    // Rendering a cursor or reporting an action is not an additional user action.
+    if (!['cdp.send', 'tabs.list', 'tabs.attach', 'extension.getState', 'extension.logActivity',
+      'extension.ghostCursor', 'extension.highlight', 'extension.setControlBanner'].includes(req.method)) {
       logActivity(req.method, 'ok', undefined, req.params?.tabId as number | undefined, Date.now() - start)
     }
   } catch (err) {
@@ -339,7 +341,7 @@ export async function connectWebSocket(): Promise<void> {
       startHeartbeat()
       updateBadge()
       broadcastUiUpdate()
-      logActivity('bridge.connect', 'info', `Connected via WebSocket (${bgState.config.daemonUrl})`)
+      logActivity('bridge.connect', 'info', 'WebSocket')
     })
 
     socket.addEventListener('message', (ev) => {

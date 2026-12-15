@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DaemonClient } from '../src/client.js'
 import { startMcpHttpServer, type RunningMcpHttpServer } from '../src/mcp.js'
 
-type RequestBody = { name: string; args: Record<string, unknown> }
+type RequestBody = { name: string; args: Record<string, unknown>; batchAttempt?: string }
 
 describe('MCP daemon retries through tools/call', () => {
   let home = ''
@@ -71,13 +71,14 @@ describe('MCP daemon retries through tools/call', () => {
     expect(response.status).toBe(200)
     const raw = await response.text()
     const data = raw.split('\n').find((line) => line.startsWith('data:'))?.slice(5).trim() ?? raw
-    const packet = JSON.parse(data) as { error?: unknown; result: { isError?: boolean; content: Array<{ text: string }> } }
+    const packet = JSON.parse(data) as { error?: unknown; result: { isError?: boolean; structuredContent?: Record<string, unknown>; content: Array<{ text: string }> } }
     expect(packet.error).toBeUndefined()
     return packet.result
   }
 
   it.each([
     ['browser_click', { target: '#confirm' }],
+    ['browser_batch', { steps: [{ action: 'click', target: '#confirm' }] }],
     ['browser_exec', { code: 'await click("#confirm")' }],
     ['browser_evaluate', { expression: 'document.querySelector("#confirm").click()' }],
     ['browser_cdp', { method: 'Page.navigate', params: { url: 'https://example.invalid/' } }],
@@ -92,8 +93,49 @@ describe('MCP daemon retries through tools/call', () => {
     expect(calls).toHaveLength(1)
     expect(result.isError).toBe(true)
     expect(result.content[0].text).toMatch(/outcome unknown/i)
+    expect(result.structuredContent).toMatchObject({ status: 'unknown', next: 'inspect' })
+    expect(result.structuredContent).not.toHaveProperty('completed')
     expect(result.content[0].text).toMatch(/not retried|did not retry/i)
     expect(result.content[0].text).toMatch(/check.*page|inspect.*page/i)
+  })
+
+  it('recovers a tracked batch by reading only its receipt when delivery is uncertain', async () => {
+    const route = { operationId: 'op_' + 'a'.repeat(24), clientId: 'cdp_12345678', tabId: 7, sessionId: 'flow' }
+    respond = (body, response) => {
+      if (body.args.steps !== undefined) { response.destroy(); return }
+      response.writeHead(200, { 'Content-Type': 'application/json' })
+      response.end(JSON.stringify({
+        content: [{ type: 'text', text: 'Existing receipt' }],
+        meta: { batchAttempt: calls[0].batchAttempt },
+        structuredContent: { ...route, status: 'verified', completed: 2, total: 2, cached: true },
+      }))
+    }
+    const result = await callTool('browser_batch', { ...route, steps: [
+      { action: 'click', target: '#confirm' }, { action: 'assert_text', target: '#status', value: 'private result' },
+    ] })
+    expect(result.structuredContent).toMatchObject({ status: 'verified', completed: 2, cached: true })
+    expect(calls).toHaveLength(2)
+    expect(calls[0].batchAttempt).toBeTypeOf('string')
+    expect(calls[1]).toEqual({ name: 'browser_batch', args: route })
+    expect(calls.filter(({ args }) => args.steps !== undefined)).toHaveLength(1)
+    expect(JSON.stringify(result)).not.toContain('private result')
+  })
+
+  it('does not credit a different delivery when the current attempt loses its reply', async () => {
+    const operationId = 'op_' + 'b'.repeat(24)
+    respond = (body, response) => {
+      if (body.args.steps !== undefined) { response.destroy(); return }
+      response.writeHead(200, { 'Content-Type': 'application/json' })
+      response.end(JSON.stringify({
+        content: [{ type: 'text', text: 'Other receipt' }], meta: { batchAttempt: 'someone-else' },
+        structuredContent: { operationId, status: 'verified', completed: 1, total: 1, cached: true },
+      }))
+    }
+    const result = await callTool('browser_batch', { operationId, steps: [{ action: 'click', target: '#confirm' }] })
+    expect(result.isError).toBe(true)
+    expect(result.structuredContent).toMatchObject({ status: 'unknown', reason: 'lost_response', operationId, next: 'poll' })
+    expect(calls).toHaveLength(2)
+    expect(calls[1].args).toEqual({ operationId })
   })
 
   it.each(['{"content":', '{}', 'null'])('reports an unknown outcome for an invalid action response %s', async (body) => {
@@ -116,6 +158,23 @@ describe('MCP daemon retries through tools/call', () => {
     expect(calls).toHaveLength(1)
     expect(result.isError).toBe(true)
     expect(result.content[0].text).toMatch(/outcome unknown/i)
+  })
+
+  it('can retry a dropped receipt read without submitting any steps', async () => {
+    const operationId = 'op_' + 'c'.repeat(24)
+    respond = (_body, response) => { if (calls.length === 1) response.destroy(); else ok(response) }
+    const result = await callTool('browser_batch', { operationId })
+    expect(result.isError).not.toBe(true)
+    expect(calls.map(body => body.args)).toEqual([{ operationId }, { operationId }])
+  })
+
+  it('preserves an unknown outcome if a receipt request cannot reach the original daemon', async () => {
+    vi.spyOn(DaemonClient, 'connectOrStart').mockRejectedValue(new Error('Connection lost'))
+    const result = await callTool('browser_batch', { operationId: 'op_' + 'd'.repeat(24) })
+    expect(result.isError).toBe(true)
+    expect(result.structuredContent).toMatchObject({ status: 'unknown', reason: 'operation_missing', next: 'inspect' })
+    expect(result.structuredContent).not.toHaveProperty('completed')
+    expect(calls).toHaveLength(0)
   })
 
   it('retries an explicitly safe snapshot once after a lost response', async () => {

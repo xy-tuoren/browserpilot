@@ -16,12 +16,16 @@ import {
   BROWSERPILOT_VERSION,
   type BridgeMessage,
   type BrowserClientInfo,
+  type BrowserTarget,
+  type ResolvedBrowserTarget,
   type ExtensionHelloMessage,
   type TabGroupColor,
 } from '@browserpilot/protocol'
 import { AgentRunner } from './agent/index.js'
 import { loadOrCreateDaemonConfig, writeDaemonRuntimeInfo, type DaemonConfigFile } from './config.js'
 import { handleExtendedDaemonRoutes } from './daemon-routes.js'
+import { DemoSessions } from './demo-sessions.js'
+import type { ShortcutRun } from './shortcut-run.js'
 import {
   DEFAULT_MAX_HTTP_BODY_BYTES,
   HttpRequestError,
@@ -29,7 +33,7 @@ import {
   readJsonBodyWithLimit,
 } from './http-utils.js'
 import { createMountedMcpHttpHandler, resolveMcpToolDefinitions, type MountedMcpHttpHandler } from './mcp.js'
-import { browserOnlyToolDefinitions, isNonWebNavigation } from './tools/access-policy.js'
+import { isNonWebNavigation } from './tools/access-policy.js'
 import { computeChromeExtensionId, getStableExtensionDir } from './native-install.js'
 import { addSchedule, DaemonScheduler, listSchedules, removeSchedule } from './scheduler.js'
 import { executeTool, type ToolRuntimeContext } from './tools.js'
@@ -61,7 +65,6 @@ export class BrowserPilotDaemon {
   private httpServer: http.Server | null = null
   private wss: WebSocketServer | null = null
   private backends = new Map<string, ConnectedBackend>()
-  private primaryClientId: string | null = null
   private pinnedClientId: string | null = null
   private config: DaemonConfigFile | null = null
   private startedAt = 0
@@ -71,6 +74,8 @@ export class BrowserPilotDaemon {
   private maxBodyBytes = DEFAULT_MAX_HTTP_BODY_BYTES
   private scheduler: DaemonScheduler | null = null
   private agentRunner: AgentRunner | null = null
+  private shortcutRuns = new Map<string, ShortcutRun>()
+  private demos = new DemoSessions()
   private mcpHandler: MountedMcpHttpHandler | null = null
   private browserOnlyMcpHandler: MountedMcpHttpHandler | null = null
   private browserOnlyToken = ''
@@ -148,7 +153,7 @@ export class BrowserPilotDaemon {
       maxBodyBytes: this.maxBodyBytes,
     })
     this.browserOnlyMcpHandler = createMountedMcpHttpHandler({
-      advertisedTools: browserOnlyToolDefinitions(resolveMcpToolDefinitions()),
+      advertisedTools: resolveMcpToolDefinitions({}, 'browser-only'),
       callTool: (name, args, meta) => executeTool(this.createToolContext('browser-only', meta?.defaultTabGroup), name, args),
       maxBodyBytes: this.maxBodyBytes,
     })
@@ -181,10 +186,55 @@ export class BrowserPilotDaemon {
   private handleExtensionSocket(ws: WebSocket, defaultTransport: 'extension-ws' | 'extension-native'): void {
     const clientId = `ext_${crypto.randomBytes(4).toString('hex')}`
     let registered = false
+    let alive = true
+
+    const heartbeat = setInterval(() => {
+      if (ws.readyState !== ws.OPEN) {
+        clearInterval(heartbeat)
+        return
+      }
+      if (!alive) {
+        clearInterval(heartbeat)
+        try {
+          ws.terminate()
+        } catch {}
+        return
+      }
+      alive = false
+      try {
+        ws.ping()
+      } catch {
+        clearInterval(heartbeat)
+        try {
+          ws.terminate()
+        } catch {}
+      }
+    }, 15_000)
+    heartbeat.unref?.()
+
+    ws.on('pong', () => {
+      alive = true
+      const b = this.backends.get(clientId)
+      if (b) b.info.lastSeenAt = Date.now()
+    })
+
+    ws.on('error', () => {
+      clearInterval(heartbeat)
+      try {
+        ws.terminate()
+      } catch {}
+    })
+
+    ws.on('close', () => {
+      clearInterval(heartbeat)
+    })
 
     const channel: ExtensionChannel = {
       send(msg) {
-        if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg))
+        if (ws.readyState !== ws.OPEN) {
+          throw new Error('Extension WebSocket is not open')
+        }
+        ws.send(JSON.stringify(msg))
       },
       onMessage(handler) {
         const fn = (raw: Buffer) => {
@@ -228,9 +278,6 @@ export class BrowserPilotDaemon {
       if (info.extensionId) {
         this.allowedExtensionIds.add(info.extensionId.trim().toLowerCase())
       }
-      if (!this.pinnedClientId || !this.backends.has(this.pinnedClientId)) {
-        this.primaryClientId = clientId
-      }
 
       // Confirm end-to-end daemon handshake immediately so extension knows bridge is live
       // and Side Panel can connect directly to local Daemon HTTP/SSE endpoints without manual token entry
@@ -265,17 +312,7 @@ export class BrowserPilotDaemon {
         }
       }
 
-      ws.on('close', () => {
-        this.disposeBrowserOnlyManager(manager)
-        manager.dispose()
-        this.backends.delete(clientId)
-        if (this.pinnedClientId === clientId) {
-          this.pinnedClientId = null
-        }
-        if (this.primaryClientId === clientId) {
-          this.primaryClientId = this.pinnedClientId ?? Array.from(this.backends.keys()).pop() ?? null
-        }
-      })
+      ws.once('close', () => this.unregisterBackend(clientId))
     }
 
     ws.once('message', (raw) => {
@@ -290,6 +327,7 @@ export class BrowserPilotDaemon {
     })
 
     ws.on('message', (raw) => {
+      alive = true
       const b = this.backends.get(clientId)
       if (!b) return
       b.info.lastSeenAt = Date.now()
@@ -332,6 +370,19 @@ export class BrowserPilotDaemon {
     return out
   }
 
+  private unregisterBackend(clientId: string): void {
+    const backend = this.backends.get(clientId)
+    if (!backend) return
+    this.demos.remove(clientId)
+    for (const run of this.shortcutRuns.values()) {
+      if (run.target.clientId === clientId) run.disconnect()
+    }
+    this.backends.delete(clientId)
+    this.disposeBrowserOnlyManager(backend.manager)
+    backend.manager.dispose()
+    if (this.pinnedClientId === clientId) this.pinnedClientId = null
+  }
+
   async connectDirectCDP(endpoint: string): Promise<BrowserClientInfo> {
     const transport = await DirectCDPTransport.connect(endpoint)
     const manager = new SessionManager(transport)
@@ -346,7 +397,7 @@ export class BrowserPilotDaemon {
       attachedTabCount: 0,
     }
     this.backends.set(clientId, { info, transport, manager })
-    this.primaryClientId = clientId
+    transport.onDisconnect(() => this.unregisterBackend(clientId))
     return info
   }
 
@@ -357,9 +408,17 @@ export class BrowserPilotDaemon {
     }))
   }
 
+  private get primaryClientId(): string | null {
+    if (this.pinnedClientId && this.backends.has(this.pinnedClientId)) return this.pinnedClientId
+    return this.backends.size === 1 ? this.backends.keys().next().value ?? null : null
+  }
+
   private resolveBackend(selector?: string): ConnectedBackend {
-    if (!selector) {
-      const targetId = this.pinnedClientId && this.backends.has(this.pinnedClientId) ? this.pinnedClientId : this.primaryClientId
+    if (selector === undefined) {
+      const targetId = this.primaryClientId
+      if (!targetId && this.backends.size > 1) {
+        throw new HttpRequestError(409, 'Multiple browsers are connected. Run browserpilot clients and specify --client <id> or browserpilot daemon use <id>.')
+      }
       if (!targetId) {
         throw new Error(
           'No browser connected to BrowserPilot daemon. Load the BrowserPilot Chrome extension or connect via --cdp <url>.',
@@ -374,18 +433,24 @@ export class BrowserPilotDaemon {
     if (exact) return exact
 
     const needle = selector.trim().toLowerCase()
+    if (!needle) throw new Error('Missing browser selector')
+    if (/^(ext|cdp)_[a-f0-9]{8}$/.test(needle)) {
+      throw new Error(`Browser client "${selector}" is not connected. Select the target again with browserpilot clients.`)
+    }
     const all = Array.from(this.backends.values())
-    const byProfile = all.find((b) => b.info.profileLabel?.toLowerCase() === needle)
-    if (byProfile) return byProfile
-    const byExtId = all.find((b) => b.info.extensionId?.toLowerCase() === needle)
-    if (byExtId) return byExtId
-    const byBrowser = all.find(
-      (b) =>
-        b.info.browser.toLowerCase() === needle ||
-        b.info.browser.toLowerCase().includes(needle) ||
-        (needle === 'cdp' && b.info.transport === 'direct-cdp'),
-    )
-    if (byBrowser) return byBrowser
+    const selectors: Array<(b: ConnectedBackend) => boolean> = [
+      (b) => b.info.profileLabel?.toLowerCase() === needle,
+      (b) => b.info.extensionId?.toLowerCase() === needle,
+      (b) => b.info.browser.toLowerCase() === needle,
+      (b) => b.info.browser.toLowerCase().includes(needle) || (needle === 'cdp' && b.info.transport === 'direct-cdp'),
+    ]
+    for (const match of selectors) {
+      const candidates = all.filter(match)
+      if (candidates.length > 1) {
+        throw new Error(`Ambiguous browser "${selector}". Use --client <id> from browserpilot clients: ${candidates.map((b) => b.info.clientId).join(', ')}`)
+      }
+      if (candidates.length) return candidates[0]
+    }
 
     const available = all
       .map((b) => `${b.info.clientId} (${b.info.browser}${b.info.profileLabel ? `/${b.info.profileLabel}` : ''})`)
@@ -393,10 +458,22 @@ export class BrowserPilotDaemon {
     throw new Error(`Browser client "${selector}" not found. Connected: ${available || 'none'}`)
   }
 
+  private async resolveExecutionTarget({ clientId, tabId, sessionId }: BrowserTarget): Promise<ResolvedBrowserTarget> {
+    if (clientId !== undefined && (typeof clientId !== 'string' || !clientId.trim())) {
+      throw new HttpRequestError(400, 'Invalid browser selector')
+    }
+    if (tabId !== undefined && (!Number.isSafeInteger(tabId) || tabId < 0)) {
+      throw new HttpRequestError(400, 'Invalid tabId')
+    }
+    if (sessionId !== undefined && typeof sessionId !== 'string') throw new HttpRequestError(400, 'Invalid sessionId')
+    const backend = this.resolveBackend(clientId)
+    const tab = await backend.manager.resolveActiveTab({ tabId, sessionId, requireUnambiguous: true })
+    return { clientId: backend.info.clientId, tabId: tab.tabId, sessionId }
+  }
+
   selectPrimaryClient(selector: string): BrowserClientInfo {
     const backend = this.resolveBackend(selector)
     this.pinnedClientId = backend.info.clientId
-    this.primaryClientId = backend.info.clientId
     return {
       ...backend.info,
       attachedTabCount: backend.manager.getAttachedTabCount(),
@@ -491,6 +568,8 @@ export class BrowserPilotDaemon {
   ): ToolRuntimeContext {
     return {
       accessPolicy,
+      defaultClientId: this.primaryClientId ?? undefined,
+      resolveClientId: (selector) => this.resolveBackend(selector).info.clientId,
       ...(defaultTabGroup ? { defaultTabGroup } : {}),
       getManager: (clientId?: string) => accessPolicy === 'browser-only' ? this.getBrowserOnlyManager(clientId) : this.getManager(clientId),
       listClients: () => this.listClients(),
@@ -548,7 +627,7 @@ export class BrowserPilotDaemon {
     }
     if (browserOnly && !(
       url.pathname === '/mcp' ||
-      (method === 'POST' && url.pathname === '/api/tool') ||
+      (method === 'POST' && (url.pathname === '/api/tool' || url.pathname === '/api/tool/batch')) ||
       (method === 'GET' && url.pathname === '/api/health')
     )) {
       this.sendJson(res, 403, { error: 'This endpoint requires Allow Local Tools; browser-only credentials are limited to browser tools.' })
@@ -568,7 +647,8 @@ export class BrowserPilotDaemon {
           version: BROWSERPILOT_VERSION,
           pid: process.pid,
           uptimeMs: Date.now() - this.startedAt,
-          primaryClientId: this.pinnedClientId ?? this.primaryClientId,
+          primaryClientId: this.primaryClientId,
+          pinnedClientId: this.pinnedClientId,
           clients: this.listClients(),
           mcpUrl: `http://${cfg.host}:${cfg.port}/mcp`,
         })
@@ -579,6 +659,12 @@ export class BrowserPilotDaemon {
         const body = await this.readJsonBody(req)
         const client = this.selectPrimaryClient(String(body.client ?? body.clientId ?? ''))
         this.sendJson(res, 200, { ok: true, client })
+        return
+      }
+
+      if (method === 'POST' && url.pathname === '/api/targets/resolve') {
+        const target = await this.resolveExecutionTarget(await this.readJsonBody(req))
+        this.sendJson(res, 200, target)
         return
       }
 
@@ -634,10 +720,22 @@ export class BrowserPilotDaemon {
         return
       }
 
-      if (method === 'POST' && url.pathname === '/api/tool') {
+      if (method === 'POST' && (url.pathname === '/api/tool' || url.pathname === '/api/tool/batch')) {
         const body = await this.readJsonBody(req)
+        const ctx = this.createToolContext(browserOnly ? 'browser-only' : 'full')
+        if (url.pathname === '/api/tool/batch') {
+          if (body.name !== 'browser_batch') throw new HttpRequestError(400, 'Expected a browser_batch request.')
+          if (typeof (body.args as { operationId?: unknown })?.operationId !== 'string') {
+            this.sendJson(res, 200, {
+              isError: true, content: [{ type: 'text', text: 'A tracked batch requires its operationId.' }],
+              structuredContent: { status: 'rejected', reason: 'operation_required', next: 'fix_request' },
+            })
+            return
+          }
+          if (typeof body.batchAttempt === 'string' && /^[a-f0-9-]{36}$/.test(body.batchAttempt)) ctx.batchAttempt = body.batchAttempt
+        }
         const result = await executeTool(
-          this.createToolContext(browserOnly ? 'browser-only' : 'full'),
+          ctx,
           String(body.name),
           (body.args as Record<string, unknown>) ?? {},
         )
@@ -703,6 +801,9 @@ export class BrowserPilotDaemon {
       if (this.agentRunner) {
         const handled = await handleExtendedDaemonRoutes(req, res, method, url, {
           agentRunner: this.agentRunner,
+          shortcutRuns: this.shortcutRuns,
+          demos: this.demos,
+          resolveExecutionTarget: (target) => this.resolveExecutionTarget(target),
           createToolContext: () => this.createToolContext(),
           endTurn: (options) => this.endTurn(options),
           readJsonBody: (r) => this.readJsonBody(r),
@@ -739,6 +840,8 @@ export class BrowserPilotDaemon {
   }
 
   async stop(): Promise<void> {
+    this.demos.close()
+    for (const run of this.shortcutRuns.values()) run.abandon()
     this.scheduler?.stop()
     this.scheduler = null
     if (this.agentRunner) {
@@ -760,7 +863,7 @@ export class BrowserPilotDaemon {
       await b.transport.close().catch(() => {})
     }
     this.backends.clear()
-    this.primaryClientId = null
+    this.pinnedClientId = null
     this.wss?.close()
     if (this.httpServer) {
       const srv = this.httpServer

@@ -12,6 +12,29 @@ const execFileAsync = promisify(execFile)
 const rawDir = path.dirname(fileURLToPath(import.meta.url))
 const __dirname = path.basename(rawDir) === 'chunks' ? path.dirname(rawDir) : rawDir
 
+/**
+ * Official Chrome Web Store extension ID for BrowserPilot.
+ * Included automatically by `browserpilot setup` so users who install the
+ * extension from the Chrome Web Store connect over Native Messaging with zero
+ * manual token or `--extension-id` configuration.
+ */
+export const CHROME_WEB_STORE_EXTENSION_ID = 'mpgcgmlcjjgbjbbpliclpebjhkjkaebj'
+
+/**
+ * Combines the official Chrome Web Store extension ID with locally discovered
+ * or caller-supplied extension IDs into a deduplicated allowlist for
+ * `browserpilot setup`.
+ */
+export function buildSetupAllowedExtensionIds(extensionIds: readonly string[]): string[] {
+  return Array.from(
+    new Set(
+      [CHROME_WEB_STORE_EXTENSION_ID, ...extensionIds]
+        .map((id) => id.trim())
+        .filter(Boolean),
+    ),
+  )
+}
+
 export interface BrowserHostTarget {
   name: string
   dir: string
@@ -179,8 +202,8 @@ export async function syncExtensionToHome(
     const resolvedSrc = await fs.realpath(sourceExtDir).catch(() => path.resolve(sourceExtDir))
     const resolvedDest = await fs.realpath(destDir).catch(() => path.resolve(destDir))
     if (resolvedSrc !== resolvedDest) {
-      await fs.rm(destDir, { recursive: true, force: true })
-      await fs.cp(sourceExtDir, destDir, { recursive: true })
+      await fs.rm(destDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 80 }).catch(() => {})
+      await fs.cp(sourceExtDir, destDir, { recursive: true, force: true })
       synced = true
     }
   }
@@ -323,7 +346,9 @@ export function buildNativeHostWrapperScript(
     .replace(/'/g, "\\'")
     .replace(/[^\x20-\x7E]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)
     .replace(/%/g, '%%')
-  return `@echo off\r\nchcp 65001 >nul 2>&1\r\n"${nodePath}" -e "import('node:url').then(({pathToFileURL})=>import(pathToFileURL('${asciiJsLiteral}').href))"\r\n`
+  const needsChcp = /[^\x20-\x7E]/.test(nodePath)
+  const chcpLine = needsChcp ? 'chcp 65001 >nul 2>&1\r\n' : ''
+  return `@echo off\r\n${chcpLine}"${nodePath}" -e "import('node:url').then(({pathToFileURL})=>import(pathToFileURL('${asciiJsLiteral}').href))"\r\n`
 }
 
 /**

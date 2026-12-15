@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
@@ -6,21 +7,7 @@ import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { DirectCDPTransport, SessionManager, waitForText } from '../src/index.js'
 
-const CHROME_BIN =
-  process.env.BROWSERPILOT_CHROME_BIN ||
-  path.join(
-    os.homedir(),
-    'Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
-  )
-
-async function hasChrome(): Promise<boolean> {
-  try {
-    await fs.access(CHROME_BIN)
-    return true
-  } catch {
-    return false
-  }
-}
+const chromeBin = findTestChrome()
 
 async function getFreePort(): Promise<number> {
   return await new Promise((resolve, reject) => {
@@ -128,18 +115,15 @@ const CODEGEN_PAGE_HTML = `<!doctype html>
 </body>
 </html>`
 
-describe('@browserpilot/core v1.6 Codegen & Interactive Trace Viewer E2E (real Chromium)', () => {
+describe.skipIf(!chromeBin)('@browserpilot/core v1.6 Codegen & Interactive Trace Viewer E2E (real Chromium)', () => {
   let httpServer: http.Server
   let baseUrl = ''
   let chromeProc: ChildProcess | null = null
   let transport: DirectCDPTransport | null = null
   let manager: SessionManager | null = null
   let tmpDir = ''
-  let available = false
 
   beforeAll(async () => {
-    available = await hasChrome()
-    if (!available) return
 
     const httpPort = await getFreePort()
     httpServer = http.createServer(async (req, res) => {
@@ -170,12 +154,9 @@ describe('@browserpilot/core v1.6 Codegen & Interactive Trace Viewer E2E (real C
 
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'browserpilot-v16-'))
     const debugPort = await getFreePort()
-    chromeProc = spawn(
-      CHROME_BIN,
+    chromeProc = spawnTestChrome(
+      chromeBin,
       [
-        '--headless=new',
-        '--no-first-run',
-        '--no-default-browser-check',
         '--disable-gpu',
         ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
         `--remote-debugging-port=${debugPort}`,
@@ -200,13 +181,13 @@ describe('@browserpilot/core v1.6 Codegen & Interactive Trace Viewer E2E (real C
   afterAll(async () => {
     manager?.dispose()
     await transport?.close()
-    if (chromeProc) chromeProc.kill('SIGTERM')
+    await stopTestChrome(chromeProc)
     if (httpServer) await new Promise<void>((r) => httpServer.close(() => r()))
     if (tmpDir) await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {})
   })
 
   it('records complex interactions (dynamic IDs, Shadow DOM, iframe, nth, check, immediate Enter, assertions) and replays generated code zero-edit', async () => {
-    if (!available || !manager) return
+    if (!manager) throw new Error('Browser fixture failed to initialize')
 
     const tab = await manager.openTab({ url: baseUrl })
     await tab.page.waitForLocator('#place-order')
@@ -267,7 +248,7 @@ describe('@browserpilot/core v1.6 Codegen & Interactive Trace Viewer E2E (real C
   }, 35_000)
 
   it('captures visual execution Trace (screenshots, reticle, network JSON body, console errors, failed steps & XSS-safe HTML viewer) and renders interactively', async () => {
-    if (!available || !manager) return
+    if (!manager) throw new Error('Browser fixture failed to initialize')
 
     const tab = await manager.openTab({ url: baseUrl })
     await tab.page.waitForLocator('#place-order')
@@ -301,6 +282,9 @@ describe('@browserpilot/core v1.6 Codegen & Interactive Trace Viewer E2E (real C
       'Checkout Trace Audit',
     )
     expect(await viewerTab.page.evaluate<number>('document.querySelectorAll(".thumb").length')).toBe(5)
+    // A failed action is more useful on first open than the page's earlier console warning.
+    expect(await viewerTab.locator('.step-item.selected.error').count()).toBe(1)
+    expect(await viewerTab.locator('#right-body').innerText()).toContain('#non-existent-ghost-button')
 
     // 2. Select Step #4 (`click [data-testid="place-order"]`, index 3), switch to Before view, and verify SVG reticle + highlight box + Network response body + Console error!
     await viewerTab.page.click('.step-item >> nth=3')
@@ -331,6 +315,10 @@ describe('@browserpilot/core v1.6 Codegen & Interactive Trace Viewer E2E (real C
     expect(await viewerTab.page.evaluate<string>('document.getElementById("right-body").textContent')).toContain(
       '#non-existent-ghost-button',
     )
+
+    await viewerTab.page.click('.step-item >> nth=0')
+    await viewerTab.page.click('#hdr-status')
+    expect(await viewerTab.locator('.step-item.selected.error').count()).toBe(1)
 
     // 4. Switch to English (`#btn-lang`) and Codegen tab (`#ltab-code`)
     await viewerTab.page.click('#btn-lang')
