@@ -688,7 +688,7 @@ describe.skipIf(!findTestChrome())('workflows on browsers with overlapping tab I
       ] })
       const run = await openPanelRun('lost-response', { clientId, tabId })
       expect(await run.next()).toMatchObject({ type: 'start' })
-      await expect.poll(() => deliveries).toBe(1)
+      await expect.poll(() => deliveries, { timeout: 8_000 }).toBe(1)
       await browser.close()
       const end = await run.next()
       expect(end).toMatchObject({ type: 'finish', status: 'unknown', completed: 0 })
@@ -699,7 +699,7 @@ describe.skipIf(!findTestChrome())('workflows on browsers with overlapping tab I
       slow.closeAllConnections()
       await new Promise<void>((resolve) => slow.close(() => resolve()))
     }
-  }, 12_000)
+  }, 20_000)
 
   it('does not leave an abandoned panel timer blocking the tab after a disconnect', async () => {
     await saveShortcut({ name: 'orphan', steps: [

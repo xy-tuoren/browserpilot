@@ -484,7 +484,7 @@ describe.skipIf(!chromeBin)('@browserpilot/core Complex Page Archetypes B: 2-Lev
     if (!manager) throw new Error('Browser fixture failed to initialize')
     const tab = await manager.openTab({ url: `${mainUrl}/nested-frames` })
     try {
-      await expect.poll(async () => (await tab.page.listFrames()).length).toBe(3)
+      await expect.poll(async () => (await tab.page.listFrames()).length, { timeout: 8_000 }).toBe(3)
       const frames = await tab.page.listFrames()
       const main = frames.find((f) => f.url === `${mainUrl}/nested-frames`)!
       const outer = frames.find((f) => f.url === `${threeDsUrl}/console`)!

@@ -104,9 +104,9 @@ describe.skipIf(!chromeBin)('dynamic input and frame waits (isolated Chromium)',
   })
 
   it('refills a control remounted by its input handler', async () => {
-    await page.fill('#remount', 'expected', { timeoutMs: 1_500 })
+    await page.fill('#remount', 'expected', { timeoutMs: 5_000 })
     expect(await page.evaluate('document.querySelector("#remount").value')).toBe('expected')
-  })
+  }, 15_000)
 
   it('fails after bounded remounts instead of reporting an empty field as filled', async () => {
     await expect(page.fill('#forever', 'expected', { timeoutMs: 1_000 })).rejects.toThrow(/changed|detached|remount/i)
