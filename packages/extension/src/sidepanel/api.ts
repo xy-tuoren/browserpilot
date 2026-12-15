@@ -44,7 +44,7 @@ export class DaemonHttpError extends Error {
 
 export async function daemonFetchJson<T>(
   route: string,
-  init: { method?: string; body?: unknown; keepalive?: boolean; connection?: DaemonConnectionInfo } = {},
+  init: { method?: string; body?: unknown; keepalive?: boolean; connection?: DaemonConnectionInfo; signal?: AbortSignal } = {},
 ): Promise<T> {
   const conn = init.connection ?? await getDaemonConnection()
   if (!conn) throw new Error('BrowserPilot local daemon is offline')
@@ -56,6 +56,7 @@ export async function daemonFetchJson<T>(
     },
     body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
     keepalive: init.keepalive,
+    signal: init.signal,
   })
   if (!res.ok) {
     const data = await res.json().catch(() => null) as { error?: string } | null
@@ -118,8 +119,13 @@ export async function cancelAgentRun(runId: string, keepalive = false): Promise<
   await daemonFetchJson('/api/agent/cancel', { method: 'POST', body: { runId }, keepalive }).catch(() => {})
 }
 
-export async function submitAgentPermission(decision: AgentPermissionDecision): Promise<void> {
-  await daemonFetchJson('/api/agent/permission', { method: 'POST', body: decision })
+export async function submitAgentPermission(decision: AgentPermissionDecision): Promise<boolean> {
+  // The daemon also returns HTTP 200 for a request it no longer has.
+  const result = await daemonFetchJson<{ ok: boolean; resolved: boolean }>('/api/agent/permission', {
+    method: 'POST', body: decision, signal: AbortSignal.timeout(10_000),
+  })
+  if (result?.ok !== true || typeof result.resolved !== 'boolean') throw new Error('Invalid permission acknowledgement')
+  return result.resolved
 }
 
 export async function streamDaemonChat(

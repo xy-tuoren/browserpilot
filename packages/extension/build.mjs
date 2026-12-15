@@ -55,8 +55,9 @@ await esbuild.build({
 await fs.copyFile(path.join(root, 'manifest.json'), path.join(distDir, 'manifest.json'))
 await fs.copyFile(path.join(root, 'src/popup.html'), path.join(distDir, 'popup.html'))
 await fs.copyFile(path.join(root, 'src/sidepanel.html'), path.join(distDir, 'sidepanel.html'))
-await fs.copyFile(path.join(root, 'src/sidepanel.css'), path.join(distDir, 'sidepanel.css'))
-await fs.copyFile(path.join(root, 'src/sidepanel/flows.css'), path.join(distDir, 'flows.css'))
+for (const style of ['theme.css', 'sidepanel.css', 'sidepanel/messages.css', 'sidepanel/flows.css']) {
+  await fs.copyFile(path.join(root, 'src', style), path.join(distDir, path.basename(style)))
+}
 
 for (const size of [16, 32, 48, 128]) {
   await fs.copyFile(

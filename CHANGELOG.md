@@ -4,6 +4,18 @@ All notable changes to **BrowserPilot** (`browserpilot-cdp`) are documented in t
 
 > BrowserPilot follows pre-1.0 Semantic Versioning (`0.x.y`) while core APIs, extension UX, and real-world site compatibility continue to mature toward `1.0.0`.
 
+## [0.5.4] - 2026-12-15
+
+### Changed
+- Chat shows the answer first, with tool calls grouped under a step summary. Choose an agent and its permissions next to the message input.
+- Activity shows recent actions in a timeline. The recorder lists steps before the expandable code preview. Settings show how the current site's access and approval rules apply.
+- The extension uses a shared light and dark palette. The page controls distinguish pausing all tabs from taking over one tab. Long-term site trust is separate from one-time approval.
+- The Trace viewer collapses secondary panels on narrow screens and keeps step navigation available alongside the screenshots.
+
+### Fixed
+- Chat waits for the daemon to acknowledge a permission decision. Timeouts, expired requests and denials have distinct states. Late replies update the original conversation without restoring deleted chats.
+- The element picker keeps its cancellation hint visible and no longer records the selection click as a workflow step.
+
 ## [0.5.3] - 2026-12-15
 
 ### Added

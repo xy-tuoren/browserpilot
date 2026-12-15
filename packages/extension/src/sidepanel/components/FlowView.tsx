@@ -91,7 +91,7 @@ function Controls({ panel, run }: { panel: PanelFlows; run: PanelRun }) {
   if (!paused && !more) {
     return <p class="flow-hint">{zh ? '正在执行最后一步，无法中途接管。' : 'The last step is already in progress.'}</p>
   }
-  return <div class="flow-actions">
+  return <div class="flow-actions flow-controls">
     {paused && more && <button class="flow-next" disabled={pending || !!panel.blocked} onClick={() => void panel.control('next')}>
       <Icon name="next" />{zh ? '下一步' : 'Next step'}
     </button>}
@@ -261,7 +261,11 @@ function Library({ panel }: { panel: PanelFlows }) {
 function History({ panel }: { panel: PanelFlows }) {
   if (!panel.recent.length) return null
   const zh = panel.lang === 'zh'
-  return <div class="flow-history">
+  return <details class="flow-history disclosure">
+    <summary>
+      <span>{zh ? '快捷流历史' : 'Flow history'}</span>
+      <span class="count">{panel.recent.length}</span>
+    </summary>
     <div class="section-head">
       <h2>{zh ? '本次侧栏的运行记录' : 'Flows in this session'}</h2>
       <button class="fmt-btn flow-clear-history" onClick={() => panel.clearHistory()}>{zh ? '清空' : 'Clear'}</button>
@@ -276,7 +280,7 @@ function History({ panel }: { panel: PanelFlows }) {
       <span class="flow-state">{runStatus(run, panel.lang)}</span>
       <Icon name="chevron" />
     </button>)}
-  </div>
+  </details>
 }
 
 export function renderFlows(panel: PanelFlows): void {

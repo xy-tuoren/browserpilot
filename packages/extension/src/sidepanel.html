@@ -3,33 +3,54 @@
 <head>
   <meta charset="utf-8" />
   <title>BrowserPilot 助手</title>
+  <link rel="stylesheet" href="theme.css" />
   <link rel="stylesheet" href="sidepanel.css" />
+  <link rel="stylesheet" href="messages.css" />
   <link rel="stylesheet" href="flows.css" />
 </head>
 <body>
   <div class="chrome-top">
     <header>
       <div class="brand">
-        <span id="sp-dot" class="dot"></span>
-        <div id="sp-title" class="title">BrowserPilot 助手</div>
-        <span id="sp-status" class="pill">未连接</span>
+        <img src="icons/icon-32.png" width="22" height="22" alt="" />
+        <div id="sp-title" class="title">BrowserPilot</div>
+        <span id="sp-dot" class="dot" aria-hidden="true"></span>
+        <span id="sp-status" class="status" role="status">未连接</span>
       </div>
       <div class="header-right">
-        <button id="sp-pause" class="header-icon-btn" type="button" title="暂停" aria-label="暂停">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><line x1="9" y1="5" x2="9" y2="19"/><line x1="15" y1="5" x2="15" y2="19"/></svg>
-          <span class="btn-label sr-only">暂停</span>
-        </button>
-        <button id="sp-detach-all" class="header-icon-btn danger-hover" type="button" title="全部断开" aria-label="全部断开">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-          <span class="btn-label sr-only">全部断开</span>
-        </button>
-        <span class="header-sep" aria-hidden="true"></span>
+        <button id="sp-pause" class="header-icon-btn" type="button">全部暂停</button>
         <button id="sp-theme" class="header-icon-btn" type="button" title="切换深色 / 浅色外观" aria-label="切换深色 / 浅色外观">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
         </button>
-        <button id="sp-lang" class="theme-btn" type="button" title="Switch to English">EN</button>
+        <button id="sp-more" class="header-icon-btn" type="button" popovertarget="sp-menu" aria-label="更多操作">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+        </button>
+      </div>
+      <div id="sp-menu" popover>
+        <button id="chat-refresh-agents" class="menu-item" type="button" title="刷新本地 Agent 列表" aria-label="刷新本地 Agent 列表">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+          <span class="btn-label">刷新 Agent 列表</span>
+        </button>
+        <button id="sp-menu-reconnect" type="button" class="menu-item">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0ZM12 18v4"/></svg>
+          <span class="btn-label">重新连接</span>
+        </button>
+        <button id="sp-detach-all" type="button" class="menu-item" aria-haspopup="dialog">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+          <span class="btn-label">断开全部受控页</span>
+        </button>
       </div>
     </header>
+    <dialog id="detach-dialog" aria-labelledby="detach-title" aria-describedby="detach-detail">
+      <form method="dialog">
+        <h2 id="detach-title"></h2>
+        <p class="muted" id="detach-detail"></p>
+        <div class="dialog-actions">
+          <button id="detach-cancel" value="cancel" autofocus>取消</button>
+          <button id="detach-confirm" value="detach" class="danger">全部断开</button>
+        </div>
+      </form>
+    </dialog>
 
     <nav class="tabs" aria-label="Primary sections">
       <button id="tab-chat" class="tab-btn active" type="button">对话</button>
@@ -43,22 +64,7 @@
   <main id="sp-main" class="chat-mode">
     <section id="chat-section">
       <div class="chat-top">
-        <div class="chat-agent-row">
-          <div class="select-with-icon">
-            <span class="select-lead-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-            </span>
-            <select id="chat-agent" aria-label="Local CLI Agent"></select>
-          </div>
-          <button id="chat-refresh-agents" class="icon-btn chat-icon-btn" type="button" title="刷新本地 Agent 列表" aria-label="刷新本地 Agent 列表">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
-          </button>
-          <button id="chat-new" type="button">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-            <span class="btn-label">新对话</span>
-          </button>
-        </div>
-        <div id="chat-history-row" class="chat-history-row" style="display:none">
+        <div id="chat-history-row" class="chat-history-row" hidden>
           <div class="select-with-icon">
             <span class="select-lead-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
@@ -69,9 +75,14 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
           </button>
         </div>
+        <button id="chat-new" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <span class="btn-label">新对话</span>
+          </button>
       </div>
       <div id="chat-banner" class="chat-banner" style="display:none"></div>
       <div id="chat-messages" class="chat-messages"></div>
+      <div id="chat-pending"></div>
       <div class="chat-composer-wrap">
         <div id="chat-slash-pop" class="slash-pop"></div>
         <div id="chat-attachments" class="chat-attachments"></div>
@@ -80,19 +91,26 @@
             <button id="chat-ctx-toggle" class="ctx-chip active-pill" type="button">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/></svg>
               <span class="btn-label">附带当前页</span>
+              <span id="chat-page-bar" class="chat-page-bar">
+                <span id="chat-tab-badge" class="chat-tab-badge"></span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+              </span>
             </button>
-            <div id="chat-page-bar" class="chat-page-bar">
-              <span class="chat-page-dot" aria-hidden="true"></span>
-              <span id="chat-tab-badge" class="chat-tab-badge"></span>
-            </div>
+            <button id="chat-err-toggle" class="ctx-chip err-chip" type="button" style="display:none">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                <span class="btn-label">附带报错</span>
+              </button>
           </div>
-          <textarea id="chat-input" rows="1" placeholder="输入指令操作当前网页，输入 / 唤起快捷流"></textarea>
+          <textarea id="chat-input" aria-label="输入指令" rows="1" placeholder="输入指令操作当前网页，输入 / 唤起快捷流"></textarea>
           <div class="chat-composer-footer">
             <div class="composer-tools">
               <button id="sp-pick" class="composer-icon-btn" type="button" title="选取页面元素" aria-label="选取页面元素">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>
                 <span class="btn-label sr-only">选取元素</span>
               </button>
+              <div class="select-with-icon">
+                <select id="chat-agent" aria-label="Local CLI Agent"></select>
+              </div>
               <div id="chat-perm-wrap" class="perm-select-wrap">
                 <button id="chat-local-toggle" class="ctx-chip perm-chip mode-browser" type="button" aria-haspopup="listbox" aria-expanded="false">
                   <span id="chat-perm-icon" class="perm-chip-icon" aria-hidden="true">
@@ -103,13 +121,9 @@
                 </button>
                 <div id="chat-perm-menu" class="perm-menu" role="listbox" style="display:none"></div>
               </div>
-              <button id="chat-err-toggle" class="ctx-chip err-chip" type="button" style="display:none">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-                <span class="btn-label">附带报错</span>
-              </button>
             </div>
             <button id="chat-send" class="primary composer-send" type="button">
-              <span class="btn-label">发送</span>
+              <span class="btn-label sr-only">发送</span>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
             </button>
           </div>
@@ -118,12 +132,12 @@
     </section>
 
     <section id="tabs-section" style="display:none">
-      <div id="wf-history"></div>
-      <div class="section-head">
-        <h2 id="tabs-heading">当前受控标签页</h2>
+      <details class="disclosure">
+        <summary><span id="tabs-heading">当前受控标签页</span><span class="count" id="sp-tabs-count"></span></summary>
+        <div id="sp-tabs" class="empty-box">暂无受控标签页</div>
         <button id="sp-organize-tabs" class="fmt-btn" type="button">整理标签</button>
-      </div>
-      <div id="sp-tabs" class="empty-box">暂无受控标签页</div>
+      </details>
+      <div id="wf-history"></div>
     </section>
 
     <section id="feed-section" style="display:none">
@@ -153,9 +167,11 @@
           <button id="rec-clear" type="button">清空</button>
         </div>
         <div id="rec-error" class="form-error" role="alert"></div>
+        <h2 id="rec-steps-heading">已录制步骤</h2>
+        <div id="rec-steps" class="empty-box"></div>
         <div id="rec-step-actions" class="rec-export-bar" style="display:none">
-          <button id="rec-save-sc" class="fmt-btn" type="button">存为快捷流</button>
-          <button id="rec-export" class="fmt-btn" type="button">导出 flow.json</button>
+          <button id="rec-save-sc" class="primary" type="button">存为快捷流</button>
+          <button id="rec-export" type="button">导出 flow.json</button>
         </div>
         <div id="rec-sc-bar" class="inline-save-bar">
           <input id="rec-sc-name" type="text" placeholder="名称，如 daily-login" />
@@ -163,8 +179,8 @@
           <button id="rec-sc-cancel" class="step-del" type="button" title="Cancel">×</button>
         </div>
         <div id="rec-sc-error" class="form-error"></div>
-        <div id="rec-code-block" style="display:none">
-          <h2 id="rec-code-heading">生成代码</h2>
+        <details class="disclosure" id="rec-code-block" style="display:none">
+          <summary><span id="rec-code-heading">生成代码</span><span class="count" id="rec-format"></span></summary>
           <div class="fmt-row">
             <button id="fmt-pw" class="fmt-btn active-pill" type="button">Playwright</button>
             <button id="fmt-bp" class="fmt-btn" type="button">BrowserPilot</button>
@@ -173,35 +189,42 @@
             <button id="rec-copy" class="fmt-btn" type="button" style="margin-left:auto">复制代码</button>
           </div>
           <pre id="rec-code" class="code-out"></pre>
-        </div>
-        <h2 id="rec-steps-heading">已录制步骤</h2>
-        <div id="rec-steps" class="empty-box"></div>
+        </details>
       </div>
     </section>
 
     <section id="security-section" style="display:none">
-      <div class="sec-card">
-        <h2 id="sec-prefs-heading">基础设置</h2>
-        <div class="pref-grid">
-          <label id="sp-row-auto-attach" class="pref-tile">
-            <span id="sp-lbl-auto-attach" class="pref-label">自动接管</span>
-            <span class="switch"><input id="sp-opt-auto-attach" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
-          </label>
-          <label id="sp-row-highlights" class="pref-tile">
-            <span id="sp-lbl-highlights" class="pref-label">操作提示</span>
-            <span class="switch"><input id="sp-opt-highlights" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
-          </label>
-          <label id="sp-row-cursor" class="pref-tile">
-            <span id="sp-lbl-cursor" class="pref-label">虚拟光标</span>
-            <span class="switch"><input id="sp-opt-cursor" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
-          </label>
-          <label id="sp-row-groups" class="pref-tile">
-            <span id="sp-lbl-groups" class="pref-label">标签分组</span>
-            <span class="switch"><input id="sp-opt-groups" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
-          </label>
+      <div class="site-summary" aria-live="polite">
+        <div class="section-head">
+          <span id="sec-current-heading" class="muted"></span>
+          <span id="sec-access"></span>
         </div>
+        <strong id="sec-host"></strong>
+        <div id="sec-policy" class="muted"></div>
       </div>
-
+      <div class="sec-card">
+        <div class="section-head">
+          <h2 id="sec-site-access-heading">站点访问控制</h2>
+          <button id="sec-block-current" class="fmt-btn" type="button" disabled>禁止当前站点</button>
+        </div>
+        <details class="disclosure">
+          <summary><span id="sec-blocked-heading"></span><span class="count" id="sec-blocked-count"></span></summary>
+          <div class="input-row">
+            <input id="sec-blocked-input" type="text" aria-labelledby="sec-blocked-heading" placeholder="例如 *.bank.com" />
+            <button id="sec-blocked-add" type="button">添加</button>
+          </div>
+          <div id="sec-blocked-chips" class="chips"></div>
+        </details>
+        <details class="disclosure">
+          <summary><span id="sec-allowed-heading"></span><span class="count" id="sec-allowed-count"></span></summary>
+          <div class="input-row">
+            <input id="sec-allowed-input" type="text" aria-labelledby="sec-allowed-heading" placeholder="例如 app.company.com" />
+            <button id="sec-allowed-add" type="button">添加</button>
+          </div>
+          <div id="sec-allowed-chips" class="chips"></div>
+          <div id="sec-allowed-hint" class="muted"></div>
+        </details>
+      </div>
       <div class="sec-card">
         <h2 id="sec-approval-heading">高危操作二次确认</h2>
         <div class="seg-group">
@@ -210,29 +233,42 @@
           <button id="appr-strict" class="seg-btn" type="button">严格</button>
         </div>
         <div id="sec-approval-desc" class="muted"></div>
+        <details class="disclosure">
+          <summary><span id="sec-trusted-heading"></span><span class="count" id="sec-trusted-count"></span></summary>
+          <div id="sec-trusted-chips" class="chips"></div>
+          <div id="sec-trusted-hint" class="muted"></div>
+        </details>
       </div>
-
-      <div class="sec-card">
-        <div class="section-head">
-          <h2 id="sec-site-access-heading">站点访问控制</h2>
-          <button id="sec-block-current" class="fmt-btn danger" type="button">禁止当前站点</button>
+      <details class="adv-conn">
+        <summary><span id="sec-prefs-heading"></span></summary>
+        <div class="adv-conn-body">
+          <div class="pref-grid">
+            <label id="sp-row-auto-attach" class="pref-tile">
+              <span id="sp-lbl-auto-attach" class="pref-label">自动接管</span>
+              <span class="switch"><input id="sp-opt-auto-attach" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
+            </label>
+            <label id="sp-row-highlights" class="pref-tile">
+              <span id="sp-lbl-highlights" class="pref-label">操作提示</span>
+              <span class="switch"><input id="sp-opt-highlights" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
+            </label>
+            <label id="sp-row-cursor" class="pref-tile">
+              <span id="sp-lbl-cursor" class="pref-label">虚拟光标</span>
+              <span class="switch"><input id="sp-opt-cursor" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
+            </label>
+            <label id="sp-row-groups" class="pref-tile">
+              <span id="sp-lbl-groups" class="pref-label">标签分组</span>
+              <span class="switch"><input id="sp-opt-groups" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
+            </label>
+          </div>
+          <div class="pref-tile">
+            <span id="sp-lbl-lang" class="pref-label"></span>
+            <button id="sp-lang" class="theme-btn" type="button" title="Switch to English">EN</button>
+          </div>
         </div>
-        <label id="sec-blocked-heading" class="field-label" for="sec-blocked-input">禁止接管域名（黑名单）</label>
-        <div class="input-row">
-          <input id="sec-blocked-input" type="text" placeholder="例如 *.bank.com" />
-          <button id="sec-blocked-add" type="button">添加</button>
-        </div>
-        <div id="sec-blocked-chips" class="chips"></div>
-        <div class="sec-divider"></div>
-        <label id="sec-trusted-heading" class="field-label">已信任站点（免二次审批）</label>
-        <div id="sec-trusted-chips" class="chips"></div>
-        <div id="sec-trusted-hint" class="muted"></div>
-      </div>
-
-      <details id="sec-agents-drawer" class="sec-card adv-conn">
+      </details>
+      <details id="sec-agents-drawer" class="adv-conn">
         <summary>
           <span id="sp-lbl-agents">本地与自定义 Agent</span>
-          <svg class="adv-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
         </summary>
         <div class="adv-conn-body">
           <div id="wf-agents-list"></div>
@@ -260,22 +296,11 @@
         </div>
       </details>
 
-      <details class="sec-card adv-conn">
+      <details class="adv-conn">
         <summary>
           <span id="sp-lbl-advanced">高级设置</span>
-          <svg class="adv-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
         </summary>
         <div class="adv-conn-body">
-          <div>
-            <label id="sec-allowed-heading" class="field-label" for="sec-allowed-input">仅允许域名（白名单）</label>
-            <div class="input-row">
-              <input id="sec-allowed-input" type="text" placeholder="例如 app.company.com" />
-              <button id="sec-allowed-add" type="button">添加</button>
-            </div>
-            <div id="sec-allowed-chips" class="chips"></div>
-            <div id="sec-allowed-hint" class="muted"></div>
-          </div>
-          <div class="sec-divider"></div>
           <div>
             <label id="sec-profile-heading" class="field-label" for="sec-profile-input">浏览器资料标签（多浏览器路由用）</label>
             <div class="input-row" style="margin-bottom:0">
@@ -290,16 +315,16 @@
           </div>
           <div>
             <label id="sp-lbl-auth-token" class="field-label" for="sp-inp-auth-token">访问令牌（选填）</label>
-            <input id="sp-inp-auth-token" type="password" style="width:100%;height:32px;padding:0 10px;border:1px solid var(--border-strong);border-radius:9px;background:var(--surface);color:var(--text-strong)" placeholder="原生模式自动认证，通常留空" />
+            <input id="sp-inp-auth-token" type="password" placeholder="原生模式自动认证，通常留空" />
           </div>
           <div class="input-row" style="margin-bottom:0">
             <button id="sp-conn-save" class="primary" type="button" style="flex:1">保存设置</button>
             <button id="sp-reconnect" type="button">重连</button>
           </div>
-          <div id="sp-ext-id-row" class="ext-id-row" title="点击复制">
+          <button type="button" id="sp-ext-id-row" class="ext-id-row" title="点击复制">
             <span id="sp-lbl-ext-id">扩展 ID</span>
             <span id="sp-ext-id" class="ext-id-val">—</span>
-          </div>
+          </button>
         </div>
       </details>
     </section>

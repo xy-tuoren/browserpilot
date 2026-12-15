@@ -1,5 +1,5 @@
 import { computeStableDomSelector } from '@browserpilot/protocol'
-import { getContentLanguage, safeSendRuntimeMessage, showToast } from './overlay.js'
+import { getContentLanguage, isOverlayTarget, safeSendRuntimeMessage, showRecordingHint, showToast } from './overlay.js'
 
 let codegenActive = false
 let codegenAssertMode = false
@@ -13,7 +13,7 @@ function isElementNode(raw: unknown): raw is Element {
 
 function resolveInteractiveTarget(raw: EventTarget | null): Element | null {
   if (!isElementNode(raw)) return null
-  if (raw.closest('#__browserpilot_ui_host')) return null
+  if (isOverlayTarget(raw)) return null
   return (
     raw.closest(
       'button, a, input, textarea, select, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="switch"], [role="checkbox"], [contenteditable="true"], label',
@@ -77,6 +77,7 @@ function bindDocumentListeners(doc: Document): void {
         e.preventDefault()
         e.stopPropagation()
         codegenAssertMode = false
+        showRecordingHint(true)
         const sel = computeStableDomSelector(el)
         const tag = el.tagName.toLowerCase()
         if ((tag === 'input' || tag === 'textarea' || tag === 'select') && typeof (el as HTMLInputElement).value === 'string') {
@@ -88,7 +89,7 @@ function bindDocumentListeners(doc: Document): void {
           if (txt) emitCodegenStep({ action: 'assert_text', target: sel, value: txt, text: txt })
           else emitCodegenStep({ action: 'assert_visible', target: sel })
         }
-        showToast(getContentLanguage() === 'en' ? `BrowserPilot: + assert ${sel}` : `已添加断言：${sel}`)
+        showToast(getContentLanguage() === 'en' ? 'Check added' : '已添加断言')
         return
       }
 
@@ -128,7 +129,7 @@ function bindDocumentListeners(doc: Document): void {
     (e) => {
       if (!codegenActive) return
       const raw = e.composedPath?.()[0] ?? e.target
-      if (!isElementNode(raw) || raw.closest('#__browserpilot_ui_host')) return
+      if (!isElementNode(raw) || isOverlayTarget(raw)) return
       const prev = pendingCodegenInputs.get(raw)
       if (prev) clearTimeout(prev)
       pendingCodegenInputs.set(
@@ -147,7 +148,7 @@ function bindDocumentListeners(doc: Document): void {
     (e) => {
       if (!codegenActive) return
       const raw = e.composedPath?.()[0] ?? e.target
-      if (!isElementNode(raw) || raw.closest('#__browserpilot_ui_host')) return
+      if (!isElementNode(raw) || isOverlayTarget(raw)) return
       const prev = pendingCodegenInputs.get(raw)
       if (!prev && raw.tagName.toLowerCase() !== 'select') return
       flushCodegenInputs()
@@ -159,7 +160,7 @@ function bindDocumentListeners(doc: Document): void {
   doc.addEventListener(
     'keydown',
     (e) => {
-      if (!codegenActive) return
+      if (!codegenActive || isOverlayTarget(e.target)) return
       if (e.key === 'Enter' || e.key === 'Escape') {
         flushCodegenInputs()
         emitCodegenStep({ action: 'press_key', key: e.key })
@@ -205,5 +206,6 @@ export function setSidePanelCodegenState(active: boolean, assertMode = false): v
   if (!active) flushCodegenInputs()
   codegenActive = active
   codegenAssertMode = assertMode
+  showRecordingHint(active, assertMode)
   if (codegenActive) ensureCodegenListeners()
 }

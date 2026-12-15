@@ -1,0 +1,75 @@
+/* Shared by the side panel and the compact extension popup. */
+:root {
+  color-scheme: dark;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --bg: #10151c;
+  --surface: #19212b;
+  --surface-elevated: #202b37;
+  --surface-subtle: #222e3b;
+  --surface-hover: #2c3947;
+  --border: #303b48;
+  --border-strong: #485869;
+  --text: #e0e8ef;
+  --text-strong: #f3f6fa;
+  --muted: #a3b2c2;
+  --muted-strong: #bccad7;
+  --accent: #5ee1d0;
+  --accent-solid: #0f766e;
+  --accent-hover: #0b655e;
+  --pill-on-bg: #163b3c;
+  --pill-on-border: #305d5b;
+  --pill-warn-text: #ffca79;
+  --pill-warn-bg: #40321f;
+  --pill-warn-border: #705831;
+  --ok: #78dca8;
+  --err: #ff9898;
+  --err-soft: #43272e;
+  --err-border: #7d4149;
+  --info: #88ceff;
+  --shadow-popover: 0 8px 24px #0004;
+  --divider: var(--border);
+  --detail: var(--muted-strong);
+  --btn-bg: var(--surface);
+  --btn-hover: var(--surface-hover);
+  --btn-border-hover: var(--muted);
+  --pill-bg: var(--surface-subtle);
+  --pill-text: var(--muted-strong);
+  --pill-on-text: var(--accent);
+  --accent-soft: color-mix(in srgb, var(--accent) 15%, transparent);
+  --code-inline-bg: var(--surface-subtle);
+  --user-bubble-bg: var(--surface-subtle);
+  --user-bubble-text: var(--text-strong);
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f7f9fb;
+  --surface: #fff;
+  --surface-elevated: #fff;
+  --surface-subtle: #eaf0f4;
+  --surface-hover: #e0e9ef;
+  --border: #dce3e9;
+  --border-strong: #bfcbd6;
+  --text: #24303f;
+  --text-strong: #192530;
+  --muted: #536577;
+  --muted-strong: #405365;
+  --accent: #0f766e;
+  --pill-on-bg: #e0f4ef;
+  --pill-on-border: #abd6ce;
+  --pill-warn-text: #8d4f00;
+  --pill-warn-bg: #fcf0db;
+  --pill-warn-border: #ebd0a9;
+  --ok: #167444;
+  --err: #b63838;
+  --err-soft: #fff0f0;
+  --err-border: #edb8b8;
+  --info: #036c9d;
+  --shadow-popover: 0 8px 24px #0f172a1a;
+}
+[hidden] { display: none !important; }
+button, summary { cursor: pointer; }
+button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}

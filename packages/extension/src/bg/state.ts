@@ -264,8 +264,8 @@ export function logActivity(
 
 export function updateBadge(): void {
   if (bgState.config.paused) {
-    void chrome.action.setBadgeText({ text: 'OFF' }).catch(() => {})
-    void chrome.action.setBadgeBackgroundColor({ color: '#f59e0b' }).catch(() => {})
+    void chrome.action.setBadgeText({ text: '⏸' }).catch(() => {})
+    void chrome.action.setBadgeBackgroundColor({ color: '#985600' }).catch(() => {})
     return
   }
   if (bgState.transportMode === 'disconnected') {
@@ -274,7 +274,7 @@ export function updateBadge(): void {
   }
   const count = bgState.attachedTabs.size
   void chrome.action.setBadgeText({ text: count > 0 ? String(count) : 'ON' }).catch(() => {})
-  void chrome.action.setBadgeBackgroundColor({ color: count > 0 ? '#10b981' : '#0ea5e9' }).catch(() => {})
+  void chrome.action.setBadgeBackgroundColor({ color: count > 0 ? '#0f766e' : '#536577' }).catch(() => {})
 }
 
 export function getContextMenuPinTitle(lang?: ExtensionConfig['language']): string {

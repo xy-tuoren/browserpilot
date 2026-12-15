@@ -43,7 +43,7 @@ function applyLabels(lang: ExtensionLanguage, isDark: boolean): void {
   langBtn.title = t.langToggleTitle
 
   const themeBtn = $('btn-theme')
-  themeBtn.innerHTML = isDark ? MOON_ICON_SVG : SUN_ICON_SVG
+  themeBtn.innerHTML = isDark ? SUN_ICON_SVG : MOON_ICON_SVG
   themeBtn.title = `${t.themeTitle} (${isDark ? t.themeDark : t.themeLight})`
   themeBtn.setAttribute('aria-label', themeBtn.title)
 

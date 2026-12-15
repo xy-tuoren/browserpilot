@@ -270,20 +270,37 @@ describe('@browserpilot/core parity & performance suite (fuzzy find, GIF creator
     })
     expect(ctxMd.formatted).toContain('Q4 Revenue Summary')
 
-    // 4. 3-button approval card: clicking "Trust This Site" returns { approved: true, trustSite: true, hostname: '127.0.0.1' }
+    // 4. A narrow confirmation card exposes one-time choices before persistent site access.
+    await docsTab.page.setViewport(320, 460, 1, false)
+    await docsTab.session.send('Page.bringToFront')
     const approvalPromise = docsTab.page.requestActionApproval({
       action: 'click',
       detail: 'click #delete',
+      language: 'en',
       reason: 'High-risk test',
       timeoutMs: 15_000,
     })
-    await expect
-      .poll(
-        () => docsTab.page.evaluate<boolean>('typeof globalThis.__browserpilotApprovalDecision === "function"'),
-        { timeout: 15_000, interval: 40 },
-      )
-      .toBe(true)
-    await docsTab.page.evaluate(`globalThis.__browserpilotApprovalDecision?.('trust')`)
+    const choices = async () => {
+      const { nodes } = await docsTab.session.send<{
+        nodes: Array<{ ignored: boolean; name?: { value: string }; backendDOMNodeId?: number }>
+      }>('Accessibility.getFullAXTree')
+      return new Map(nodes.filter(node => !node.ignored && node.backendDOMNodeId)
+        .map(node => [node.name?.value, node.backendDOMNodeId]))
+    }
+    const clickChoice = async (name: string) => {
+      await expect.poll(async () => (await choices()).has(name), { timeout: 5000 }).toBe(true)
+      const backendNodeId = (await choices()).get(name)
+      const { model } = await docsTab.session.send<{ model: { border: number[] } }>('DOM.getBoxModel', { backendNodeId })
+      const [left, top, right, , , bottom] = model.border
+      expect(left).toBeGreaterThanOrEqual(0)
+      expect(right).toBeLessThanOrEqual(320)
+      await docsTab.page.click({ x: (left + right) / 2, y: (top + bottom) / 2 })
+    }
+    await expect.poll(async () => (await choices()).has('Allow Once'), { timeout: 5000 }).toBe(true)
+    expect((await choices()).has('Deny')).toBe(true)
+    expect((await choices()).has('Trust This Site and Allow')).toBe(false)
+    await clickChoice('Long-term access')
+    await clickChoice('Trust This Site and Allow')
     const approval = await approvalPromise
     expect(approval.approved).toBe(true)
     expect(approval.trustSite).toBe(true)

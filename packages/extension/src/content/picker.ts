@@ -1,9 +1,10 @@
 import { computeStableDomSelector } from '@browserpilot/protocol'
 import {
-  ensureOverlay,
   getContentLanguage,
   getPickerHoverBox,
+  isOverlayTarget,
   safeSendRuntimeMessage,
+  showPickerHint,
   showToast,
 } from './overlay.js'
 
@@ -13,11 +14,12 @@ let pinCounter = 0
 
 function stopPicker(): void {
   pickerActive = false
+  showPickerHint(false)
   const box = getPickerHoverBox()
   if (box) box.style.display = 'none'
   document.removeEventListener('mousemove', onPickerMove, true)
-  document.removeEventListener('click', onPickerClick, true)
-  document.removeEventListener('keydown', onPickerKey, true)
+  window.removeEventListener('click', onPickerClick, true)
+  window.removeEventListener('keydown', onPickerKey, true)
 }
 
 function onPickerMove(e: MouseEvent): void {
@@ -25,7 +27,10 @@ function onPickerMove(e: MouseEvent): void {
   const box = getPickerHoverBox()
   if (!box) return
   const target = document.elementFromPoint(e.clientX, e.clientY)
-  if (!target) return
+  if (!target || isOverlayTarget(target)) {
+    box.style.display = 'none'
+    return
+  }
   const r = target.getBoundingClientRect()
   box.style.display = 'block'
   box.style.left = `${r.left}px`
@@ -35,7 +40,7 @@ function onPickerMove(e: MouseEvent): void {
 }
 
 function onPickerClick(e: MouseEvent): void {
-  if (!pickerActive) return
+  if (!pickerActive || isOverlayTarget(e.target)) return
   e.preventDefault()
   e.stopPropagation()
   const target = document.elementFromPoint(e.clientX, e.clientY)
@@ -44,7 +49,7 @@ function onPickerClick(e: MouseEvent): void {
   const selector = computeStableDomSelector(target)
   const text = (target.textContent || '').trim().slice(0, 80)
   void navigator.clipboard?.writeText(selector).catch(() => {})
-  showToast(getContentLanguage() === 'en' ? `BrowserPilot picked: ${selector}` : `已选取并复制：${selector}`)
+  showToast(getContentLanguage() === 'en' ? 'Element selected' : '已选取元素')
   void safeSendRuntimeMessage({
     type: 'browserpilot:picked-element',
     selector,
@@ -55,22 +60,20 @@ function onPickerClick(e: MouseEvent): void {
 
 function onPickerKey(e: KeyboardEvent): void {
   if (e.key === 'Escape') {
+    e.preventDefault()
+    e.stopPropagation()
     stopPicker()
     showToast(getContentLanguage() === 'en' ? 'Element picker cancelled' : '已取消选取元素')
   }
 }
 
 export function startElementPicker(): void {
-  ensureOverlay()
   pickerActive = true
+  showPickerHint(true)
   document.addEventListener('mousemove', onPickerMove, true)
-  document.addEventListener('click', onPickerClick, true)
-  document.addEventListener('keydown', onPickerKey, true)
-  showToast(
-    getContentLanguage() === 'en'
-      ? 'Click any element to inspect with BrowserPilot (Esc to cancel)'
-      : '点击页面任意元素即可选取（按 Esc 取消）',
-  )
+  // Consume picker interactions before the document-level recorder can capture them.
+  window.addEventListener('click', onPickerClick, true)
+  window.addEventListener('keydown', onPickerKey, true)
 }
 
 export function recordContextMenuTarget(target: EventTarget | null): void {

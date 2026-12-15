@@ -50,6 +50,17 @@ async function openPanel(browser: BrowserCDP, extensionId: string) {
 
 type View = Awaited<ReturnType<typeof attach>>
 
+async function switchLanguage(panel: View, returnTo: '#tab-chat' | '#tab-workflows') {
+  await panel.click('#tab-security')
+  await panel.click('#sec-prefs-heading')
+  await panel.wait('document.querySelector("#sp-lang").offsetWidth > 0')
+  const previous = await panel.evaluate('document.documentElement.lang')
+  await panel.click('#sp-lang')
+  await panel.wait(`document.documentElement.lang !== ${JSON.stringify(previous)}`)
+  await panel.click('#sec-prefs-heading')
+  await panel.click(returnTo)
+}
+
 async function withPanel(check: (context: {
   browser: BrowserCDP
   url: string
@@ -156,6 +167,9 @@ it.skipIf(!chrome)('runs a real MV3 side panel flow through takeover, failed che
     expect(await page.evaluate(clicks)).toBe('1')
     expect(await panel.evaluate('document.querySelector(".flow-task").innerText')).toMatch(/仅复查第 3 步|Rechecked step 3/)
     await panel.click('#tab-activity')
+    expect(await panel.evaluate('document.querySelector(".flow-history").open')).toBe(false)
+    await panel.click('.flow-history summary')
+    await panel.wait('document.querySelector(".flow-history-row.is-failed").offsetWidth > 0')
     await panel.click('.flow-history-row.is-failed')
     await panel.click('.flow-retry')
     expect(await page.evaluate(clicks)).toBe('1')
@@ -165,6 +179,13 @@ it.skipIf(!chrome)('runs a real MV3 side panel flow through takeover, failed che
     expect(await second.evaluate(clicks)).toBe('0')
     await panel.click('#tab-activity')
     expect(await panel.evaluate('document.querySelectorAll(".flow-history-row").length')).toBe(3)
+    await panel.click('#sp-more')
+    await panel.wait('document.querySelector("#sp-detach-all:enabled")?.offsetWidth')
+    await panel.click('#sp-detach-all')
+    await panel.wait('document.querySelector("#detach-dialog")?.open')
+    await panel.click('#detach-cancel')
+    await panel.wait('!document.querySelector("#detach-dialog").open')
+    expect(await panel.evaluate('Number(document.querySelector("#sp-tabs-count").textContent)')).toBeGreaterThan(0)
     const feed = await panel.evaluate('document.querySelector("#sp-feed").innerText')
     expect(feed).not.toContain('extension.logActivity')
     expect(feed).toMatch(/核对文字|Check text/)
@@ -188,7 +209,7 @@ it.skipIf(!chrome)('runs and repairs the built-in example from a clean side pane
   await withPanel(async ({ browser, page, panel }) => {
     await panel.wait('document.querySelector(".chat-open-demo:enabled")')
     if (!await panel.evaluate('document.querySelector(".chat-open-demo").textContent.includes("运行")')) {
-      await panel.click('#sp-lang')
+      await switchLanguage(panel, '#tab-chat')
       await panel.wait('document.querySelector(".chat-open-demo").textContent.includes("运行")')
     }
     await panel.click('.chat-open-demo')
@@ -205,10 +226,10 @@ it.skipIf(!chrome)('runs and repairs the built-in example from a clean side pane
     await panel.wait('document.querySelector(".flow-task.is-failed .flow-comparison")')
     expect(await panel.evaluate('Array.from(document.querySelectorAll(".flow-comparison mark"), m => m.textContent)')).toEqual(['3', '4'])
     expect(await panel.evaluate('document.querySelector(".flow-task").innerText')).toContain('修正角标')
-    await panel.click('#sp-lang')
+    await switchLanguage(panel, '#tab-workflows')
     await panel.wait('document.querySelector(".flow-task .flow-practice")?.innerText.includes("Click")')
     expect(await panel.evaluate('document.querySelector(".flow-practice").innerText')).toContain('修正角标')
-    await panel.click('#sp-lang')
+    await switchLanguage(panel, '#tab-workflows')
     await panel.wait('document.querySelector(".flow-recheck")?.innerText.includes("仅复查")')
     await demo.click('#simulate')
     await demo.click('#all')
@@ -218,6 +239,7 @@ it.skipIf(!chrome)('runs and repairs the built-in example from a clean side pane
     expect(await page.evaluate('document.querySelector("#apply").textContent')).toBe('0')
     expect(await listShortcuts()).toEqual([])
     await panel.click('#tab-activity')
+    await panel.click('#tabs-heading')
     const activity = await panel.evaluate('document.getElementById("sp-main").innerText')
     const marker = target.url.split('/orders/')[1]
     expect(activity).not.toContain(marker)
@@ -245,7 +267,7 @@ it.skipIf(!chrome)('runs and repairs the built-in example from a clean side pane
       try { return (await fetch(target.url, { signal: AbortSignal.timeout(600) })).ok } catch { return false }
     }).toBe(false)
     await panel.click('.flow-back')
-    await panel.click('#sp-lang')
+    await switchLanguage(panel, '#tab-workflows')
     await panel.wait('document.querySelector(".wf-open-demo:enabled")?.textContent.includes("Run local demo")')
     await panel.click('.wf-open-demo')
     await panel.wait('document.querySelector(".flow-task.is-done")?.innerText.includes("Verify pending orders")')
@@ -258,15 +280,28 @@ it.skipIf(!chrome)('recovers a draft after a daemon restart and runs a demo with
   try {
     await withPanel(async ({ browser, panel, disconnect, reconnect }) => {
       await panel.wait('document.querySelector(".welcome-agents")')
+      await panel.click('[data-for-select="chat-agent"]')
+      await panel.wait('document.querySelector("[data-menu-for=chat-agent]")?.offsetWidth')
+      expect(await panel.evaluate(`(() => {
+        const menu = document.querySelector('[data-menu-for="chat-agent"]').getBoundingClientRect()
+        const trigger = document.querySelector('[data-for-select="chat-agent"]').getBoundingClientRect()
+        return menu.top >= 0 && menu.bottom <= trigger.top && menu.right <= innerWidth
+      })()`)).toBe(true)
+      await panel.click('[data-for-select="chat-agent"]')
       await panel.click('#sp-pause')
       await panel.wait('document.querySelector(".chat-open-demo:disabled")')
       await panel.click('#sp-pause')
       await panel.wait('document.querySelector(".chat-open-demo:enabled")')
       await panel.click('.welcome-agents')
       await panel.wait('document.querySelector("#sec-agents-drawer[open] #wf-agent-id")?.offsetWidth')
+      await panel.wait('document.querySelector("#sec-host").textContent === "127.0.0.1"')
+      expect(await panel.evaluate('document.querySelector("#sec-block-current").disabled')).toBe(false)
+      await panel.click('#sec-blocked-heading')
+      await panel.wait('document.querySelector("#sec-blocked-input").offsetWidth > 0')
       await panel.evaluate('document.getElementById("sec-blocked-input").value = "127.0.0.1"')
       await panel.click('#sec-blocked-add')
       await panel.wait('document.querySelector("#sec-blocked-chips [data-remove]")')
+      expect(await panel.evaluate('document.querySelector("#sec-block-current").disabled')).toBe(true)
       await panel.click('#tab-chat')
       await panel.click('.chat-open-demo')
       await panel.wait('document.querySelector(".chat-welcome .welcome-error")?.innerText.includes("127.0.0.1")')
@@ -274,6 +309,7 @@ it.skipIf(!chrome)('recovers a draft after a daemon restart and runs a demo with
       await panel.click('#tab-security')
       await panel.click('#sec-blocked-chips [data-remove]')
       await panel.wait('!document.querySelector("#sec-blocked-chips [data-remove]")')
+      await panel.wait('!document.querySelector("#sec-block-current").disabled')
       await panel.click('#tab-chat')
       await panel.click('.welcome-record')
       await panel.wait('document.getElementById("rec-toggle").offsetWidth')
@@ -281,15 +317,20 @@ it.skipIf(!chrome)('recovers a draft after a daemon restart and runs a demo with
       await panel.evaluate('document.querySelector("#chat-input").value = "keep my draft"')
       await disconnect()
       await panel.wait('document.querySelector(".welcome-reconnect") && document.querySelector("#chat-send:disabled")')
+      expect(await panel.evaluate('document.querySelector("#chat-input").offsetHeight')).toBe(0)
       expect(await panel.evaluate('document.querySelector("#start-daemon").textContent')).toBe('npm i -g browserpilot-cdp && browserpilot setup')
       await reconnect()
       if (await panel.evaluate('!!document.querySelector(".welcome-reconnect")')) await panel.click('.welcome-reconnect')
       await panel.wait('document.querySelector("#sp-status.on") && document.querySelector(".chat-open-demo:enabled")')
+      await panel.wait('document.querySelector("#chat-input").offsetHeight > 0')
       expect(await panel.evaluate('document.querySelector("#chat-input").value')).toBe('keep my draft')
       const { targetId } = await browser.send<{ targetId: string }>('Target.createTarget', { url: 'chrome://version/' })
       const restricted = await attach(browser, targetId)
       await restricted.wait('document.readyState === "complete" && document.visibilityState === "visible"')
       await panel.wait('chrome.runtime.sendMessage({type:"browserpilot:get-active-tab-context"}).then(tab => !tab)')
+      await panel.click('#tab-security')
+      await panel.wait('document.querySelector("#sec-block-current").disabled && !document.querySelector("#sec-access").textContent')
+      await panel.click('#tab-chat')
       await panel.click('.chat-open-demo')
       await panel.wait('document.querySelector(".flow-task.is-done")')
       expect(await panel.evaluate('!!document.querySelector(".flow-return")')).toBe(false)

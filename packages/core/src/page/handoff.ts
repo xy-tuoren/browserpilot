@@ -7,10 +7,178 @@ export interface HandoffDeps {
   getUrlAndTitle: () => Promise<{ url: string; title: string }>
 }
 
-/**
- * Displays an interactive in-page Human Handoff card ("请你手动完成操作" / "Your Turn") and pauses until
- * the user clicks "我已完成，继续执行" ("Done, Continue AI") or "取消" ("Cancel") inside the browser tab.
- */
+async function cardPreferences(deps: HandoffDeps, language?: 'zh' | 'en') {
+  const config = await deps.session.transport.getExtensionConfig?.().catch(() => null)
+  return { en: (language ?? config?.language) === 'en', theme: config?.theme }
+}
+
+const approvalActions: Record<string, [string, string]> = {
+  click: ['点击', 'Click'], fill: ['填写', 'Fill'], submit: ['提交', 'Submit'],
+  evaluate: ['执行脚本', 'Run script'], cdp: ['执行 CDP 命令', 'Run CDP command'],
+  cookies: ['访问 Cookie', 'Access cookies'], storage: ['访问网页存储', 'Access web storage'],
+}
+
+function approvalReason(reason: string, en: boolean): string {
+  if (en) return reason
+  const keyword = /^Matched high-risk action keyword "(.+)"$/.exec(reason)
+  if (keyword) return `匹配高风险操作关键词「${keyword[1]}」`
+  const sensitive = /^Sensitive domain "(.+)" requires confirmation before (.+)$/.exec(reason)
+  if (sensitive) return `在敏感站点 ${sensitive[1]} 执行此操作前需要确认`
+  if (/^Strict approval mode requires confirmation for ".+"$/.test(reason)) return '已启用严格模式，执行此操作前需要确认'
+  return reason
+}
+
+type CardOptions = {
+  en: boolean
+  theme?: 'dark' | 'light'
+  message: string
+  approval?: { action: string; hostname: string; reason?: string }
+}
+
+// Both decisions use the same non-modal, closed shadow surface. Keep page and
+// agent-provided content as text, including selectors and the approval reason.
+function cardExpression({ en, theme, message, approval }: CardOptions): string {
+  const labels = {
+    title: approval
+      ? (en ? 'Confirm action' : '操作确认')
+      : (en ? 'Your turn' : '请你手动完成操作'),
+    secondary: approval ? (en ? 'Deny' : '拒绝') : (en ? 'Cancel' : '取消'),
+    primary: approval ? (en ? 'Allow Once' : '允许本次') : (en ? 'Done, Continue AI' : '我已完成，继续执行'),
+    disclosure: en ? 'Long-term access' : '长期授权',
+    notice: en
+      ? 'Trusting this site also skips future in-page confirmations for this domain.'
+      : '信任后，此域名下的后续网页操作将免去页面内确认。',
+    trust: en ? 'Trust This Site and Allow' : '信任本站并允许本次',
+  }
+  return `(() => {
+    const approval = ${JSON.stringify(approval ?? null)};
+    const labels = ${JSON.stringify(labels)};
+    const hostId = approval ? '__browserpilot_approval_host' : '__browserpilot_handoff_host';
+    document.getElementById(hostId)?.remove();
+    const host = document.createElement('div');
+    host.id = hostId;
+    host.style.cssText = 'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
+    const shadow = host.attachShadow({mode: 'closed'});
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(\`
+      * { box-sizing: border-box; }
+      .bp-card {
+        --bp-bg: #fff;
+        --bp-ink: #192530;
+        --bp-sub: #536577;
+        --bp-line: #d1dbe3;
+        --bp-soft: #f7f9fb;
+        --bp-warn: #8d4f00;
+        --bp-focus: #0f766e;
+        --bp-danger: #b63838;
+        position: fixed;
+        bottom: 16px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: min(440px, calc(100vw - 24px));
+        max-height: calc(100vh - 32px);
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        overflow-wrap: anywhere;
+        pointer-events: auto;
+        border: 1px solid var(--bp-line);
+        border-radius: 12px;
+        background: var(--bp-bg);
+        color: var(--bp-ink);
+        padding: 14px 16px;
+        box-shadow: 0 4px 18px rgba(16, 21, 28, .16);
+        font: 400 13px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+        direction: ltr;
+        text-align: left;
+        color-scheme: light;
+      }
+      .bp-card.dark {
+        --bp-bg: #19212b;
+        --bp-ink: #edf3f8;
+        --bp-sub: #acbbc9;
+        --bp-line: #405060;
+        --bp-soft: #10151c;
+        --bp-warn: #ffca79;
+        --bp-focus: #5ee1d0;
+        --bp-danger: #ff9898;
+        color-scheme: dark;
+      }
+      .bp-title { color: var(--bp-warn); font-weight: 600; font-size: 14px; }
+      .bp-title::before {
+        content: '';
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        margin: 0 7px 2px 0;
+        background: currentColor;
+        border-radius: 50%;
+      }
+      .bp-domain { margin: 6px 0 4px; font-weight: 600; unicode-bidi: isolate; }
+      .bp-msg { margin-top: 5px; white-space: pre-wrap; unicode-bidi: plaintext; }
+      .bp-reason, details { font-size: 12px; color: var(--bp-sub); margin-top: 6px; }
+      summary { width: fit-content; padding: 5px 0; cursor: pointer; font-weight: 500; }
+      details[open] { padding-bottom: 12px; border-bottom: 1px solid var(--bp-line); }
+      .bp-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+      button {
+        cursor: pointer;
+        border-radius: 8px;
+        border: 1px solid var(--bp-line);
+        background: var(--bp-bg);
+        color: var(--bp-ink);
+        font: inherit;
+        font-weight: 500;
+        padding: 6px 12px;
+        max-width: 100%;
+        min-height: 34px;
+      }
+      button:hover { background: var(--bp-soft); }
+      .bp-resume, .bp-allow { background: #0f766e; border-color: transparent; color: #fff; }
+      .bp-resume:hover, .bp-allow:hover { background: #0b655e; }
+      .bp-trust { color: var(--bp-danger); margin-top: 8px; }
+      :focus-visible { outline: 2px solid var(--bp-focus); outline-offset: 2px; }
+      @media (pointer: coarse) { button { min-height: 44px; } }
+    \`);
+    shadow.adoptedStyleSheets = [sheet];
+    const make = (tag, name, text = '') => {
+      const el = document.createElement(tag);
+      el.className = 'bp-' + name;
+      el.textContent = text;
+      return el;
+    };
+    const button = (decision, label) => {
+      const btn = make('button', decision, label);
+      btn.type = 'button';
+      btn.onclick = () => {
+        globalThis.${approval ? '__browserpilotApprovalDecision' : '__browserpilotHandoffDone'}?.(decision);
+        host.remove();
+      };
+      return btn;
+    };
+    const theme = ${JSON.stringify(theme ?? null)} ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    const card = make('div', 'card ' + theme);
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-label', 'BrowserPilot · ' + labels.title);
+    card.lang = '${en ? 'en' : 'zh-CN'}';
+    card.append(make('div', 'title', 'BrowserPilot · ' + labels.title));
+    const domain = approval ? approval.hostname : location.hostname;
+    const target = [domain, approval?.action].filter(Boolean).join(' · ');
+    if (target) card.append(make('div', 'domain', target));
+    card.append(make('div', 'msg', ${JSON.stringify(message)}));
+    if (approval?.reason) card.append(make('div', 'reason', approval.reason));
+    if (approval && domain) {
+      const access = make('details', 'access');
+      access.append(make('summary', 'more', labels.disclosure), make('div', 'notice', labels.notice), button('trust', labels.trust));
+      card.append(access);
+    }
+    const actions = make('div', 'actions');
+    actions.append(button(approval ? 'deny' : 'cancel', labels.secondary), button(approval ? 'allow' : 'resume', labels.primary));
+    card.append(actions);
+    shadow.append(card);
+    (document.documentElement || document.body).appendChild(host);
+  })()`
+}
+
+/** Pause automation while the user completes a task in the page. */
 export async function requestHumanHandoff(
   deps: HandoffDeps,
   message: string,
@@ -21,23 +189,7 @@ export async function requestHumanHandoff(
   const start = Date.now()
   const bindingName = '__browserpilotHandoffDone'
 
-  let lang: 'zh' | 'en' = options.language === 'en' ? 'en' : 'zh'
-  if (!options.language) {
-    const extRpc = (
-      deps.session.transport as {
-        rpc?: (method: string) => Promise<{ config?: { language?: string } } | null>
-      }
-    ).rpc
-    if (typeof extRpc === 'function') {
-      const extState = await extRpc.call(deps.session.transport, 'extension.getState').catch(() => null)
-      if (extState?.config?.language === 'en') lang = 'en'
-    }
-  }
-  const isEn = lang === 'en'
-  const cardTitle = isEn ? 'BrowserPilot · Your Turn' : 'BrowserPilot · 请你手动完成操作'
-  const resumeLabel = isEn ? 'Done, Continue AI' : '我已完成，继续执行'
-  const cancelLabel = isEn ? 'Cancel' : '取消'
-
+  const preferences = await cardPreferences(deps, options.language)
   await deps.session.ensureBaseDomains()
   await deps.session.send('Runtime.addBinding', { name: bindingName }).catch(() => {})
   await deps.session.transport
@@ -55,81 +207,7 @@ export async function requestHumanHandoff(
     resolveAction(payload === 'cancel' ? 'cancel' : 'resume')
   })
 
-  const injectCard = async () => {
-    await deps
-      .evaluate(`(() => {
-        const old = document.getElementById('__browserpilot_handoff_host');
-        if (old) old.remove();
-        const host = document.createElement('div');
-        host.id = '__browserpilot_handoff_host';
-        host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
-        const shadow = host.attachShadow({ mode: 'closed' });
-        const style = document.createElement('style');
-        style.textContent = \`
-          .bp-edge {
-            position: fixed; inset: 0; pointer-events: none;
-            box-shadow: inset 0 0 0 3px rgba(245, 158, 11, 0.72), inset 0 0 26px rgba(245, 158, 11, 0.22);
-          }
-          .bp-card {
-            position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
-            pointer-events: auto;
-            display: flex; align-items: center; gap: 14px; max-width: 560px;
-            background: rgba(15, 23, 42, 0.94); color: #f8fafc;
-            border: 1px solid rgba(251, 191, 36, 0.55);
-            backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-            border-radius: 14px; padding: 12px 16px;
-            box-shadow: 0 14px 36px rgba(2, 6, 23, 0.45);
-            font: 500 13px/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
-          }
-          .bp-dot {
-            width: 10px; height: 10px; border-radius: 999px; flex: none;
-            background: #fbbf24; box-shadow: 0 0 10px #f59e0b;
-          }
-          .bp-msg { flex: 1; color: #f1f5f9; }
-          .bp-title { font-weight: 700; font-size: 12px; color: #fcd34d; margin-bottom: 2px; }
-          .bp-actions { display: flex; gap: 8px; flex: none; }
-          button {
-            cursor: pointer; border-radius: 8px; border: 1px solid transparent;
-            padding: 7px 12px; font: 600 12px/1 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
-          }
-          .bp-resume { background: linear-gradient(135deg, #2dd4bf, #06b6d4); color: #042f2e; }
-          .bp-resume:hover { filter: brightness(1.06); }
-          .bp-cancel { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; border-color: rgba(148, 163, 184, 0.3); }
-          .bp-cancel:hover { background: rgba(148, 163, 184, 0.28); }
-        \`;
-        shadow.appendChild(style);
-        const edge = document.createElement('div');
-        edge.className = 'bp-edge';
-        const card = document.createElement('div');
-        card.className = 'bp-card';
-        const dot = document.createElement('div');
-        dot.className = 'bp-dot';
-        const msgWrap = document.createElement('div');
-        msgWrap.className = 'bp-msg';
-        const title = document.createElement('div');
-        title.className = 'bp-title';
-        title.textContent = ${JSON.stringify(cardTitle)};
-        const body = document.createElement('div');
-        body.textContent = ${JSON.stringify(message)};
-        msgWrap.append(title, body);
-        const actions = document.createElement('div');
-        actions.className = 'bp-actions';
-        const btnResume = document.createElement('button');
-        btnResume.className = 'bp-resume';
-        btnResume.textContent = ${JSON.stringify(resumeLabel)};
-        btnResume.onclick = () => { globalThis.${bindingName}?.('resume'); host.remove(); };
-        const btnCancel = document.createElement('button');
-        btnCancel.className = 'bp-cancel';
-        btnCancel.textContent = ${JSON.stringify(cancelLabel)};
-        btnCancel.onclick = () => { globalThis.${bindingName}?.('cancel'); host.remove(); };
-        actions.append(btnResume, btnCancel);
-        card.append(dot, msgWrap, actions);
-        shadow.append(edge, card);
-        (document.documentElement || document.body).appendChild(host);
-      })()`)
-      .catch(() => {})
-  }
-
+  const injectCard = () => deps.evaluate(cardExpression({ ...preferences, message })).catch(() => {})
   await injectCard()
   const offLoad = deps.session.on('Page.loadEventFired', () => {
     void injectCard()
@@ -193,30 +271,14 @@ export async function requestActionApproval(
   const start = Date.now()
   const bindingName = '__browserpilotApprovalDecision'
 
-  let lang: 'zh' | 'en' = options.language === 'en' ? 'en' : 'zh'
-  if (!options.language) {
-    const extRpc = (
-      deps.session.transport as {
-        rpc?: (method: string) => Promise<{ config?: { language?: string } } | null>
-      }
-    ).rpc
-    if (typeof extRpc === 'function') {
-      const extState = await extRpc.call(deps.session.transport, 'extension.getState').catch(() => null)
-      if (extState?.config?.language === 'en') lang = 'en'
-    }
-  }
-  const meta = await deps.getUrlAndTitle().catch(() => ({ url: '', title: '' }))
+  const [preferences, meta] = await Promise.all([
+    cardPreferences(deps, options.language),
+    deps.getUrlAndTitle().catch(() => ({ url: '', title: '' })),
+  ])
   let hostname = ''
   try {
     hostname = new URL(meta.url).hostname.toLowerCase()
   } catch {}
-
-  const isEn = lang === 'en'
-  const cardTitle = isEn ? 'BrowserPilot · Confirm High-Risk Action' : 'BrowserPilot · 高风险操作确认'
-  const allowLabel = isEn ? 'Allow Once' : '允许本次'
-  const trustLabel = isEn ? 'Trust This Site' : '信任本站'
-  const denyLabel = isEn ? 'Deny' : '拒绝'
-  const summaryText = options.reason ? `${options.detail}（${options.reason}）` : options.detail
 
   await deps.session.ensureBaseDomains()
   await deps.session.send('Runtime.addBinding', { name: bindingName }).catch(() => {})
@@ -237,85 +299,17 @@ export async function requestActionApproval(
     else resolveDecision('deny')
   })
 
-  await deps
-    .evaluate(`(() => {
-      const old = document.getElementById('__browserpilot_approval_host');
-      if (old) old.remove();
-      const host = document.createElement('div');
-      host.id = '__browserpilot_approval_host';
-      host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
-      const shadow = host.attachShadow({ mode: 'closed' });
-      const style = document.createElement('style');
-      style.textContent = \`
-        .bp-edge {
-          position: fixed; inset: 0; pointer-events: none;
-          box-shadow: inset 0 0 0 3px rgba(244, 63, 94, 0.72), inset 0 0 26px rgba(244, 63, 94, 0.22);
-        }
-        .bp-card {
-          position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
-          pointer-events: auto;
-          display: flex; align-items: center; gap: 14px; max-width: 680px;
-          background: rgba(15, 23, 42, 0.96); color: #f8fafc;
-          border: 1px solid rgba(244, 63, 94, 0.65);
-          backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-          border-radius: 14px; padding: 12px 16px;
-          box-shadow: 0 14px 36px rgba(2, 6, 23, 0.5);
-          font: 500 13px/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
-        }
-        .bp-dot {
-          width: 10px; height: 10px; border-radius: 999px; flex: none;
-          background: #fb7185; box-shadow: 0 0 10px #f43f5e;
-        }
-        .bp-msg { flex: 1; color: #f1f5f9; }
-        .bp-title { font-weight: 700; font-size: 12px; color: #fda4af; margin-bottom: 2px; }
-        .bp-actions { display: flex; gap: 8px; flex: none; }
-        button {
-          cursor: pointer; border-radius: 8px; border: 1px solid transparent;
-          padding: 7px 11px; font: 600 12px/1 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
-          white-space: nowrap;
-        }
-        .bp-allow { background: linear-gradient(135deg, #2dd4bf, #06b6d4); color: #042f2e; }
-        .bp-allow:hover { filter: brightness(1.06); }
-        .bp-trust { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.45); }
-        .bp-trust:hover { background: rgba(56, 189, 248, 0.3); }
-        .bp-deny { background: rgba(244, 63, 94, 0.2); color: #fecdd3; border-color: rgba(244, 63, 94, 0.45); }
-        .bp-deny:hover { background: rgba(244, 63, 94, 0.34); }
-      \`;
-      shadow.appendChild(style);
-      const edge = document.createElement('div');
-      edge.className = 'bp-edge';
-      const card = document.createElement('div');
-      card.className = 'bp-card';
-      const dot = document.createElement('div');
-      dot.className = 'bp-dot';
-      const msgWrap = document.createElement('div');
-      msgWrap.className = 'bp-msg';
-      const title = document.createElement('div');
-      title.className = 'bp-title';
-      title.textContent = ${JSON.stringify(cardTitle)};
-      const body = document.createElement('div');
-      body.textContent = ${JSON.stringify(summaryText)};
-      msgWrap.append(title, body);
-      const actions = document.createElement('div');
-      actions.className = 'bp-actions';
-      const btnAllow = document.createElement('button');
-      btnAllow.className = 'bp-allow';
-      btnAllow.textContent = ${JSON.stringify(allowLabel)};
-      btnAllow.onclick = () => { globalThis.${bindingName}?.('allow'); host.remove(); };
-      const btnTrust = document.createElement('button');
-      btnTrust.className = 'bp-trust';
-      btnTrust.textContent = ${JSON.stringify(trustLabel)};
-      btnTrust.onclick = () => { globalThis.${bindingName}?.('trust'); host.remove(); };
-      const btnDeny = document.createElement('button');
-      btnDeny.className = 'bp-deny';
-      btnDeny.textContent = ${JSON.stringify(denyLabel)};
-      btnDeny.onclick = () => { globalThis.${bindingName}?.('deny'); host.remove(); };
-      actions.append(btnAllow, btnTrust, btnDeny);
-      card.append(dot, msgWrap, actions);
-      shadow.append(edge, card);
-      (document.documentElement || document.body).appendChild(host);
-    })()`)
-    .catch(() => {})
+  await deps.evaluate(cardExpression({
+    ...preferences,
+    message: options.detail,
+    approval: {
+      hostname,
+      action: Object.hasOwn(approvalActions, options.action)
+        ? approvalActions[options.action][preferences.en ? 1 : 0]
+        : options.action,
+      reason: options.reason && approvalReason(options.reason, preferences.en),
+    },
+  })).catch(() => {})
 
   let timer: ReturnType<typeof setTimeout> | null = null
   try {

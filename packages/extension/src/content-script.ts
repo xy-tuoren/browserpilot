@@ -9,7 +9,7 @@ import {
   moveGhostCursor,
   removeOrphanedOverlayHost,
   safeSendRuntimeMessage,
-  setContentLanguage,
+  setOverlayPreferences,
   setOverlayVisible,
   showHighlight,
   updateControlBanner,
@@ -30,14 +30,17 @@ function bootstrapContentScript(): void {
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || typeof msg !== 'object') return false
-    if (typeof msg.language === 'string') {
-      setContentLanguage(msg.language)
-    }
-
     if (msg.type === 'browserpilot:control-banner') {
       updateControlBanner(msg)
       sendResponse({ ok: true })
       return false
+    }
+    setOverlayPreferences(msg)
+    // The picker and recorder can start on tabs that have not received banner updates.
+    if (msg.type === 'browserpilot:start-picker' || (msg.type === 'browserpilot:set-codegen' && msg.active)) {
+      void safeSendRuntimeMessage<{ theme?: 'dark' | 'light'; language?: 'zh' | 'en' }>({
+        type: 'browserpilot:get-tab-banner',
+      }).then((res) => { if (res) setOverlayPreferences(res) })
     }
     if (msg.type === 'browserpilot:set-overlay-visible') {
       setOverlayVisible(Boolean(msg.visible))
@@ -84,10 +87,8 @@ function bootstrapContentScript(): void {
     type: 'browserpilot:get-tab-banner',
   }).then((res) => {
     if (res && typeof res === 'object') {
-      setContentLanguage(res.language)
-      if (res.active) {
-        updateControlBanner({ ...res, active: true })
-      }
+      if (res.active) updateControlBanner({ ...res, active: true })
+      else setOverlayPreferences(res)
       if (res.codegenActive) {
         setSidePanelCodegenState(true, Boolean(res.codegenAssertMode))
       }

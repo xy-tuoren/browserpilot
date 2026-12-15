@@ -1,8 +1,10 @@
 import { Window } from 'happy-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as chatApi from '../src/sidepanel/api.js'
+import { readStoredConversations } from '../src/sidepanel/chat-utils.js'
 import type { AgentStreamEvent } from '@browserpilot/protocol'
 import {
+  type ChatMessage,
   extractReplayStepsFromChatTools,
   renderMarkdownSafe,
   SidePanelChatController,
@@ -48,10 +50,11 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
     ;(globalThis as Record<string, unknown>).SVGElement = happyWin.SVGElement
 
     happyWin.document.body.innerHTML = `
+      <section id="chat-section">
       <select id="chat-agent"></select>
       <button id="chat-refresh-agents" type="button"></button>
       <button id="chat-new" type="button"></button>
-      <div id="chat-history-row" style="display:none">
+      <div id="chat-history-row" hidden>
         <select id="chat-history"></select>
         <button id="chat-del-conv" type="button"></button>
       </div>
@@ -67,17 +70,158 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
       <div id="chat-slash-pop" style="display:none"></div>
       <div id="chat-attachments" style="display:none"></div>
       <div id="chat-messages"></div>
+      <div id="chat-pending"></div>
       <div id="chat-page-bar"><span id="chat-tab-badge"></span></div>
+      </section>
     `
     setScrollMetrics(byId('chat-messages'), 400, 400)
   })
 
   afterEach(async () => {
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
     await happyWin.happyDOM.close()
     for (const [k, v] of Object.entries(prevGlobals)) {
       ;(globalThis as Record<string, unknown>)[k] = v
     }
+  })
+
+  it('only hides the disconnected welcome controls when history is empty and restores them on reconnect', async () => {
+    const ctrl = new SidePanelChatController()
+    ctrl.init()
+    const section = byId('chat-section')
+    expect(section.classList.contains('offline-welcome')).toBe(true)
+    vi.spyOn(chatApi, 'fetchDetectedAgents').mockResolvedValue([])
+    ctrl.onStateChanged('zh', true)
+    expect(section.classList.contains('offline-welcome')).toBe(false)
+    const internal = ctrl as unknown as { messages: ChatMessage[] }
+    internal.messages.push({ id: 'prompt', role: 'user', text: 'Review', thinking: '', tools: [], permissions: [] })
+    ctrl.persistCurrentConversation()
+    ctrl.onStateChanged('zh', false)
+    ctrl.startNewConversation()
+    expect(section.classList.contains('offline-welcome')).toBe(false)
+    expect(byId('chat-history').textContent).toContain('Review')
+    const id = byId<HTMLSelectElement>('chat-history').options[1].value
+    ctrl.deleteConversation(id)
+    expect(section.classList.contains('offline-welcome')).toBe(true)
+  })
+
+  it('keeps active permissions above the composer, prevents duplicates, and never marks a stale request allowed', async () => {
+    const ctrl = new SidePanelChatController()
+    ctrl.init()
+    const msg: ChatMessage = {
+      id: 'approval', role: 'assistant', streaming: true, text: '', thinking: '', tools: [], permissions: [],
+    }
+    ;(ctrl as unknown as { messages: ChatMessage[] }).messages.push(msg)
+    const options = [
+      { id: 'read', label: 'Read once', kind: 'allow' as const },
+      { id: 'deny', label: 'Reject', kind: 'deny' as const },
+    ]
+    const ask = (requestId: string) => ctrl.handleStreamEvent(msg, {
+      type: 'permission', runId: 'r', requestId, title: 'Read file', detail: 'report.txt', options,
+    })
+    const list = byId('chat-messages')
+    const pending = byId('chat-pending')
+    const button = (i: number) => pending.querySelectorAll('button')[i]
+    const reply = (resolved: boolean) => Response.json({ ok: true, resolved })
+    const request = vi.fn()
+      .mockResolvedValueOnce(reply(false))
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(reply(true))
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce(reply(false))
+      .mockResolvedValueOnce(reply(true))
+    vi.stubGlobal('chrome', { runtime: {
+      sendMessage: async () => ({ httpUrl: 'http://127.0.0.1:1234', token: 'test' }),
+    } })
+    vi.stubGlobal('fetch', request)
+    ask('one')
+    ask('one')
+    expect(pending.querySelectorAll('.chat-perm-card')).toHaveLength(1)
+    expect(pending.textContent).toContain('report.txt')
+    expect(list.querySelector('.chat-perm-card')).toBeNull()
+    button(0).click()
+    expect(button(0).disabled && button(1).disabled).toBe(true)
+    button(0).click()
+    expect(pending.textContent).toContain('正在提交')
+    expect(list.querySelector('.chat-perm-card')).toBeNull()
+    await vi.waitFor(() => expect(list.textContent).toContain('已失效'))
+    expect(request).toHaveBeenCalledOnce()
+    expect(request.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal)
+    expect(list.querySelector('.ok')).toBeNull()
+    expect(pending.children).toHaveLength(0)
+
+    ask('two')
+    button(1).click()
+    await vi.waitFor(() => expect(pending.querySelector('[role="alert"]')).toBeTruthy())
+    expect(button(1).disabled).toBe(false)
+    button(1).click()
+    await vi.waitFor(() => expect(list.textContent).toContain('已拒绝'))
+    expect(list.querySelector('.ok')).toBeNull()
+    expect(JSON.parse(request.mock.calls[2][1].body)).toEqual({ requestId: 'two', optionId: 'deny', allow: false })
+
+    ask('lost')
+    button(0).click()
+    await vi.waitFor(() => expect(pending.querySelector('[role="alert"]')).toBeTruthy())
+    button(0).click()
+    await vi.waitFor(() => expect(list.textContent).toContain('提交未确认'))
+    expect(pending.children).toHaveLength(0)
+
+    ask('three')
+    button(0).click()
+    ctrl.handleStreamEvent(msg, { type: 'done', runId: 'r', durationMs: 60 })
+    expect(pending.children).toHaveLength(0)
+    expect(list.querySelector('[data-request-id="three"]')?.textContent).toContain('提交未确认')
+    await vi.waitFor(() => expect(list.textContent).toContain('已允许'))
+    expect(list.querySelectorAll('.ok')).toHaveLength(1)
+    ctrl.persistCurrentConversation()
+    const restored = new SidePanelChatController()
+    await restored.restorePersistedConversations()
+    restored.onStateChanged('en', false)
+    expect(list.textContent).toContain('Expired')
+    expect(list.textContent).toContain('Denied')
+    expect(list.textContent).toContain('Allowed')
+    expect(pending.children).toHaveLength(0)
+  })
+
+  it.each(['switch', 'return', 'delete'] as const)('routes a late permission acknowledgement after %s without reviving an active request', async (action) => {
+    const ctrl = new SidePanelChatController()
+    ctrl.init()
+    await ctrl.restorePersistedConversations()
+    const state = ctrl as unknown as { currentConvId: string; messages: ChatMessage[] }
+    const msg: ChatMessage = { id: 'reply', role: 'assistant', text: '', thinking: '', tools: [], permissions: [], streaming: true }
+    state.messages.push({ ...msg, id: 'other', role: 'user', text: 'Other conversation', streaming: false })
+    ctrl.persistCurrentConversation()
+    const other = state.currentConvId
+    ctrl.startNewConversation()
+    state.messages.push(msg)
+    ctrl.persistCurrentConversation()
+    const origin = state.currentConvId
+    let acknowledge!: (accepted: boolean) => void
+    const delayed = new Promise<boolean>((resolve) => { acknowledge = resolve })
+    vi.spyOn(chatApi, 'submitAgentPermission').mockReturnValue(delayed)
+    ctrl.handleStreamEvent(msg, {
+      type: 'permission', runId: 'r', requestId: 'read', title: 'Read file',
+      options: [{ id: 'yes', label: 'Approve', kind: 'allow' }],
+    })
+    const pending = byId('chat-pending')
+    pending.querySelector('button')!.click()
+    expect(pending.textContent).toContain('正在提交')
+    if (action === 'delete') ctrl.deleteConversation(origin)
+    else ctrl.switchConversation(other)
+    if (action === 'return') ctrl.switchConversation(origin)
+    expect(pending.children).toHaveLength(0)
+    const current = byId('chat-messages')
+    expect(current.textContent).toContain(action === 'return' ? '提交未确认' : 'Other conversation')
+    acknowledge(true)
+    await delayed
+    const stored = await readStoredConversations()
+    expect(stored?.activeConversationId).toBe(action === 'return' ? origin : other)
+    expect(current.textContent).toContain(action === 'return' ? '已允许' : 'Other conversation')
+    const original = stored?.conversations.find((conv) => conv.id === origin)
+    if (action === 'delete') expect(original).toBeUndefined()
+    else expect(original?.messages[0].permissions[0].status).toBe('allowed')
+    expect(pending.children).toHaveLength(0)
   })
 
   it.each(['new', 'switch'] as const)('ignores a cancelled stream after %s conversation', async (action) => {
@@ -185,11 +329,14 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
     })
 
     const toolDetailsBefore = list.querySelectorAll<HTMLDetailsElement>('.chat-tool')[0]
+    const stepsBefore = list.querySelector<HTMLDetailsElement>('.chat-steps')!
+    expect(stepsBefore.querySelector('summary')?.textContent).toContain('browser_snapshot')
     const thinkingDetailsBefore = list.querySelectorAll<HTMLDetailsElement>('.chat-thinking')[0]
     expect(toolDetailsBefore).toBeDefined()
     expect(thinkingDetailsBefore).toBeDefined()
 
     // Simulate user expanding both <details> panels AND scrolling up to read earlier history
+    stepsBefore.open = true
     toolDetailsBefore.open = true
     thinkingDetailsBefore.open = true
     setScrollMetrics(list, 1200, 300)
@@ -212,6 +359,8 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
     const toolDetailsAfter = list.querySelectorAll<HTMLDetailsElement>('.chat-tool')[0]
     const thinkingDetailsAfter = list.querySelectorAll<HTMLDetailsElement>('.chat-thinking')[0]
     expect(toolDetailsAfter).toBe(toolDetailsBefore)
+    expect(list.querySelector('.chat-steps')).toBe(stepsBefore)
+    expect(stepsBefore.open).toBe(true)
     expect(toolDetailsAfter.open).toBe(true)
     expect(thinkingDetailsAfter).toBe(thinkingDetailsBefore)
     expect(thinkingDetailsAfter.open).toBe(true)
@@ -279,7 +428,7 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
     expect((ctrl2 as unknown as { sessionId?: string }).sessionId).toBe('sess_persisted_42')
 
     const historyRow = byId('chat-history-row')
-    expect(historyRow.style.display).toBe('flex')
+    expect(historyRow.hidden).toBe(false)
 
     // Start new conversation clears active messages while keeping stored history
     const savedId = (ctrl2 as unknown as { currentConvId: string }).currentConvId
@@ -301,7 +450,7 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
 
     // Deleting the only conversation hides history bar and returns to welcome view
     ctrl2.deleteConversation(savedId)
-    expect(historyRow.style.display).toBe('none')
+    expect(historyRow.hidden).toBe(true)
     expect(list.querySelectorAll('.chat-welcome').length).toBe(1)
   })
 
@@ -395,6 +544,10 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
     expect(list.querySelectorAll('.chat-save-shortcut-btn').length).toBe(0)
 
     ctrl.handleStreamEvent(msg, { type: 'done', runId: 'r_sc', text: 'Done!' })
+    const stepsGroup = list.querySelector<HTMLDetailsElement>('.chat-steps')!
+    expect(stepsGroup.open).toBe(false)
+    expect(stepsGroup.querySelector('summary')?.textContent).toContain('已完成 1 步')
+    expect(stepsGroup.previousElementSibling).toBe(list.querySelector('.chat-text'))
     const saveBtns = list.querySelectorAll('.chat-save-shortcut-btn')
     expect(saveBtns.length).toBe(1)
     expect(saveBtns[0].textContent).toContain('(1)')

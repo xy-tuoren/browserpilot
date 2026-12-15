@@ -274,6 +274,11 @@ describe.skipIf(!chromeBin)('@browserpilot/core v1.6 Codegen & Interactive Trace
 
     // Open the generated standalone single-file HTML report inside real Chromium and inspect its live UI!
     const viewerTab = await manager.openTab({ url: `file://${traceHtmlPath}` })
+    const resizeViewer = async (width: number, height: number) => {
+      await viewerTab.session.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
+      await viewerTab.page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))')
+    }
+    await resizeViewer(1360, 800)
     await viewerTab.page.waitForLocator('#hdr-title')
 
     // 1. Verify </script> payload did NOT execute XSS or corrupt the JSON blob!
@@ -327,6 +332,32 @@ describe.skipIf(!chromeBin)('@browserpilot/core v1.6 Codegen & Interactive Trace
     expect(await viewerTab.page.evaluate<string>('document.querySelector("pre.code-block").textContent')).toContain(
       '@playwright/test',
     )
+
+    // Narrow windows prioritize screenshots. The inspector and actions remain reachable,
+    // and selecting an action from the drawer must reveal its screenshot again.
+    await resizeViewer(900, 650)
+    expect(await viewerTab.page.evaluate('document.getElementById("details-pane").hidden')).toBe(true)
+    expect(await viewerTab.page.evaluate('document.getElementById("steps-pane").hidden')).toBe(false)
+    await resizeViewer(320, 640)
+    expect(await viewerTab.page.evaluate('document.querySelector(".stage-pane").clientWidth')).toBe(320)
+    expect(await viewerTab.page.evaluate('document.getElementById("filmstrip").hidden')).toBe(true)
+    await viewerTab.page.click('#toggle-steps')
+    await viewerTab.page.click('#ltab-steps')
+    await viewerTab.page.click('.step-item >> nth=3')
+    expect(await viewerTab.page.evaluate('document.getElementById("steps-pane").hidden')).toBe(true)
+    await viewerTab.page.click('#vmode-split')
+    expect(await viewerTab.page.evaluate(`(() => {
+      const [before, after] = document.querySelectorAll('.split-grid .frame-wrap')
+      return before.clientWidth > 270 && after.getBoundingClientRect().top >= before.getBoundingClientRect().bottom
+    })()`)).toBe(true)
+    await viewerTab.page.click('#toggle-details')
+    await viewerTab.page.click('#rtab-net')
+    expect(await viewerTab.locator('#right-body').innerText()).toContain('POST 200')
+    await viewerTab.page.pressKey('Escape')
+    await viewerTab.page.click('#step-next')
+    expect(await viewerTab.locator('#step-position').innerText()).toBe('5 / 5')
+    await viewerTab.page.click('#hdr-status')
+    expect(await viewerTab.locator('#right-body').innerText()).toContain('#non-existent-ghost-button')
 
     // 5. Verify `SessionManager.exec(..., { tracePath })` auto-saves trace even when script throws mid-flight!
     const crashTracePath = path.join(tmpDir, 'crash-trace.html')

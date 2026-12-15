@@ -2,6 +2,7 @@ import {
   deriveTaskTabGroup,
   type AgentActiveTabContext,
   type AgentPermissionMode,
+  type AgentPermissionOption,
   type AgentStreamEvent,
   type DetectedAgentInfo,
   type ExtensionLanguage,
@@ -19,6 +20,7 @@ import {
   submitAgentPermission,
 } from './api.js'
 import {
+  archivedPermission,
   filterAgentsForPicker,
   isNearBottom,
   MAX_CONVERSATIONS,
@@ -213,6 +215,7 @@ export class SidePanelChatController {
     })
 
     this.renderControls()
+    this.renderHistorySelect()
     this.renderMessages()
     void this.restorePersistedConversations()
   }
@@ -255,9 +258,10 @@ export class SidePanelChatController {
   }
 
   deleteConversation(convId: string): void {
+    // Stopping can persist the cancelled message. Remove it only afterwards.
+    if (this.currentConvId === convId) this.stopCurrentRun()
     this.conversations = this.conversations.filter((c) => c.id !== convId)
     if (this.currentConvId === convId) {
-      this.stopCurrentRun()
       if (this.conversations.length > 0) {
         this.loadConversationIntoView(this.conversations[0])
       } else {
@@ -285,7 +289,7 @@ export class SidePanelChatController {
       ...m,
       thinking: m.thinking ?? '',
       tools: (m.tools ?? []).map((t) => ({ ...t })),
-      permissions: (m.permissions ?? []).map((p) => ({ ...p })),
+      permissions: (m.permissions ?? []).map(archivedPermission),
       streaming: false,
     }))
     this.renderMessages({ forceScroll: true })
@@ -322,16 +326,14 @@ export class SidePanelChatController {
   }
 
   private renderHistorySelect(): void {
+    $('chat-section')?.classList.toggle('offline-welcome', !this.connected && !this.messages.length && !this.conversations.length)
     const row = $('chat-history-row')
     const sel = $<HTMLSelectElement>('chat-history')
     const delBtn = $('chat-del-conv')
     if (!row || !sel) return
-    if (this.conversations.length === 0) {
-      row.style.display = 'none'
-      return
-    }
+    row.hidden = this.conversations.length === 0
+    if (row.hidden) return
     const t = MESSAGES[this.lang]
-    row.style.display = 'flex'
     sel.innerHTML = ''
 
     const freshOpt = document.createElement('option')
@@ -357,6 +359,7 @@ export class SidePanelChatController {
 
     if (delBtn) {
       delBtn.title = t.chatDeleteConv
+      delBtn.setAttribute('aria-label', t.chatDeleteConv)
       delBtn.style.display = this.currentConvId ? '' : 'none'
     }
   }
@@ -577,12 +580,18 @@ export class SidePanelChatController {
     const newBtn = $('chat-new')
     if (newBtn) setButtonLabel(newBtn, t.chatNew)
     const refreshBtn = $('chat-refresh-agents')
-    if (refreshBtn) refreshBtn.title = t.chatRefreshAgents
+    if (refreshBtn) {
+      refreshBtn.title = t.chatRefreshAgents
+      refreshBtn.setAttribute('aria-label', t.chatRefreshAgents)
+    }
 
     const ctxBtn = $('chat-ctx-toggle')
     if (ctxBtn) {
       setButtonLabel(ctxBtn, t.chatContextLabel)
       ctxBtn.classList.toggle('active-pill', this.includePageContext)
+      ctxBtn.setAttribute('aria-pressed', String(this.includePageContext))
+      const page = $('chat-tab-badge')?.textContent
+      ctxBtn.setAttribute('aria-label', page ? t.chatContextLabel + ' · ' + page : t.chatContextLabel)
     }
 
     const errBtn = $('chat-err-toggle')
@@ -594,11 +603,12 @@ export class SidePanelChatController {
       if (issueCount > 0) {
         errBtn.style.display = ''
         setButtonLabel(errBtn, `${t.chatAttachErrors} (${issueCount})`)
-        errBtn.classList.toggle('active-pill', this.attachPageErrors)
       } else {
         this.attachPageErrors = false
         errBtn.style.display = 'none'
       }
+      errBtn.classList.toggle('active-pill', this.attachPageErrors)
+      errBtn.setAttribute('aria-pressed', String(this.attachPageErrors))
     }
 
     const localBtn = $('chat-local-toggle')
@@ -641,13 +651,11 @@ export class SidePanelChatController {
     const sendBtn = $<HTMLButtonElement>('chat-send')
     if (sendBtn) {
       sendBtn.disabled = (!this.connected || this.flows.busy) && !this.activeRunId
-      if (this.activeRunId) {
-        setButtonLabel(sendBtn, t.chatStop)
-        sendBtn.className = 'danger composer-send'
-      } else {
-        setButtonLabel(sendBtn, this.flows.busy ? t.wfRunning : t.chatSend)
-        sendBtn.className = 'primary composer-send'
-      }
+      const label = this.activeRunId ? t.chatStop : this.flows.busy ? t.wfRunning : t.chatSend
+      setButtonLabel(sendBtn, label)
+      sendBtn.title = label
+      sendBtn.setAttribute('aria-label', label)
+      sendBtn.className = this.activeRunId ? 'danger composer-send' : 'primary composer-send'
     }
 
     const hintEl = $('chat-hint')
@@ -968,6 +976,7 @@ export class SidePanelChatController {
         })
       }
     } else if (ev.type === 'permission') {
+      if (msg.permissions.some((p) => p.requestId === ev.requestId)) return
       msg.permissions.push({
         requestId: ev.requestId,
         title: ev.title,
@@ -986,6 +995,42 @@ export class SidePanelChatController {
     this.renderMessages({ stickyScroll: true })
   }
 
+  private async resolvePermission(msg: ChatMessage, perm: ChatPermissionItem, option: AgentPermissionOption): Promise<void> {
+    if (!msg.streaming || !this.messages.includes(msg) || (perm.status && perm.status !== 'failed')) return
+    const conversationId = this.currentConvId
+    const retry = perm.status === 'failed'
+    perm.status = 'submitting'
+    this.renderMessages()
+    try {
+      const accepted = await submitAgentPermission({
+        requestId: perm.requestId, optionId: option.id, allow: option.kind !== 'deny',
+      })
+      if (accepted) {
+        perm.status = option.kind === 'allow' ? 'allowed' : option.kind === 'deny' ? 'denied' : 'selected'
+        perm.resolvedLabel = option.label || option.id
+      } else {
+        // A previous POST whose response was lost may have consumed the request.
+        perm.status = retry ? 'unconfirmed' : 'expired'
+      }
+    } catch {
+      perm.status = 'failed'
+    }
+    // Switching back to a conversation creates fresh message objects. Patch
+    // the original request in both copies without reopening a deleted chat.
+    const updateReceipt = (messages: ChatMessage[]) => {
+      const receipt = messages.find((m) => m.id === msg.id)?.permissions.find((p) => p.requestId === perm.requestId)
+      if (receipt) Object.assign(receipt, { status: perm.status, resolvedLabel: perm.resolvedLabel })
+      return !!receipt
+    }
+    if (this.currentConvId === conversationId && updateReceipt(this.messages)) {
+      this.renderMessages({ stickyScroll: true })
+    }
+    const original = this.conversations.find((conv) => conv.id === conversationId)
+    if (original && updateReceipt(original.messages)) {
+      void writeStoredConversations({ activeConversationId: this.currentConvId, conversations: this.conversations })
+    }
+  }
+
   private renderMessages(scrollOpts: { forceScroll?: boolean; stickyScroll?: boolean } = {}): void {
     const list = $('chat-messages')
     if (!list) return
@@ -1001,11 +1046,7 @@ export class SidePanelChatController {
       onRefreshAgents: () => void this.loadAgentsAndShortcuts(true),
       onOpenAgents: this.openAgents,
       onQuickPrompt: (prompt) => this.sendPromptText(prompt),
-      onResolvePermission: (_msg, perm: ChatPermissionItem, optionId: string, label: string, allow: boolean) => {
-        perm.resolvedLabel = label
-        this.renderMessages({ stickyScroll: false })
-        void submitAgentPermission({ requestId: perm.requestId, optionId, allow })
-      },
+      onResolvePermission: (msg, perm, option) => void this.resolvePermission(msg, perm, option),
       onSaveShortcut: async (name, steps) => {
         await daemonFetchJson('/api/shortcuts', {
           method: 'POST',

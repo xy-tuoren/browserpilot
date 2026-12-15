@@ -16,6 +16,7 @@ export interface ChatPermissionItem {
   title: string
   detail?: string
   options: AgentPermissionOption[]
+  status?: 'submitting' | 'failed' | 'unconfirmed' | 'allowed' | 'denied' | 'selected' | 'expired'
   resolvedLabel?: string
 }
 
@@ -333,6 +334,17 @@ export function isNearBottom(el: HTMLElement): boolean {
   return el.scrollHeight - el.scrollTop - el.clientHeight <= STICKY_BOTTOM_THRESHOLD_PX
 }
 
+// History cannot reopen an unanswered daemon request. Older entries only
+// recorded which option was clicked, without verifying daemon acceptance.
+export function permissionReceiptStatus(p: ChatPermissionItem) {
+  if (p.status === 'submitting' || p.status === 'failed') return 'unconfirmed'
+  return p.status ?? (p.resolvedLabel && p.resolvedLabel !== 'expired' ? 'selected' : 'expired')
+}
+
+export function archivedPermission(p: ChatPermissionItem): ChatPermissionItem {
+  return { ...p, status: permissionReceiptStatus(p) }
+}
+
 export function sanitizeConversationForStorage(conv: PersistedConversation): PersistedConversation {
   return {
     id: conv.id,
@@ -351,10 +363,7 @@ export function sanitizeConversationForStorage(conv: PersistedConversation): Per
         status: t.status === 'running' ? 'error' : t.status,
         output: t.output ? t.output.slice(0, 1500) : undefined,
       })),
-      permissions: (m.permissions ?? []).map((p) => ({
-        ...p,
-        resolvedLabel: p.resolvedLabel ?? 'expired',
-      })),
+      permissions: (m.permissions ?? []).map(archivedPermission),
     })),
   }
 }
