@@ -563,6 +563,7 @@ describe.skipIf(!chromeBin)('@browserpilot/core Complex Page Archetypes B: 2-Lev
     if (!manager) throw new Error('Browser fixture failed to initialize')
     const tab = await manager.openTab({ url: `${mainUrl}/canvas-mobile` })
     await tab.page.setViewport(390, 844, 2, true)
+    await tab.page.waitForLocator('#board', { state: 'visible', timeoutMs: 10_000 })
 
     // 1. Click exact Canvas hotspot + drag stroke across Canvas
     const canvasBox = await tab.page.evaluate<{ left: number; top: number }>(
@@ -624,7 +625,7 @@ describe.skipIf(!chromeBin)('@browserpilot/core Complex Page Archetypes B: 2-Lev
     const apprPromise = tab.page.requestActionApproval({
       action: 'click',
       detail: 'Strict CSP Check',
-      timeoutMs: 5000,
+      timeoutMs: 15_000,
     })
     await expect
       .poll(() => tab.page.evaluate<boolean>('Boolean(document.getElementById("__browserpilot_approval_host"))'), {

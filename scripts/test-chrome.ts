@@ -36,12 +36,14 @@ function canonicalPath(p: string): string {
   const resolved = path.resolve(p)
   const tail: string[] = []
   let cur = resolved
+  const realpathFn = realpathSync.native ?? realpathSync
   while (true) {
     try {
-      return path.join(realpathSync(cur), ...tail.reverse())
+      const real = path.join(realpathFn(cur), ...tail.reverse())
+      return process.platform === 'win32' ? real.toLowerCase() : real
     } catch {
       const parent = path.dirname(cur)
-      if (parent === cur) return resolved
+      if (parent === cur) return process.platform === 'win32' ? resolved.toLowerCase() : resolved
       tail.push(path.basename(cur))
       cur = parent
     }

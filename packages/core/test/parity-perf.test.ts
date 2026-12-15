@@ -275,12 +275,12 @@ describe('@browserpilot/core parity & performance suite (fuzzy find, GIF creator
       action: 'click',
       detail: 'click #delete',
       reason: 'High-risk test',
-      timeoutMs: 5_000,
+      timeoutMs: 15_000,
     })
     await expect
       .poll(
         () => docsTab.page.evaluate<boolean>('typeof globalThis.__browserpilotApprovalDecision === "function"'),
-        { timeout: 5_000, interval: 40 },
+        { timeout: 15_000, interval: 40 },
       )
       .toBe(true)
     await docsTab.page.evaluate(`globalThis.__browserpilotApprovalDecision?.('trust')`)

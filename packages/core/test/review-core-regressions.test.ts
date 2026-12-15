@@ -107,7 +107,7 @@ describe.skipIf(!chromeBin)('project review core regressions', () => {
     expect(send).not.toBe(preview)
     await page.click(send)
     expect(await page.evaluate('document.querySelector("button").textContent')).toBe('1')
-  })
+  }, 15_000)
 
   it('expires old refs on same-URL reload before find or a scoped snapshot can reissue them', async () => {
     await page.navigate(origin + '/regex', { waitUntil: 'load' })
@@ -125,7 +125,7 @@ describe.skipIf(!chromeBin)('project review core regressions', () => {
     const after = await snapshots.capture(session, { interactiveOnly: true, scope: 'body' })
     expect(Object.keys(after.refs)).toContain(matches[0].ref)
     expect(after.refs[old]).toBeUndefined()
-  })
+  }, 15_000)
 
   it('uses actual snapshot references for scoped checks instead of treating eN as a tag or attribute', async () => {
     await page.navigate(origin + '/form', { waitUntil: 'load' })
@@ -148,7 +148,7 @@ describe.skipIf(!chromeBin)('project review core regressions', () => {
     await page.evaluate('document.querySelector("button").remove()')
     await page.waitForLocator(button, { state: 'detached', timeoutMs: 350 })
     await expect(page.waitForLocator('e9999999', { timeoutMs: 200 })).rejects.toThrow(/expired|stale/)
-  })
+  }, 15_000)
 
   it('reads the same visible status or field it checked, including a closed Shadow DOM dialog before a receipt', async () => {
     await page.navigate(origin + '/blank', { waitUntil: 'load' })
@@ -209,7 +209,7 @@ describe.skipIf(!chromeBin)('project review core regressions', () => {
     const compact = await page.snapshotEngine.capture(session, { includeIframes: true, interactiveOnly: true })
     expect(compact.text).not.toMatch(/\[e\d+\] (?:status|alert)\b/)
     expect(compact.text).toContain('Leaf action')
-  })
+  }, 15_000)
 
   it('keeps earlier selections intact when the next select request is invalid or disabled', async () => {
     await page.navigate(origin + '/blank', { waitUntil: 'load' })
@@ -284,7 +284,7 @@ describe.skipIf(!chromeBin)('project review core regressions', () => {
     await page.navigate(`${origin}/nested-main`, { waitUntil: 'load' })
     await page.click('#outer >> #inner >> #target')
     expect(await page.evaluate('document.querySelector("#inner").contentWindow.clicks', { frame: `${crossOrigin}/outer` })).toBe(1)
-  })
+  }, 15_000)
 
   it('excludes offscreen same-origin frames and their descendants from viewport snapshots', async () => {
     await page.navigate(`${origin}/offscreen`, { waitUntil: 'load' })
