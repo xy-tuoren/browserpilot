@@ -68,37 +68,56 @@ function orderDemoHtml(zh: boolean, title: string, nonce: string, pendingLabel: 
       <td><span class="${pending ? 'pending' : 'shipped'}">${pending ? (zh ? '待处理' : 'Pending') : (zh ? '已发货' : 'Shipped')}</span></td>
       <td>¥ ${[168, 92, 128, 86, 320][i]}.00</td></tr>`
   }).join('')
+  // The smoke check and demo assertions need the original localized title and labels.
   return `<!doctype html>
-<html lang="${zh ? 'zh-CN' : 'en'}"><head>
+<html lang="${zh ? 'zh-CN' : 'en'}" translate="no"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="google" content="notranslate">
 <title>${title}</title>
 <style>
+:root{
+  color-scheme:light dark;
+  --bg:#f7f7f7;--surface:#fdfdfd;--hover:#f3f3f3;--selected:#eaeaea;
+  --ink:#383838;--strong:#2b2b2b;--muted:#656565;--line:#e9e9e9;--edge:#d6d6d6;
+  --error:#a13535;--error-bg:#fff2f2;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+@media(prefers-color-scheme:dark){
+  :root{
+    --bg:#171717;--surface:#202020;--hover:#292929;--selected:#373737;
+    --ink:#d4d4d4;--strong:#e3e3e3;--muted:#a1a1a1;--line:#2e2e2e;--edge:#414141;
+    --error:#f7aaaa;--error-bg:#392424;
+  }
+}
 *{box-sizing:border-box}
-body{margin:0;background:#f4f7f5;color:#173b35;font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
-header{background:#123c34;color:white}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+strong{font-weight:550;color:var(--strong)}
+header{background:var(--surface);border-bottom:1px solid var(--line)}
 header div,main{width:min(92%,960px);margin:auto}
 header div,.heading,.toolbar,.practice,nav{display:flex;align-items:center;gap:12px}
-header div{min-height:62px}header strong{font-size:17px}header span{margin-left:auto;font-size:13px;color:#dbe9e4}
-header svg{width:25px;color:#c8ebac}
-main{padding:clamp(18px,4vw,46px) 0 84px}
+header div{min-height:60px;gap:9px}header strong{font-size:16px}header span{margin-left:auto;font:12px/1.5 var(--mono);color:var(--muted)}
+header svg{width:22px;stroke-width:1.5;flex:none}
+main{padding:clamp(22px,4.5vw,48px) 0 84px}
 .heading,.toolbar,.practice{justify-content:space-between;flex-wrap:wrap}
-h1{font-size:clamp(25px,3.4vw,34px);line-height:1.2;margin:0 0 8px;letter-spacing:-.02em}
-p{margin:0;color:#506762}
-#pending-count{font-size:18px;font-weight:600;background:white;border:1px solid #c1d9d0;padding:10px 16px;border-radius:10px}
-#pending-count::before,.pending::before,.shipped::before{content:"";display:inline-block;vertical-align:middle;width:7px;height:7px;margin-right:8px;border-radius:50%;background:#cc781a}
-#pending-count.incorrect{color:#993819;border-color:#cd754e;background:#fff4e8}
-section{margin:24px 0 16px;background:white;border:1px solid #d5e1dc;border-radius:14px;overflow:hidden;box-shadow:0 3px 12px #173d3006}
-.toolbar{padding:14px 18px}.toolbar b{font-size:13px}nav{gap:4px}
-button{font:inherit;font-weight:500;border:1px solid transparent;background:transparent;color:inherit;padding:8px 14px;border-radius:7px;cursor:pointer}
-button:hover{background:#edf5f1}button:focus-visible{outline:3px solid #20a299;outline-offset:2px}
-button[aria-pressed=true]{background:#146958;color:white}
-table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:15px 24px;border-top:1px solid #e5ece8}
-th{font-size:12px;color:#506762;background:#f7faf8;padding-block:10px;font-weight:550}td:nth-child(2){font-weight:550}
-th:last-child,td:last-child{text-align:right}td:first-child{color:#536c66}
-.pending,.shipped{display:inline-block;color:#8b5006;font-size:13px}.shipped{color:#4a665c}.shipped::before{background:#558d78}
-.practice{padding:6px 2px}.practice div{flex:1;min-width:min(100%,240px)}.practice button{background:white;border-color:#bdd4ca;color:#115d4e}
-.practice button:hover{background:#e5f3ed}.practice p{font-size:13px;margin-top:3px}
-footer{font-size:12px;color:#60736d;margin-top:19px}
+h1{color:var(--strong);font-size:clamp(23px,3.15vw,30px);font-weight:550;line-height:1.3;margin:0 0 8px;letter-spacing:-.015em}
+p{margin:0;color:var(--muted)}
+#pending-count{font-size:15px;font-weight:500;background:var(--surface);border:1px solid var(--line);padding:9px 14px;border-radius:6px}
+#pending-count::before,.pending::before,.shipped::before{content:"";display:inline-block;vertical-align:.1em;width:5px;height:5px;margin-right:8px;border:1px solid currentColor;border-radius:2px;background:currentColor;opacity:.8}
+#pending-count.incorrect{color:var(--error);border-color:currentColor;background:var(--error-bg)}
+section{margin:26px 0 20px;background:var(--surface);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.toolbar{padding:15px 24px 15px 18px}.toolbar b{font:12px/1.5 var(--mono);color:var(--muted)}nav{gap:4px}
+button{font:inherit;border:1px solid transparent;background:transparent;color:inherit;padding:7px 14px;border-radius:5px;cursor:pointer}
+button:hover{background:var(--hover)}button:focus-visible{outline:2px solid var(--muted);outline-offset:2px}
+button[aria-pressed=false]{color:var(--muted)}
+button[aria-pressed=true]{background:var(--selected);color:var(--strong);font-weight:500}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:16px 24px}
+th{font-size:12px;color:var(--muted);background:var(--bg);padding-block:10px;font-weight:500}
+tbody tr+tr{border-top:1px solid var(--line)}
+th:last-child,td:last-child{text-align:right}td:first-child,td:last-child{font:13px/1.5 var(--mono);white-space:nowrap}td:first-child{color:var(--muted)}
+.pending,.shipped{display:inline-block;white-space:nowrap;font-size:13px}.shipped{color:var(--muted)}.shipped::before{background:transparent}
+.practice{padding:6px 2px}.practice div{flex:1;min-width:min(100%,240px)}.practice button{background:var(--surface);border-color:var(--edge)}
+.practice button:hover{background:var(--hover)}.practice p{font-size:13px;margin-top:4px}
+footer{font-size:12px;color:var(--muted);margin-top:19px}
 @media(max-width:650px){td,th{padding:13px 10px}main{width:94%}.toolbar{padding:10px}button{padding:7px 10px}header span{font-size:11px}}
 @media(max-width:475px){td:last-child,th:last-child{display:none}td,th{font-size:12px;padding:12px 7px}.toolbar{gap:6px}header div{gap:6px}header strong{font-size:15px}}
 </style></head>

@@ -11,7 +11,7 @@ import {
   safeSendRuntimeMessage,
   setOverlayPreferences,
   setOverlayVisible,
-  showHighlight,
+  showActivity,
   updateControlBanner,
 } from './content/overlay.js'
 import { pinLastRightClickedElement, recordContextMenuTarget, startElementPicker } from './content/picker.js'
@@ -28,9 +28,11 @@ function bootstrapContentScript(): void {
     true,
   )
 
+  let receivedBanner = false
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || typeof msg !== 'object') return false
     if (msg.type === 'browserpilot:control-banner') {
+      receivedBanner = true
       updateControlBanner(msg)
       sendResponse({ ok: true })
       return false
@@ -47,8 +49,8 @@ function bootstrapContentScript(): void {
       sendResponse({ ok: true })
       return false
     }
-    if (msg.type === 'browserpilot:highlight' && msg.box) {
-      showHighlight(msg.box, msg.label)
+    if (msg.type === 'browserpilot:highlight') {
+      showActivity(msg)
       sendResponse({ ok: true })
       return false
     }
@@ -87,8 +89,11 @@ function bootstrapContentScript(): void {
     type: 'browserpilot:get-tab-banner',
   }).then((res) => {
     if (res && typeof res === 'object') {
-      if (res.active) updateControlBanner({ ...res, active: true })
-      else setOverlayPreferences(res)
+      // A newer push (e.g. detach during navigation) supersedes the initial read.
+      if (!receivedBanner) {
+        if (res.active) updateControlBanner({ ...res, active: true })
+        else setOverlayPreferences(res)
+      }
       if (res.codegenActive) {
         setSidePanelCodegenState(true, Boolean(res.codegenAssertMode))
       }

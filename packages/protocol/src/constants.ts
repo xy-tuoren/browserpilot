@@ -1,4 +1,4 @@
-export const BROWSERPILOT_VERSION = '0.5.4'
+export const BROWSERPILOT_VERSION = '0.5.5'
 export const CDP_PROTOCOL_VERSION = '1.3'
 
 export const DEFAULT_DAEMON_HOST = '127.0.0.1'
@@ -19,6 +19,7 @@ export const MAX_NETWORK_BUFFER = 2_000
 export const MAX_ACTIVITY_BUFFER = 200
 
 export const DEFAULT_TAB_GROUP_TITLE = 'browserpilot'
+export const CONTROL_BAR_LABEL = { zh: 'BrowserPilot · AI 控制条', en: 'BrowserPilot · AI controls' } as const
 
 export const TAB_GROUP_COLORS = [
   'grey',

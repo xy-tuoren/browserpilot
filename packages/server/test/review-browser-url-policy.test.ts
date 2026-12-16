@@ -40,6 +40,7 @@ function fixture(initialUrl = 'https://example.com/') {
     snapshots: { capture: vi.fn(async () => ({ text: 'Web snapshot', url, totalRefs: 0, isDiff: false, truncated: false })) },
     session: {
       transport,
+      showActivity: vi.fn(),
       on: () => () => {},
       send: vi.fn(async (method: string, params?: { entryId?: number }) => {
         if (method === 'Page.getNavigationHistory') return history
@@ -110,6 +111,7 @@ describe('review: browser-only local document boundary', () => {
     expect(result.isError).toBe(true)
     expect(JSON.stringify(result)).not.toContain('/private/daemon.json')
     expect(f.tab.snapshots.capture).not.toHaveBeenCalled()
+    expect(f.tab.session.showActivity).not.toHaveBeenCalled()
     expect(f.tab.page.evaluate).not.toHaveBeenCalled()
     expect(f.transport.activateTab).not.toHaveBeenCalled()
   })
@@ -122,6 +124,7 @@ describe('review: browser-only local document boundary', () => {
       { frameId: 'srcdoc', parentId: 'main', url: 'about:srcdoc' },
     ])
     expect((await executeTool(f.context, 'browser_snapshot')).isError).not.toBe(true)
+    expect(f.tab.session.showActivity).toHaveBeenCalledWith('read')
     vi.mocked(f.tab.snapshots.capture).mockClear()
     f.setFrames([{ frameId: 'local', parentId: 'main', url: 'file:///private/daemon.json' }])
     expect((await executeTool(f.context, 'browser_snapshot')).isError).toBe(true)

@@ -7,6 +7,7 @@ function connection() {
   const assertLocator = vi.fn(async () => {})
   const tab = {
     tabId: 1,
+    session: { takeoverSignal: new AbortController().signal, showActivity: vi.fn() },
     page: { navigationToken: Symbol(), assertLocator },
     snapshots: { capture: async () => ({ text: 'private page', totalRefs: 0, isDiff: false }) },
     runWithFeedback: async (fn: () => Promise<void>) => {

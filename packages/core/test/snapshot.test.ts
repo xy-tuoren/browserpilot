@@ -9,6 +9,22 @@ import {
 } from '../src/index.js'
 
 describe('Snapshot & Wait helpers', () => {
+  it.each(['BrowserPilot · AI controls', 'BrowserPilot · AI 控制条'])('omits the %s group without hiding similarly named page buttons', (label) => {
+    const nodes: RawAXNode[] = [
+      { nodeId: '1', role: { value: 'RootWebArea' }, childIds: ['2', '3'] },
+      { nodeId: '2', role: { value: 'group' }, name: { value: label }, childIds: ['4', '5'] },
+      { nodeId: '3', role: { value: 'group' }, name: { value: 'BrowserPilot' }, childIds: ['6'] },
+      { nodeId: '4', role: { value: 'StaticText' }, name: { value: 'Reading page' } },
+      { nodeId: '5', role: { value: 'button' }, name: { value: 'Take over tab' }, backendDOMNodeId: 12 },
+      { nodeId: '6', role: { value: 'button' }, name: { value: 'Take over tab' }, backendDOMNodeId: 15 },
+    ]
+    for (const interactiveOnly of [false, true]) {
+      const result = formatAXTree(nodes, { interactiveOnly })
+      expect(result.lines).toEqual(['- [e1] button "Take over tab"'])
+      expect(result.refs.e1.backendDOMNodeId).toBe(15)
+    }
+  })
+
   it('compresses AXTree nodes into compact ref-addressed hierarchy', () => {
     const nodes: RawAXNode[] = [
       { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'App' }, childIds: ['2', '3'] },

@@ -63,6 +63,15 @@ export class SessionManager {
     this.unsubDetach = transport.onTabDetached?.((tabId, reason) => {
       const tab = this.tabs.get(tabId)
       this.attachedTabGroups.delete(tabId)
+      if (reason === 'user_takeover') {
+        // Do not let a poll from the old task (or end-of-turn cleanup) reclaim
+        // or close a page that is now in the user's hands.
+        this.openedByAgentTabs.delete(tabId)
+        tab?.session.releaseToUser()
+        tab?.page.invalidateDocument()
+        this.discardTabState(tabId)
+        return
+      }
       const permanentlyClosed =
         reason === 'target_closed' || reason === 'target_destroyed' || reason === 'tab_removed'
       if (permanentlyClosed) {
@@ -560,15 +569,20 @@ export class SessionManager {
     action?: () => Promise<unknown>
     timeoutMs?: number
     sessionId?: string
+    signal?: AbortSignal
   } = {}): Promise<BrowserPilotTab> {
     const timeoutMs = options.timeoutMs ?? 15_000
+    options.signal?.throwIfAborted()
     const beforeIds = new Set((await this.listTabs()).map((t) => t.tabId))
+    options.signal?.throwIfAborted()
     if (options.action) {
       await options.action()
     }
     const deadline = Date.now() + timeoutMs
     while (Date.now() <= deadline) {
+      options.signal?.throwIfAborted()
       const current = await this.listTabs()
+      options.signal?.throwIfAborted()
       const created = current.find((t) => !beforeIds.has(t.tabId) && !isRestrictedUrl(t.url))
       if (created) {
         const sess = options.sessionId ? this.getOrCreateSession(options.sessionId) : undefined

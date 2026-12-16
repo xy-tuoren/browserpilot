@@ -1,5 +1,5 @@
 import { createTwoFilesPatch } from 'diff'
-import type { RefTarget, SnapshotOptions } from '@browserpilot/protocol'
+import { CONTROL_BAR_LABEL, type RefTarget, type SnapshotOptions } from '@browserpilot/protocol'
 
 export interface RawAXValue {
   type?: string
@@ -229,6 +229,9 @@ export function formatAXTree(nodes: RawAXNode[], options: FormatAXTreeOptions = 
 
     const role = String(node.role?.value ?? '')
     if (SKIPPED_ROLES.has(role)) return
+    // Keep the extension accessible to humans without turning its live status
+    // and takeover button into page content or actionable agent refs.
+    if (role === 'group' && (node.name?.value === CONTROL_BAR_LABEL.zh || node.name?.value === CONTROL_BAR_LABEL.en)) return
 
     const children = (node.childIds ?? [])
       .map((id) => nodeMap.get(id))

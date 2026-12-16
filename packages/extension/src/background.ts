@@ -150,6 +150,7 @@ chrome.tabs.onCreated.addListener((tab) => {
 })
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  bgState.takenOverTabs.delete(tabId)
   if (bgState.attachedTabs.has(tabId)) {
     bgState.attachedTabs.delete(tabId)
     void persistAttachedTabs()
@@ -196,7 +197,7 @@ const POPUP_AUTO_ATTACH_WINDOW_MS = 10_000
 
 chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
   const opener = bgState.attachedTabs.get(details.sourceTabId)
-  if (!opener || !bgState.config.autoAttach || bgState.config.paused) return
+  if (!opener || opener.detaching || !bgState.config.autoAttach || bgState.config.paused) return
   // Only auto-attach popups/new tabs spawned while AI was actively commanding the opener tab
   // so manually clicking links later in an idle previously-attached tab never snowballs attaches.
   if (Date.now() - opener.lastCommandAt > POPUP_AUTO_ATTACH_WINDOW_MS) return
@@ -323,37 +324,40 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     } catch {}
   }
 
-  if (msg.type === 'browserpilot:get-tab-banner') {
+  if (msg.type === 'browserpilot:get-tab-banner' || msg.type === 'browserpilot:toggle-pause' ||
+      msg.type === 'browserpilot:stop-this-tab') {
     const tid = _sender.tab?.id
-    const active = Boolean(tid !== undefined && bgState.attachedTabs.has(tid) && bgState.config.showHighlights)
-    const isCodegenTab = Boolean(tid !== undefined && bgState.codegen.active && bgState.codegen.tabId === tid)
-    safeRespond({
-      active,
-      paused: bgState.config.paused,
-      theme: bgState.config.theme,
-      language: bgState.config.language ?? 'zh',
-      status: (bgState.config.language ?? 'zh') === 'en' ? 'Active' : '运行中',
-      codegenActive: isCodegenTab,
-      codegenAssertMode: isCodegenTab ? bgState.codegen.assertMode : false,
-    })
-    return false
-  }
-  if (msg.type === 'browserpilot:toggle-pause') {
-    void saveConfig({ paused: !bgState.config.paused })
-      .then((cfg) => safeRespond({ ok: true, config: cfg }))
-      .catch(() => safeRespond({ ok: false }))
+    void (async () => {
+      await bgState.workerReady
+      const attached = tid !== undefined && bgState.attachedTabs.has(tid)
+      if (msg.type === 'browserpilot:get-tab-banner') {
+        const isCodegenTab = tid !== undefined && bgState.codegen.active && bgState.codegen.tabId === tid
+        return {
+          active: attached && bgState.config.showHighlights,
+          attached,
+          showGhostCursor: bgState.config.showGhostCursor,
+          paused: bgState.config.paused,
+          theme: bgState.config.theme,
+          language: bgState.config.language ?? 'zh',
+          status: 'Active',
+          codegenActive: isCodegenTab,
+          codegenAssertMode: isCodegenTab && bgState.codegen.assertMode,
+        }
+      }
+      // A stale bar on a detached page cannot change global pause state.
+      if (tid === undefined || !attached) return { ok: false, attached: false }
+      if (msg.type === 'browserpilot:stop-this-tab') {
+        await detachTab(tid, { userTakeover: true })
+        const stillAttached = bgState.attachedTabs.has(tid)
+        return { ok: !stillAttached, attached: stillAttached }
+      }
+      // New controls send the intended state so double clicks and retries cannot
+      // invert it. Older, already-open tabs sent only the toggle message.
+      const paused = typeof msg.paused === 'boolean' ? msg.paused : !bgState.config.paused
+      const config = await saveConfig({ paused })
+      return { ok: config.paused === paused, paused: config.paused }
+    })().then(safeRespond, () => safeRespond({ ok: false }))
     return true
-  }
-  if (msg.type === 'browserpilot:stop-this-tab') {
-    const tid = _sender.tab?.id
-    if (tid !== undefined) {
-      void detachTab(tid)
-        .then(() => safeRespond({ ok: true }))
-        .catch(() => safeRespond({ ok: false }))
-      return true
-    }
-    safeRespond({ ok: false })
-    return false
   }
   if (msg.type === 'browserpilot:get-state') {
     void getExtensionState()

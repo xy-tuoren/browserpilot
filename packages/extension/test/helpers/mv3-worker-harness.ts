@@ -31,6 +31,12 @@ export class WorkerRestartHarness {
   readonly lifecycle: Record<string, unknown> = {}
   cleanedUp = false
 
+  /** Observe and click like a user, even while the extension is paused or detached. */
+  get browser(): BrowserCDP {
+    if (!this.cdp) throw new Error('Test Chrome has not started')
+    return this.cdp
+  }
+
   async start(): Promise<void> {
     this.root = await fs.mkdtemp(path.join(os.tmpdir(), 'browserpilot-worker-restart-'))
     const token = randomBytes(24).toString('hex')

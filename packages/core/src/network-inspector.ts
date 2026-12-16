@@ -55,6 +55,7 @@ export interface LiveNetworkResponse {
 
 export interface WaitForResponseOptions {
   url: string | RegExp
+  signal?: AbortSignal
   status?: number
   method?: string
   timeoutMs?: number
@@ -340,6 +341,8 @@ export class NetworkInspector {
     body?: string
   }> {
     const timeoutMs = options.timeoutMs ?? 15_000
+    const signal = options.signal ?? this.session.takeoverSignal
+    signal.throwIfAborted()
     const urlMatcher =
       options.url instanceof RegExp
         ? (u: string) => (options.url as RegExp).test(u)
@@ -360,8 +363,17 @@ export class NetworkInspector {
     const methodFilter = options.method?.toUpperCase()
 
     return await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const cleanup = () => {
+        clearTimeout(timer)
         off()
+        signal.removeEventListener('abort', abort)
+      }
+      const abort = () => {
+        cleanup()
+        reject(signal.reason)
+      }
+      const timer = setTimeout(() => {
+        cleanup()
         reject(new Error(`Timed out after ${timeoutMs}ms waiting for response matching ${String(options.url)}`))
       }, timeoutMs)
 
@@ -369,8 +381,7 @@ export class NetworkInspector {
         if (!urlMatcher(res.url)) return
         if (options.status !== undefined && res.status !== options.status) return
         if (methodFilter && res.method.toUpperCase() !== methodFilter) return
-        clearTimeout(timer)
-        off()
+        cleanup()
         const finalize = async () => {
           const body = options.includeBody !== false ? await res.text().catch(() => undefined) : undefined
           resolve({
@@ -384,6 +395,7 @@ export class NetworkInspector {
         }
         void finalize()
       })
+      signal.addEventListener('abort', abort, { once: true })
     })
   }
 

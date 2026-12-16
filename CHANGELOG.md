@@ -4,6 +4,22 @@ All notable changes to **BrowserPilot** (`browserpilot-cdp`) are documented in t
 
 > BrowserPilot follows pre-1.0 Semantic Versioning (`0.x.y`) while core APIs, extension UX, and real-world site compatibility continue to mature toward `1.0.0`.
 
+## [0.5.5] - 2026-12-16
+
+### Added
+- A silver outline marks controlled pages. It brightens during actions, turns amber when paused and disappears when you take over.
+- The agent pointer highlights its target and shows a short caption, such as the name of the button being clicked. Typing and form hints omit entered values. The control bar moves out of the way of targets near the bottom of the page.
+- The control bar shows when the agent is reading, scrolling or waiting. Pause, resume and takeover now show progress, confirmation and retry messages.
+
+### Changed
+- The extension, handoff prompts, Trace viewer and local demo use softer monochrome light and dark themes. In-page feedback respects reduced motion.
+- Agent snapshots omit BrowserPilot's own control bar. Its buttons remain available to keyboard and screen reader users.
+
+### Fixed
+- Taking over a tab stops pending waits and prevents the previous batch or script from reclaiming the page. End-of-turn cleanup keeps that page open.
+- Hidden controls no longer intercept clicks after handoff or disconnection. Double-clicking pause no longer immediately resumes control.
+- The local demo opts out of automatic translation so translated labels do not cause false failures in `browserpilot doctor --smoke`.
+
 ## [0.5.4] - 2026-12-15
 
 ### Changed

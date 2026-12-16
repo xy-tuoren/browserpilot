@@ -63,14 +63,16 @@ function cardExpression({ en, theme, message, approval }: CardOptions): string {
     sheet.replaceSync(\`
       * { box-sizing: border-box; }
       .bp-card {
-        --bp-bg: #fff;
-        --bp-ink: #192530;
-        --bp-sub: #536577;
-        --bp-line: #d1dbe3;
-        --bp-soft: #f7f9fb;
-        --bp-warn: #8d4f00;
-        --bp-focus: #0f766e;
-        --bp-danger: #b63838;
+        --bp-bg: #fdfdfd;
+        --bp-ink: #383838;
+        --bp-sub: #686868;
+        --bp-line: #e2e2e2;
+        --bp-soft: #f4f4f4;
+        --bp-action: #ebebeb;
+        --bp-action-hover: #dfdfdf;
+        --bp-warn: #865819;
+        --bp-danger: #a44141;
+        --bp-shadow: 0 3px 12px rgb(0 0 0 / 8%);
         position: fixed;
         bottom: 16px;
         left: 50%;
@@ -82,60 +84,70 @@ function cardExpression({ en, theme, message, approval }: CardOptions): string {
         overflow-wrap: anywhere;
         pointer-events: auto;
         border: 1px solid var(--bp-line);
-        border-radius: 12px;
+        border-radius: 8px;
         background: var(--bp-bg);
         color: var(--bp-ink);
         padding: 14px 16px;
-        box-shadow: 0 4px 18px rgba(16, 21, 28, .16);
+        box-shadow: var(--bp-shadow);
         font: 400 13px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+        -webkit-font-smoothing: antialiased;
         direction: ltr;
         text-align: left;
         color-scheme: light;
       }
       .bp-card.dark {
-        --bp-bg: #19212b;
-        --bp-ink: #edf3f8;
-        --bp-sub: #acbbc9;
-        --bp-line: #405060;
-        --bp-soft: #10151c;
-        --bp-warn: #ffca79;
-        --bp-focus: #5ee1d0;
-        --bp-danger: #ff9898;
+        --bp-bg: #202020;
+        --bp-ink: #d4d4d4;
+        --bp-sub: #acacac;
+        --bp-line: #393939;
+        --bp-soft: #303030;
+        --bp-action: #383838;
+        --bp-action-hover: #444;
+        --bp-warn: #e1b979;
+        --bp-danger: #e79898;
+        --bp-shadow: 0 3px 12px rgb(0 0 0 / 16%);
         color-scheme: dark;
       }
-      .bp-title { color: var(--bp-warn); font-weight: 600; font-size: 14px; }
+      .bp-title { font-weight: 500; font-size: 14px; }
       .bp-title::before {
         content: '';
         display: inline-block;
-        width: 7px;
-        height: 7px;
+        width: 6px;
+        height: 6px;
         margin: 0 7px 2px 0;
-        background: currentColor;
-        border-radius: 50%;
+        background: var(--bp-sub);
+        border-radius: 1px;
       }
-      .bp-domain { margin: 6px 0 4px; font-weight: 600; unicode-bidi: isolate; }
+      :host(#__browserpilot_approval_host) .bp-title::before { background: var(--bp-warn); }
+      .bp-domain {
+        margin: 6px 0 4px;
+        font: 400 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        color: var(--bp-sub);
+        unicode-bidi: isolate;
+      }
       .bp-msg { margin-top: 5px; white-space: pre-wrap; unicode-bidi: plaintext; }
-      .bp-reason, details { font-size: 12px; color: var(--bp-sub); margin-top: 6px; }
-      summary { width: fit-content; padding: 5px 0; cursor: pointer; font-weight: 500; }
+      .bp-reason, details { font-size: 12px; margin-top: 6px; }
+      .bp-reason { color: var(--bp-warn); }
+      details { color: var(--bp-sub); }
+      summary { width: fit-content; padding: 5px 0; cursor: pointer; }
       details[open] { padding-bottom: 12px; border-bottom: 1px solid var(--bp-line); }
       .bp-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 12px; }
       button {
         cursor: pointer;
-        border-radius: 8px;
+        border-radius: 5px;
         border: 1px solid var(--bp-line);
         background: var(--bp-bg);
         color: var(--bp-ink);
         font: inherit;
-        font-weight: 500;
         padding: 6px 12px;
         max-width: 100%;
         min-height: 34px;
       }
       button:hover { background: var(--bp-soft); }
-      .bp-resume, .bp-allow { background: #0f766e; border-color: transparent; color: #fff; }
-      .bp-resume:hover, .bp-allow:hover { background: #0b655e; }
+      .bp-resume, .bp-allow { background: var(--bp-action); border-color: transparent; }
+      .bp-resume:hover, .bp-allow:hover { background: var(--bp-action-hover); }
       .bp-trust { color: var(--bp-danger); margin-top: 8px; }
-      :focus-visible { outline: 2px solid var(--bp-focus); outline-offset: 2px; }
+      :focus-visible { outline: 2px solid var(--bp-sub); outline-offset: 2px; }
       @media (pointer: coarse) { button { min-height: 44px; } }
     \`);
     shadow.adoptedStyleSheets = [sheet];

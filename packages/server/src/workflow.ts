@@ -1,4 +1,4 @@
-import type { FieldRecovery } from '@browserpilot/core'
+import type { BrowserPilotTab, FieldRecovery } from '@browserpilot/core'
 import {
   validateWorkflowSteps,
   type BrowserTarget,
@@ -208,7 +208,7 @@ export async function runWorkflowSteps(
 
 /** Keep every nested operation on the original browser and tab, under the caller's policy. */
 export async function runWorkflowOnTab(
-  ctx: ToolDispatchContext, tabId: number, steps: ReplayFlowStep[], fields?: FieldRecovery,
+  ctx: ToolDispatchContext, tab: BrowserPilotTab, steps: ReplayFlowStep[], fields?: FieldRecovery,
 ) {
   const { executeTool } = await import('./tools.js')
   const runtime = {
@@ -220,9 +220,13 @@ export async function runWorkflowOnTab(
     registerTraceHtml: ctx.registerTraceHtml,
   }
   await runWorkflowSteps(
-    { callTool: (name, args) => executeTool(runtime, name, args) },
+    { callTool: (name, args) => {
+      // A nested tool resolves its tab afresh. Check the original handle first.
+      tab.session.takeoverSignal.throwIfAborted()
+      return executeTool(runtime, name, args)
+    } },
     steps,
-    { tabId, sessionId: ctx.sessionId },
+    { tabId: tab.tabId, sessionId: ctx.sessionId },
     ctx.batchRun ?? ctx.shortcutRun,
     fields,
   )

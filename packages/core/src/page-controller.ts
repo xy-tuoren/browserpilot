@@ -208,7 +208,6 @@ export class PageController {
   private get formsDeps(): PageFormsDeps {
     return {
       session: this.session,
-      tabId: this.tabId,
       evaluate: <T = unknown>(expr: string) => this.evaluate<T>(expr),
       resolveElement: (t, timeout, opts) => this.resolveElement(t, timeout, opts),
       resolveActionableForClick: (t, opts) => resolveActionableForClick(this.actionabilityDeps, t, opts),
@@ -321,6 +320,7 @@ export class PageController {
             ? this.session.once('Page.loadEventFired', undefined, timeoutMs).catch(() => null)
             : null
 
+        this.session.showActivity('navigate')
         const navRes = await this.session.send<{ errorText?: string }>('Page.navigate', { url }, { timeoutMs })
         if (navRes.errorText) {
           throw new Error(`Navigation to "${url}" failed: ${navRes.errorText}`)
@@ -343,6 +343,7 @@ export class PageController {
       async () => {
         await this.session.ensureBaseDomains()
         const loaded = this.session.once('Page.domContentEventFired', undefined, 20_000).catch(() => null)
+        this.session.showActivity('navigate')
         await this.session.send('Page.reload', { ignoreCache })
         await loaded
         return await this.getUrlAndTitle()
@@ -463,21 +464,12 @@ export class PageController {
           x = el.center.x
           y = el.center.y
           await markReady({ box: el.box, point: el.center })
-          void this.session.transport
-            .setControlBanner?.(this.tabId, { active: true, status: `Clicking ${targetOrCoords}`, mode: 'working' })
-            .catch(() => {})
-          void this.session.transport.highlightElement?.(this.tabId, el.box, `click ${targetOrCoords}`).catch(() => {})
+          this.session.showActivity(actionName, { point: el.center, box: el.box })
         } else {
           x = targetOrCoords.x
           y = targetOrCoords.y
           await markReady({ point: { x, y } })
-          void this.session.transport
-            .setControlBanner?.(this.tabId, {
-              active: true,
-              status: `Clicking (${Math.round(x)}, ${Math.round(y)})`,
-              mode: 'working',
-            })
-            .catch(() => {})
+          this.session.showActivity(actionName, { point: { x, y } })
         }
 
         await this.clickPoint(x, y, underOwnPill, { button, clickCount, modifiers })
@@ -533,11 +525,12 @@ export class PageController {
           x = el.center.x
           y = el.center.y
           await markReady({ box: el.box, point: el.center })
-          void this.session.transport.highlightElement?.(this.tabId, el.box, `hover ${targetOrCoords}`).catch(() => {})
+          this.session.showActivity('hover', { point: el.center, box: el.box })
         } else {
           x = targetOrCoords.x
           y = targetOrCoords.y
           await markReady({ point: { x, y } })
+          this.session.showActivity('hover', { point: { x, y } })
         }
         await this.mouseMove(x, y)
       },
@@ -598,6 +591,7 @@ export class PageController {
       }
       const end = endEl ? endEl.center : (to as { x: number; y: number })
 
+      this.session.showActivity('drag', { point: start })
       let useHtml5 = mode === 'html5'
       if (mode === 'auto') {
         const checkDraggable = await this.evaluate<boolean>(
@@ -689,9 +683,11 @@ export class PageController {
           const el = await this.resolveElement(targetOrCoords, timeoutMs)
           releaseResolvedElement(this.session, el)
           await markReady({ box: el.box, point: el.center })
+          this.session.showActivity('tap', { point: el.center, box: el.box })
           await this.input.touchTap(el.center.x, el.center.y)
         } else {
           await markReady({ point: targetOrCoords })
+          this.session.showActivity('tap', { point: targetOrCoords })
           await this.input.touchTap(targetOrCoords.x, targetOrCoords.y)
         }
       },
@@ -716,6 +712,7 @@ export class PageController {
         point: start,
       },
       async () => {
+        this.session.showActivity('swipe', { point: start })
         await this.input.touchSwipe(start, end, options)
       },
     )
@@ -763,6 +760,7 @@ export class PageController {
     await this.runTraced(
       { action: 'pressKey', title: `pressKey ${combo}`, key: combo, captureBeforeImmediately: true },
       async () => {
+        this.session.showActivity('key')
         await this.input.pressKey(combo, options)
       },
     )
@@ -787,7 +785,6 @@ export class PageController {
     return probeAndScrollPage(
       {
         session: this.session,
-        tabId: this.tabId,
         evaluate: <T = unknown>(expr: string) => this.evaluate<T>(expr),
         resolveElement: (target) => this.resolveElement(target),
         wheel: (dx, dy, pos) => this.wheel(dx, dy, pos),

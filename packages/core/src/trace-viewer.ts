@@ -28,40 +28,43 @@ export function renderTraceViewerHtml(trace: TraceData): string {
   <style>
     :root {
       color-scheme: dark;
-      --bg: #10151c;
-      --surface: #19212b;
-      --surface-2: #222e3b;
-      --border: #303b48;
-      --border-strong: #405060;
-      --text: #dce4ed;
-      --text-strong: #edf3f8;
-      --muted: #acbbc9;
-      --accent: #5ee1d0;
-      --accent-soft: #163b3c;
-      --ok: #78dca8;
-      --err: #ff9898;
-      --err-soft: #43252b;
-      --code-bg: #121923;
+      --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      --bg: #171717;
+      --surface: #202020;
+      --surface-2: #292929;
+      --border: #323232;
+      --border-strong: #474747;
+      --text: #d4d4d4;
+      --text-strong: #e3e3e3;
+      --muted: #a5a5a5;
+      --selected: #323232;
+      --indicator: #8a8a8a;
+      --primary: #c9c9c9;
+      --on-primary: #282828;
+      --err: #efaaaa;
+      --err-soft: #372727;
+      --radius: 6px;
     }
     :root[data-theme="light"] {
       color-scheme: light;
-      --bg: #f7f9fb;
-      --surface: #ffffff;
-      --surface-2: #eaf0f4;
-      --border: #dce3e9;
-      --border-strong: #c9d2da;
-      --text: #273746;
-      --text-strong: #192530;
-      --muted: #536577;
-      --accent: #0f766e;
-      --accent-soft: #dff3ef;
-      --ok: #167444;
-      --err: #b63838;
-      --err-soft: #fcebea;
-      --code-bg: #f7f9fb;
+      --bg: #f7f7f7;
+      --surface: #fdfdfd;
+      --surface-2: #f4f4f4;
+      --border: #e7e7e7;
+      --border-strong: #d1d1d1;
+      --text: #383838;
+      --text-strong: #2b2b2b;
+      --muted: #646464;
+      --selected: #ececec;
+      --indicator: #828282;
+      --primary: #424242;
+      --on-primary: #f7f7f7;
+      --err: #a43f3f;
+      --err-soft: #fbeded;
     }
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
+    ::selection { background: var(--primary); color: var(--on-primary); }
     body {
       margin: 0;
       height: 100vh;
@@ -86,12 +89,12 @@ export function renderTraceViewerHtml(trace: TraceData): string {
       flex: none;
     }
     .brand { flex: 1; min-width: 0; gap: 9px; }
-    .mark { flex: none; width: 23px; height: 23px; }
+    .mark { flex: none; width: 23px; height: 23px; color: #333; }
     .title, #stage-url, .thumb-foot > span:first-child {
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
-    .title { font-weight: 650; font-size: 14px; color: var(--text-strong); }
-    .meta { color: var(--muted); font-size: 12px; gap: 14px; }
+    .title { font-weight: 600; font-size: 14px; color: var(--text-strong); }
+    .meta { color: var(--muted); font-family: var(--mono); font-size: 12px; gap: 14px; }
     .actions { gap: 2px; margin-left: 8px; }
     button {
       cursor: pointer;
@@ -104,19 +107,23 @@ export function renderTraceViewerHtml(trace: TraceData): string {
       font-size: 12px;
       min-height: 32px;
       padding: 5px 9px;
-      border-radius: 8px;
+      border-radius: var(--radius);
       white-space: nowrap;
     }
-    button svg { width: 16px; height: 16px; flex: none; }
-    button:hover:not(:disabled) { background: var(--surface-2); color: var(--text-strong); }
-    :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    button svg { width: 16px; height: 16px; flex: none; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+    button:where(:hover:not(:disabled)) { background: var(--surface-2); color: var(--text-strong); }
+    :focus-visible { outline: 2px solid var(--muted); outline-offset: -2px; }
     button:disabled { cursor: default; }
-    button.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+    button.active { background: var(--selected); color: var(--text-strong); }
+    button.active:hover { border-color: var(--indicator); }
     .icon-btn { width: 32px; padding: 0; }
-    #hdr-status { font-weight: 600; padding-inline: 8px; }
-    #hdr-status.ok { color: var(--ok); }
+    #hdr-status { padding-inline: 8px; }
+    #hdr-status.ok { color: var(--text); }
+    #hdr-status.ok::before { content: '✓'; }
     #hdr-status.err { color: var(--err); background: var(--err-soft); }
-    #btn-export-json { color: var(--text-strong); border-color: var(--border-strong); }
+    #btn-export-json, #cf-copy { background: var(--primary); color: var(--on-primary); }
+    #btn-export-json:hover, #cf-copy:hover { background: var(--text); }
+    #btn-export-json:focus-visible, #cf-copy:focus-visible { outline-offset: 2px; }
     .toolbar {
       display: grid;
       grid-template-columns: 1fr auto 1fr;
@@ -124,10 +131,9 @@ export function renderTraceViewerHtml(trace: TraceData): string {
     }
     #toggle-details { justify-self: end; }
     .nav button:disabled { opacity: 0.45; }
-    #step-position { text-align: center; min-width: 54px; font-weight: 600; }
+    #step-position { text-align: center; min-width: 54px; font: 500 12px/1.5 var(--mono); }
     #step-position.err { color: var(--err); }
-    .panels { gap: 4px; }
-    #step-position, .panels { min-width: 0; }
+    .panels { gap: 4px; min-width: 0; }
 
     /* Filmstrip */
     .filmstrip {
@@ -145,19 +151,22 @@ export function renderTraceViewerHtml(trace: TraceData): string {
       padding: 0;
       gap: 0;
       border: 1px solid var(--border);
-      background: var(--code-bg);
+      background: var(--bg);
       flex: none;
       flex-direction: column;
       align-items: stretch;
       overflow: hidden;
       position: relative;
     }
-    .thumb:hover { border-color: var(--muted); }
-    .thumb.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .thumb:hover { border-color: var(--border-strong); }
+    .thumb.selected { border-color: var(--indicator); }
+    .thumb.selected .thumb-foot { color: var(--text); background: var(--selected); }
+    .thumb:focus-visible { outline-offset: 2px; }
     .thumb.failed .thumb-foot { color: var(--err); background: var(--err-soft); }
     .thumb img { width: 100%; height: 54px; object-fit: cover; display: block; }
     .thumb .no-shot { height: 54px; display: grid; place-items: center; color: var(--muted); }
     .thumb-foot {
+      font: 11px/1.4 var(--mono);
       height: 24px;
       padding: 0 6px;
       display: flex;
@@ -190,7 +199,7 @@ export function renderTraceViewerHtml(trace: TraceData): string {
       position: absolute;
       inset: 0;
       z-index: 1;
-      background: rgba(8, 16, 26, 0.34);
+      background: rgba(0, 0, 0, 0.34);
     }
     .pane-head {
       min-height: 41px;
@@ -205,12 +214,12 @@ export function renderTraceViewerHtml(trace: TraceData): string {
     .tab-row { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
     .tab-btn {
       border: 0;
-      border-bottom: 2px solid transparent;
+      border-bottom: 1px solid transparent;
       border-radius: 0;
       padding: 10px 8px;
       font-size: 13px;
     }
-    .tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); background: transparent; }
+    .tab-btn.active { background: transparent; border-bottom-color: var(--indicator); }
     .search-box {
       padding: 9px 12px;
       border-bottom: 1px solid var(--border);
@@ -218,7 +227,7 @@ export function renderTraceViewerHtml(trace: TraceData): string {
     .search-box input {
       width: 100%;
       padding: 6px 9px;
-      border-radius: 8px;
+      border-radius: var(--radius);
       border: 1px solid var(--border-strong);
       background: var(--bg);
       color: var(--text-strong);
@@ -239,16 +248,15 @@ export function renderTraceViewerHtml(trace: TraceData): string {
       overflow-wrap: anywhere;
       gap: 3px;
     }
-    .step-item.selected { background: var(--accent-soft); border-color: var(--accent); }
+    .step-item.selected { background: var(--selected); box-shadow: inset 2px 0 var(--indicator); }
     .step-item.error .step-act { color: var(--err); }
-    .step-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-    .step-act { font-weight: 600; color: var(--muted); }
-    .step-item.selected:not(.error) .step-act { color: var(--accent); }
+    .step-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-family: var(--mono); }
+    .step-act { color: var(--muted); }
+    .step-item.selected:not(.error) .step-act { color: var(--text-strong); }
     .step-dur { flex: none; color: var(--muted); }
-    .step-title { font-size: 13px; color: var(--text-strong); }
+    .step-title { font-size: 13px; font-weight: 400; color: var(--text); }
     .code-tools { display: flex; gap: 5px; margin-bottom: 8px; flex-wrap: wrap; }
-    #cf-copy { background: #0f766e; color: white; margin-left: auto; }
-    #cf-copy:hover { background: #0b655e; }
+    #cf-copy { margin-left: auto; }
     /* Center stage */
     .stage-pane {
       flex: 1;
@@ -260,13 +268,13 @@ export function renderTraceViewerHtml(trace: TraceData): string {
     }
     .stage-pane .pane-head { background: var(--surface); }
     .stage-pane .tab-row { flex: none; }
-    #stage-url { min-width: 0; color: var(--muted); font-size: 12px; }
+    #stage-url { min-width: 0; color: var(--muted); font: 12px/1.5 var(--mono); }
     .stage-body { flex: 1; overflow: auto; padding: 16px; }
     .frame-wrap {
       max-width: 1440px;
       margin-inline: auto;
       border: 1px solid var(--border);
-      border-radius: 10px;
+      border-radius: var(--radius);
       overflow: hidden;
       background: var(--surface);
     }
@@ -292,6 +300,7 @@ export function renderTraceViewerHtml(trace: TraceData): string {
       width: 100%;
       height: 100%;
       pointer-events: none;
+      opacity: 0.85;
     }
     .empty-stage { color: var(--muted); text-align: center; padding: 36px 14px; }
     @container (max-width: 660px) {
@@ -310,35 +319,37 @@ export function renderTraceViewerHtml(trace: TraceData): string {
     .kv-label { font-size: 12px; font-weight: 500; color: var(--muted); margin-bottom: 4px; }
     summary { cursor: pointer; }
     .kv-val {
-      font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
-      background: var(--code-bg);
+      font: 12px/1.45 var(--mono);
+      background: var(--bg);
       border: 1px solid var(--border);
-      border-radius: 6px;
+      border-radius: var(--radius);
       padding: 6px 8px;
       word-break: break-all;
       white-space: pre-wrap;
-      color: var(--text-strong);
+      color: var(--text);
     }
-    .kv-val.err { color: var(--err); border-color: rgba(248, 113, 113, 0.45); background: var(--err-soft); }
     .net-card, .log-card {
-      background: var(--code-bg);
+      background: var(--bg);
       border: 1px solid var(--border);
-      border-radius: 6px;
+      border-radius: var(--radius);
       padding: 7px 9px;
       margin-bottom: 6px;
-      font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+      font: 12px/1.5 var(--mono);
       overflow-wrap: anywhere;
     }
+    .kv-val.err, .log-card.err { border-color: color-mix(in srgb, var(--err) 28%, transparent); background: var(--err-soft); }
+    .log-level { color: var(--muted); font-weight: 500; margin-bottom: 3px; }
+    .kv-val.err, .log-card.err .log-level { color: var(--err); }
     .net-card summary { cursor: pointer; list-style: none; display: flex; justify-content: space-between; gap: 6px; }
-    .net-url { word-break: break-all; color: var(--text-strong); margin-top: 3px; }
+    .net-url { word-break: break-all; margin-top: 3px; }
     pre.code-block {
       margin: 0;
       padding: 10px;
-      background: var(--code-bg);
+      background: var(--bg);
       border: 1px solid var(--border);
-      border-radius: 7px;
-      font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
-      color: var(--text-strong);
+      border-radius: var(--radius);
+      font: 12px/1.5 var(--mono);
+      color: var(--text);
       overflow-x: auto;
       white-space: pre;
     }
@@ -368,9 +379,9 @@ export function renderTraceViewerHtml(trace: TraceData): string {
   <header>
     <div class="brand">
       <svg class="mark" viewBox="0 0 24 24" aria-hidden="true">
-        <rect x="1" y="1" width="22" height="22" rx="6" fill="var(--bg)" stroke="var(--border)"/>
-        <path d="m5 8 4 4-4 4m6 0h6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-        <path d="M16 3q0 5 5 5-5 0-5 5 0-5-5-5 5 0 5-5Z" fill="var(--accent)"/>
+        <rect x="1" y="1" width="22" height="22" rx="5" fill="#e3e3e3" stroke="var(--border-strong)"/>
+        <path d="m5 8 4 4-4 4m6 0h6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+        <path d="M16 3q0 5 5 5-5 0-5 5 0-5-5-5 5 0 5-5Z" fill="currentColor"/>
       </svg>
       <span class="title" id="hdr-title"></span>
     </div>
@@ -381,22 +392,22 @@ export function renderTraceViewerHtml(trace: TraceData): string {
     </div>
     <button id="hdr-status"></button>
     <div class="actions">
-      <button id="btn-export-json"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg><span></span></button>
+      <button id="btn-export-json"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg><span></span></button>
       <button id="btn-lang">EN</button>
       <button id="btn-theme" class="icon-btn"></button>
     </div>
   </header>
   <div class="toolbar">
     <div class="panels">
-      <button id="toggle-steps" aria-controls="steps-pane"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg><span></span></button>
-      <button id="toggle-strip" aria-controls="filmstrip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M9 4v5m6-5v5"/></svg><span></span></button>
+      <button id="toggle-steps" aria-controls="steps-pane"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg><span></span></button>
+      <button id="toggle-strip" aria-controls="filmstrip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M9 4v5m6-5v5"/></svg><span></span></button>
     </div>
     <div class="nav">
-      <button id="step-prev" class="icon-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
+      <button id="step-prev" class="icon-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
       <span aria-live="polite" id="step-position"></span>
-      <button id="step-next" class="icon-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+      <button id="step-next" class="icon-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
     </div>
-    <button id="toggle-details" aria-controls="details-pane"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></svg><span></span></button>
+    <button id="toggle-details" aria-controls="details-pane"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></svg><span></span></button>
   </div>
   <div class="filmstrip" id="filmstrip"></div>
 
@@ -625,13 +636,15 @@ export function renderTraceViewerHtml(trace: TraceData): string {
         const vh = (step.viewport && step.viewport.height) || (TRACE.viewport && TRACE.viewport.height) || 720;
         let shapes = '';
         if (step.box && step.box.width > 0 && step.box.height > 0) {
-          shapes += '<rect x="' + step.box.x + '" y="' + step.box.y + '" width="' + step.box.width + '" height="' + step.box.height + '" rx="4" fill="rgba(45,212,191,0.16)" stroke="#2dd4bf" stroke-width="2.5"/>';
+          shapes += '<rect x="' + step.box.x + '" y="' + step.box.y + '" width="' + step.box.width + '" height="' + step.box.height + '" rx="2" vector-effect="non-scaling-stroke"/>';
         }
         if (step.point) {
-          shapes += '<circle cx="' + step.point.x + '" cy="' + step.point.y + '" r="14" fill="rgba(244,63,94,0.24)" stroke="#f43f5e" stroke-width="2"/>';
-          shapes += '<circle cx="' + step.point.x + '" cy="' + step.point.y + '" r="4.5" fill="#f43f5e"/>';
+          shapes += '<circle cx="' + step.point.x + '" cy="' + step.point.y + '" r="14" vector-effect="non-scaling-stroke"/>';
+          shapes += '<circle cx="' + step.point.x + '" cy="' + step.point.y + '" r="4.5" fill="#333" vector-effect="non-scaling-stroke"/>';
         }
-        return '<svg class="overlay-svg" viewBox="0 0 ' + vw + ' ' + vh + '" preserveAspectRatio="none">' + shapes + '</svg>';
+        // A contrasting pair of strokes stays visible on both white and black screenshots.
+        return '<svg class="overlay-svg" viewBox="0 0 ' + vw + ' ' + vh + '" preserveAspectRatio="none" aria-hidden="true" fill="none" stroke="#333" stroke-width="2.6">' +
+          '<g id="trace-target">' + shapes + '</g><use href="#trace-target" stroke="#eee" stroke-width="1"/></svg>';
       }
 
       function renderFrameCard(label, src, stepForOverlay) {
@@ -661,7 +674,7 @@ export function renderTraceViewerHtml(trace: TraceData): string {
         label('btn-export-json', t.exportJson);
         $('btn-lang').textContent = lang === 'zh' ? 'EN' : '中文';
         label('btn-theme', theme === 'dark' ? t.themeLight : t.themeDark);
-        $('btn-theme').innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="' +
+        $('btn-theme').innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path d="' +
           (theme === 'dark' ? 'M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5' :
           'M20 14A9 9 0 0 1 10 3a9 9 0 1 0 10 11Z') + '"/></svg>';
         for (const key of Object.keys(panes)) label('toggle-' + key, t[key]);
@@ -822,7 +835,7 @@ export function renderTraceViewerHtml(trace: TraceData): string {
               let details = '';
               if (n.requestPostData) details += '<div class="kv-label" style="margin-top:6px">' + esc(t.lblReqBody) + '</div><div class="kv-val">' + esc(prettyPayload(n.requestPostData.slice(0, 2000))) + '</div>';
               if (n.responseBodyPreview) details += '<div class="kv-label" style="margin-top:6px">' + esc(t.lblResPreview) + '</div><div class="kv-val">' + esc(prettyPayload(n.responseBodyPreview)) + '</div>';
-              return '<details class="net-card"><summary><span style="color:' + (bad ? 'var(--err)' : 'var(--ok)') + ';font-weight:700">' + esc(n.method) + ' ' + esc(statusTxt) + '</span><span style="color:var(--muted)">' + esc(durTxt) + '</span></summary><div class="net-url">' + esc(n.url) + '</div>' + details + '</details>';
+              return '<details class="net-card"><summary><span style="color:' + (bad ? 'var(--err)' : 'var(--text-strong)') + ';font-weight:500">' + esc(n.method) + ' ' + esc(statusTxt) + '</span><span style="color:var(--muted)">' + esc(durTxt) + '</span></summary><div class="net-url">' + esc(n.url) + '</div>' + details + '</details>';
             }).join('');
           }
         } else {
@@ -832,7 +845,7 @@ export function renderTraceViewerHtml(trace: TraceData): string {
           } else {
             rightBody.innerHTML = logs.map((l) => {
               const isErr = l.level === 'error' || l.level === 'exception' || l.level === 'assert';
-              return '<div class="log-card" style="border-color:' + (isErr ? 'var(--err)' : 'var(--border)') + '"><div style="color:' + (isErr ? 'var(--err)' : 'var(--muted)') + ';font-weight:600">[' + esc(l.level) + ']</div><div style="margin-top:3px;word-break:break-word">' + esc(l.text) + '</div></div>';
+              return '<div class="log-card' + (isErr ? ' err' : '') + '"><div class="log-level">[' + esc(l.level) + ']</div>' + esc(l.text) + '</div>';
             }).join('');
           }
         }

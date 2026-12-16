@@ -11,6 +11,7 @@ import {
   type BridgeResponse,
   type DownloadEntry,
   type ExtensionConfig,
+  type PageActivity,
   type TabGroupColor,
   type TabInfo,
 } from '@browserpilot/protocol'
@@ -325,6 +326,11 @@ export class ExtensionBridgeTransport implements CDPTransport {
 
   async highlightElement(tabId: number, box: BoundingBox, label?: string): Promise<void> {
     await this.rpc('extension.highlight', { tabId, box, label }).catch(() => {})
+  }
+
+  async showActivity(tabId: number, activity: PageActivity): Promise<void> {
+    // Older extensions still render the target outline using box and label.
+    await this.rpc('extension.highlight', { tabId, ...activity, label: activity.action })
   }
 
   async moveGhostCursor(tabId: number, x: number, y: number, clicking?: boolean): Promise<void> {

@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { monoContrast } from '../../../scripts/test-contrast.js'
 import { BrowserCDP, poll } from '../../extension/test/helpers/browser-cdp.js'
 import * as agentRegistry from '../src/agent/index.js'
 import { BrowserPilotDaemon, listShortcuts, saveShortcut } from '../src/index.js'
@@ -123,6 +124,43 @@ async function withPanel(check: (context: {
     await fs.rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })
   }
 }
+
+it.skipIf(!chrome)('keeps primary actions and checked switches legible in both monochrome themes', async () => {
+  await withPanel(async ({ browser, panel }) => {
+    const url = await panel.evaluate('chrome.runtime.getURL("popup.html")') as string
+    const { targetId } = await browser.send<{ targetId: string }>('Target.createTarget', { url })
+    const popup = await attach(browser, targetId)
+    await popup.wait('document.querySelector("#status-dot.on")')
+    await panel.click('#tab-security')
+    await panel.click('#sec-prefs-heading')
+    for (const view of [panel, popup]) {
+      await browser.send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+      }, view.sessionId)
+    }
+
+    const initial = await panel.evaluate('document.documentElement.dataset.theme')
+    for (const theme of [initial, initial === 'dark' ? 'light' : 'dark']) {
+      if (theme !== initial) await panel.click('#sp-theme')
+      for (const [view, selector] of [[panel, '.seg-btn.active-pill'], [popup, '#btn-sidepanel']] as const) {
+        await view.wait(`document.documentElement.dataset.theme === "${theme}"`)
+        const palette = await view.evaluate(`(() => {
+          const primary = getComputedStyle(document.querySelector("${selector}"))
+          const slider = document.querySelector(".switch-input:checked + .switch-slider")
+          const body = getComputedStyle(document.body)
+          return {
+            text: [body.color, body.backgroundColor],
+            action: [primary.color, primary.backgroundColor],
+            toggle: [getComputedStyle(slider, "::before").backgroundColor, getComputedStyle(slider).backgroundColor],
+          }
+        })()`) as Record<'text' | 'action' | 'toggle', [string, string]>
+        expect(monoContrast(...palette.text)).toBeGreaterThanOrEqual(4.5)
+        expect(monoContrast(...palette.action)).toBeGreaterThanOrEqual(4.5)
+        expect(monoContrast(...palette.toggle)).toBeGreaterThanOrEqual(3)
+      }
+    }
+  })
+}, 25_000)
 
 it.skipIf(!chrome)('runs a real MV3 side panel flow through takeover, failed check, and confirmed replay', async () => {
   await withPanel(async ({ browser, url, page, panel }) => {

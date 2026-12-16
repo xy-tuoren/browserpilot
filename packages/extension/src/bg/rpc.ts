@@ -17,7 +17,7 @@ import {
   pushControlBanner,
   saveConfig,
 } from './state.js'
-import { assertUrlAllowed, detachTab, ensureAttached, ungroupTabIfManaged } from './tabs.js'
+import { assertCurrentAttachment, assertUrlAllowed, detachTab, ensureAttached, ungroupTabIfManaged } from './tabs.js'
 
 /** Only commit UI state after the content script confirms that it is listening. */
 export async function sendTabMessageEnsureInjected(tabId: number, payload: Record<string, unknown>): Promise<void> {
@@ -93,7 +93,7 @@ export async function executeBridgeMethod(method: string, params: Record<string,
         noGroup,
       })
       const tab = await getSingleTabInfo(tabId)
-      if (bgState.attachedTabs.get(tabId) !== record) throw new Error(`Tab ${tabId} detached while attaching`)
+      assertCurrentAttachment(record)
       return { ...tab, tabId, childTargets: [...record.childSessions.values()] }
     }
 
@@ -236,10 +236,14 @@ export async function executeBridgeMethod(method: string, params: Record<string,
         assertUrlAllowed(cdpParams.url)
       }
 
+      if (bgState.takenOverTabs.has(tabId)) {
+        throw new Error(`The user took over tab ${tabId}. Stop the current operation.`)
+      }
       if (!bgState.attachedTabs.has(tabId) && !bgState.config.autoAttach) {
         throw new Error(`Tab ${tabId} is not attached and autoAttach is disabled`)
       }
-      await ensureAttached(tabId)
+      const record = await ensureAttached(tabId)
+      assertCurrentAttachment(record)
 
       const target: chrome.debugger.DebuggerSession = sessionId ? { tabId, sessionId } : { tabId }
       const result = await chrome.debugger.sendCommand(target, cdpMethod, cdpParams)
@@ -289,24 +293,34 @@ export async function executeBridgeMethod(method: string, params: Record<string,
     }
 
     case 'extension.highlight': {
-      if (!bgState.config.showHighlights) return { ok: true }
       const tabId = Number(params.tabId)
+      const attachment = bgState.attachedTabs.get(tabId)
+      if (!attachment || attachment.detaching || bgState.config.paused || !bgState.config.showHighlights) return { ok: true }
       const payload = {
         type: 'browserpilot:highlight',
+        action: params.action,
+        waitId: params.waitId,
+        finished: params.finished,
+        direction: params.direction,
+        point: params.point,
         box: params.box,
         label: params.label,
+        showGhostCursor: bgState.config.showGhostCursor,
+        theme: bgState.config.theme,
         language: bgState.config.language === 'en' ? 'en' : 'zh',
       }
       await chrome.tabs.sendMessage(tabId, payload).catch(async () => {
         await chrome.scripting.executeScript({ target: { tabId }, files: ['content-script.js'] }).catch(() => {})
+        if (bgState.attachedTabs.get(tabId) !== attachment || attachment.detaching || bgState.config.paused || !bgState.config.showHighlights) return
         await chrome.tabs.sendMessage(tabId, payload).catch(() => {})
       })
       return { ok: true }
     }
 
     case 'extension.ghostCursor': {
-      if (!bgState.config.showGhostCursor) return { ok: true }
       const tabId = Number(params.tabId)
+      const attachment = bgState.attachedTabs.get(tabId)
+      if (!attachment || attachment.detaching || bgState.config.paused || !bgState.config.showGhostCursor) return { ok: true }
       await chrome.tabs
         .sendMessage(tabId, {
           type: 'browserpilot:ghost-cursor',

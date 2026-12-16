@@ -645,7 +645,8 @@ export async function executeInteractionTool(
 
     case 'browser_wait': {
       const tab = await resolveTab()
-      const signal = ctx.batchSignal
+      const stop = ctx.batchSignal ?? (typeof args.ms === 'number' ? ctx.shortcutRun?.delaySignal : undefined)
+      const signal = stop ? AbortSignal.any([stop, tab.session.takeoverSignal]) : tab.session.takeoverSignal
       const timeoutMs = (args.timeoutMs as number | undefined) ?? 10_000
       const frame = args.frame as string | undefined
       if (args.expectedText !== undefined || args.expectedValue !== undefined) {
@@ -665,11 +666,17 @@ export async function executeInteractionTool(
         }
       }
       if (typeof args.ms === 'number') {
-        await delay(args.ms, undefined, { signal: signal ?? ctx.shortcutRun?.delaySignal })
+        try {
+          await delay(args.ms, undefined, { signal })
+        } catch (error) {
+          // Node's timers wrap the actual reason in a generic AbortError.
+          tab.session.takeoverSignal.throwIfAborted()
+          throw error
+        }
         return textResult(`Waited ${args.ms}ms`)
       }
       if (args.popup === true) {
-        const popupTab = await manager.waitForPopup({ timeoutMs, sessionId })
+        const popupTab = await manager.waitForPopup({ timeoutMs, sessionId, signal })
         const meta = await popupTab.page.getUrlAndTitle().catch(() => ({ url: '', title: '' }))
         return textResult(`Popup tab opened [${popupTab.tabId}]: ${meta.url}${meta.title ? ` ("${meta.title}")` : ''}`, {
           tabId: popupTab.tabId,
@@ -683,6 +690,7 @@ export async function executeInteractionTool(
       if (typeof args.responseUrl === 'string') {
         const res = await tab.network.waitForResponse({
           url: args.responseUrl,
+          signal,
           status: typeof args.responseStatus === 'number' ? args.responseStatus : undefined,
           method: typeof args.responseMethod === 'string' ? args.responseMethod : undefined,
           timeoutMs,
@@ -711,6 +719,7 @@ export async function executeInteractionTool(
         try {
           await tab.page.waitForLocator(args.selector, { state, timeoutMs, frame, signal })
         } catch (error) {
+          signal.throwIfAborted()
           if (state === 'visible') ctx.noteAssertion?.({ kind: 'visible', problem: 'not-visible' })
           throw error
         }
@@ -735,7 +744,7 @@ export async function executeInteractionTool(
       const outParts: string[] = []
       try {
         const { feedback } = await tab.runWithFeedback(async () => {
-          await runWorkflowOnTab(ctx, tab.tabId, steps, fields)
+          await runWorkflowOnTab(ctx, tab, steps, fields)
           done = true
         })
         outParts.push(formatFeedbackSuffix(feedback))

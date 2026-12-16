@@ -61,6 +61,7 @@ export async function waitForPageLoad(
   const pollIntervalMs = options.pollIntervalMs ?? 120
   const minWaitMs = options.minWaitMs ?? 150
   const idleMs = options.idleMs ?? 300
+  const signal = options.signal ?? session.takeoverSignal
 
   const start = Date.now()
   const inflight = new Map<string, { url: string; startedAt: number }>()
@@ -99,7 +100,7 @@ export async function waitForPageLoad(
     }
 
     while (Date.now() - start < timeoutMs) {
-      options.signal?.throwIfAborted()
+      signal?.throwIfAborted()
       let href = ''
       try {
         const res = await session.send<{ result?: { value?: { readyState?: string; href?: string } } }>('Runtime.evaluate', {
@@ -223,7 +224,7 @@ export async function waitForSelector(
       if (state === 'visible' || state === 'attached') return count > 0
       return count === 0
     },
-    { timeoutMs: options.timeoutMs ?? 10_000, signal: options.signal, description: `selector "${selector}" (${state})` },
+    { timeoutMs: options.timeoutMs ?? 10_000, signal: options.signal ?? session.takeoverSignal, description: `selector "${selector}" (${state})` },
   )
 }
 
@@ -286,7 +287,7 @@ export async function waitForText(
     },
     {
       timeoutMs: options.timeoutMs ?? 10_000,
-      signal: options.signal,
+      signal: options.signal ?? session.takeoverSignal,
       description: `text "${String(text)}"${options.gone ? ' to disappear' : ''}`,
     },
   )
@@ -326,7 +327,7 @@ export async function waitForUrl(
     {
       timeoutMs: options.timeoutMs ?? 15_000,
       intervalMs: options.pollIntervalMs ?? 100,
-      signal: options.signal,
+      signal: options.signal ?? session.takeoverSignal,
       description: `URL matching ${String(pattern)}`,
     },
   )
@@ -365,7 +366,7 @@ export async function waitForFunction<T = unknown>(
     {
       timeoutMs: options.timeoutMs ?? 10_000,
       intervalMs: options.pollIntervalMs ?? 120,
-      signal: options.signal,
+      signal: options.signal ?? session.takeoverSignal,
       description: `function "${expression.slice(0, 60)}"`,
     },
   )

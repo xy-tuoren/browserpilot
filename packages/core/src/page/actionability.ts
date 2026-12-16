@@ -285,7 +285,7 @@ export async function resolveElement(
         },
       }
     },
-    { timeoutMs, intervalMs: 80, description: `element "${target}"` },
+    { timeoutMs, intervalMs: 80, description: `element "${target}"`, signal: deps.session.takeoverSignal },
   )
   if (strictError) throw strictError
   if (staleRefError) throw staleRefError

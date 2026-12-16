@@ -48,6 +48,7 @@ export interface AttachedTabRecord {
   tabId: number
   attachedAt: number
   lastCommandAt: number
+  detaching?: Promise<void>
   tabGroup?: string
   tabGroupColor?: TabGroupColor
   groupedByExtension?: boolean
@@ -75,6 +76,8 @@ export const bgState = {
     timestamp: number
   } | null,
   attachedTabs: new Map<number, AttachedTabRecord>(),
+  // Stale CDP polls may not implicitly attach a tab the user just took over.
+  takenOverTabs: new Set<number>(),
   inFlightAttaches: new Map<number, Promise<AttachedTabRecord>>(),
   workerReady: undefined as Promise<void> | undefined,
   recentActivity: [] as ActivityLogEntry[],
@@ -274,7 +277,7 @@ export function updateBadge(): void {
   }
   const count = bgState.attachedTabs.size
   void chrome.action.setBadgeText({ text: count > 0 ? String(count) : 'ON' }).catch(() => {})
-  void chrome.action.setBadgeBackgroundColor({ color: count > 0 ? '#0f766e' : '#536577' }).catch(() => {})
+  void chrome.action.setBadgeBackgroundColor({ color: count > 0 ? '#151515' : '#555555' }).catch(() => {})
 }
 
 export function getContextMenuPinTitle(lang?: ExtensionConfig['language']): string {
@@ -332,10 +335,15 @@ export function pushControlBanner(
   tabId: number,
   opts: { active: boolean; status?: string; mode?: 'working' | 'handoff' },
 ): void {
+  // Progress from an operation finishing after takeover must not revive the controls.
+  const attachment = bgState.attachedTabs.get(tabId)
+  if (opts.active && (!attachment || attachment.detaching)) return
   const show = opts.active && bgState.config.showHighlights
   const payload = {
     type: 'browserpilot:control-banner',
     active: show,
+    attached: Boolean(attachment),
+    showGhostCursor: bgState.config.showGhostCursor,
     status: opts.status,
     paused: bgState.config.paused,
     theme: bgState.config.theme,
@@ -343,6 +351,7 @@ export function pushControlBanner(
     mode: opts.mode ?? 'working',
   }
   void chrome.tabs.sendMessage(tabId, payload).catch(async () => {
+    if (bgState.attachedTabs.get(tabId) !== attachment) return
     if (!show) {
       await chrome.scripting
         .executeScript({
@@ -355,6 +364,7 @@ export function pushControlBanner(
       return
     }
     await chrome.scripting.executeScript({ target: { tabId }, files: ['content-script.js'] }).catch(() => {})
+    if (bgState.attachedTabs.get(tabId) !== attachment) return
     await chrome.tabs.sendMessage(tabId, payload).catch(() => {})
   })
 }
@@ -366,8 +376,7 @@ export function broadcastBannerToAttachedTabs(): void {
 }
 
 export async function saveConfig(patch: Partial<ExtensionConfig>): Promise<ExtensionConfig> {
-  const prevUrl = bgState.config.daemonUrl
-  const prevToken = bgState.config.authToken
+  const previous = bgState.config
   const next = {
     ...bgState.config,
     ...patch,
@@ -384,7 +393,12 @@ export async function saveConfig(patch: Partial<ExtensionConfig>): Promise<Exten
     next.approvalMode === 'high-risk' || next.approvalMode === 'strict' ? next.approvalMode : 'off'
   next.profileLabel = typeof next.profileLabel === 'string' ? next.profileLabel.trim() : ''
   bgState.config = next
-  await chrome.storage.local.set({ [STORAGE_CONFIG_KEY]: bgState.config })
+  try {
+    await chrome.storage.local.set({ [STORAGE_CONFIG_KEY]: next })
+  } catch (error) {
+    if (bgState.config === next) bgState.config = previous
+    throw error
+  }
   if (patch.domainRules) await domainRulesChanged?.()
   updateBadge()
   syncContextMenuLanguage()
@@ -397,7 +411,7 @@ export async function saveConfig(patch: Partial<ExtensionConfig>): Promise<Exten
     config: bgState.config,
   })
 
-  if (bgState.config.daemonUrl !== prevUrl || bgState.config.authToken !== prevToken) {
+  if (bgState.config.daemonUrl !== previous.daemonUrl || bgState.config.authToken !== previous.authToken) {
     reconnectTrigger?.()
   }
   return bgState.config

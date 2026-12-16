@@ -261,8 +261,8 @@ function setChildAutoAttach(tabId: number, autoAttach: boolean): Promise<unknown
   })
 }
 
-function assertCurrentAttachment(record: AttachedTabRecord): void {
-  if (bgState.attachedTabs.get(record.tabId) !== record) {
+export function assertCurrentAttachment(record: AttachedTabRecord): void {
+  if (record.detaching || bgState.attachedTabs.get(record.tabId) !== record) {
     throw new Error(`Tab ${record.tabId} detached while attaching`)
   }
   if (bgState.config.paused) throw new Error('BrowserPilot is paused by user in the extension popup.')
@@ -391,6 +391,7 @@ export async function ensureAttached(
       tabGroupColor: options?.tabGroupColor,
       childSessions: new Map(),
     }
+    bgState.takenOverTabs.delete(tabId)
     bgState.attachedTabs.set(tabId, rec)
 
     // Config or navigation can change while debugger.attach is pending.
@@ -412,6 +413,7 @@ export async function ensureAttached(
     }
 
     await persistAttachedTabs()
+    if (rec.detaching || bgState.attachedTabs.get(tabId) !== rec) throw new Error(`Tab ${tabId} detached while attaching`)
     updateBadge()
     broadcastUiUpdate()
     pushControlBanner(tabId, { active: true, status: 'Active' })
@@ -428,16 +430,27 @@ export async function ensureAttached(
   }
 }
 
-export async function detachTab(tabId: number): Promise<void> {
+export async function detachTab(tabId: number, options?: { userTakeover?: boolean }): Promise<void> {
   const rec = bgState.attachedTabs.get(tabId)
   if (!rec) return
+  // Keep the record until Chrome acknowledges the detach. This also blocks incoming
+  // commands from auto-attaching a second debugger during an in-page takeover.
+  try {
+    rec.detaching ??= chrome.debugger.detach({ tabId })
+    await rec.detaching
+  } catch (error) {
+    delete rec.detaching
+    if (options?.userTakeover && bgState.attachedTabs.get(tabId) === rec) throw error
+  }
+  // onDetach or a concurrent detach may already have cleaned up this attachment.
+  if (bgState.attachedTabs.get(tabId) !== rec) return
+  if (options?.userTakeover) bgState.takenOverTabs.add(tabId)
   bgState.attachedTabs.delete(tabId)
   void persistAttachedTabs()
   pushControlBanner(tabId, { active: false })
-  await ungroupTabIfManaged(tabId, rec)
-  await chrome.debugger.detach({ tabId }).catch(() => {})
   updateBadge()
   broadcastUiUpdate()
-  sendEvent('tab.detached', { tabId, reason: 'requested' })
+  sendEvent('tab.detached', { tabId, reason: options?.userTakeover ? 'user_takeover' : 'requested' })
   logActivity('tab.detach', 'info', `Detached tab #${tabId}`, tabId)
+  await ungroupTabIfManaged(tabId, rec)
 }

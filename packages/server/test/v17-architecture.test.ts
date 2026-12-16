@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { ExtensionBridgeTransport, SessionManager, type ExtensionChannel } from '@browserpilot/core'
 import type { BridgeMessage, BridgeRequest } from '@browserpilot/protocol'
 import {
@@ -181,6 +181,82 @@ describe('v1.7 Architecture, Schema Validation, Lifecycle GC, Windows Host & Typ
     const unknownRes = await executeTool(dummyCtx, 'browser_nonexistent_tool', {})
     expect(unknownRes.isError).toBe(true)
     expect(unknownRes.content[0].text).toContain('Unknown tool: browser_nonexistent_tool')
+  })
+
+  it.each(['during', 'after'])('stops the original batch if the user takes over %s a wait', async (when) => {
+    const mock = createMockExtensionChannel()
+    const transport = new ExtensionBridgeTransport(mock.channel)
+    const manager = new SessionManager(transport)
+    const takeover = () => mock.emitBridgeEvent('tab.detached', { tabId: 101, reason: 'user_takeover' })
+    try {
+      const tab = await manager.getOrAttachTab(101)
+      const resolve = vi.spyOn(manager, 'resolveActiveTab')
+      if (when === 'after') {
+        // Simulate a successful wait whose last observation coincides with a takeover.
+        vi.spyOn(tab.page, 'waitForLocator').mockImplementationOnce(async () => {
+          takeover()
+          return true
+        })
+      }
+      const batch = executeTool({ getManager: () => manager, listClients: () => [] }, 'browser_batch', {
+        tabId: 101,
+        steps: [
+          when === 'during' ? { action: 'wait', ms: 2500 } : { action: 'wait', selector: '#ready' },
+          { action: 'press_key', key: 'Enter' },
+        ],
+        returnSnapshot: false,
+      })
+      if (when === 'during') {
+        await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(2))
+        takeover()
+      }
+      const result = await batch
+      expect(result.isError).toBe(true)
+      expect(result.content[0].text).toMatch(/user took over/i)
+      expect(resolve).toHaveBeenCalledTimes(2)
+      expect(mock.rpcLog.filter(name => name === 'tabs.attach')).toHaveLength(1)
+      expect(manager.getAttachedTabCount()).toBe(0)
+    } finally {
+      manager.dispose()
+      await transport.close()
+    }
+  })
+
+  it('retires in-flight popup and network waits, and prevents old scripts from reacquiring the tab', async () => {
+    const mock = createMockExtensionChannel()
+    const transport = new ExtensionBridgeTransport(mock.channel)
+    const manager = new SessionManager(transport)
+    const ctx = { getManager: () => manager, listClients: () => [] }
+    try {
+      const tab = await manager.getOrAttachTab(101)
+      const response = vi.spyOn(tab.network, 'onResponse')
+      const script = manager.exec('owned', `
+        const t = await tabs.current()
+        await new Promise(resolve => { state.resume = resolve })
+        await tabs.use(t.tabId)
+        await tabs.close(t.tabId)
+      `, { tabId: 101, timeoutMs: 2000 })
+      const network = executeTool(ctx, 'browser_wait', { tabId: 101, responseUrl: '/future', timeoutMs: 2000 })
+      const popup = executeTool(ctx, 'browser_wait', { tabId: 101, popup: true, timeoutMs: 2000 })
+      await vi.waitFor(() => {
+        expect(response).toHaveBeenCalled()
+        expect(mock.rpcLog).toContain('tabs.list')
+        expect(manager.listSessions().find(s => s.id === 'owned')?.stateKeys).toContain('resume')
+      })
+      mock.emitBridgeEvent('tab.detached', { tabId: 101, reason: 'user_takeover' })
+      for (const result of await Promise.all([network, popup])) {
+        expect(result.isError).toBe(true)
+        expect(result.content[0].text).toMatch(/user took over/i)
+      }
+      // A fresh connection must not restore the old script's permission to act.
+      expect(await manager.getOrAttachTab(101)).not.toBe(tab)
+      await manager.exec('owned', 'state.resume()', { timeoutMs: 1000 })
+      expect((await script).error).toMatch(/user took over/i)
+      expect(mock.rpcLog).not.toContain('tabs.close')
+    } finally {
+      manager.dispose()
+      await transport.close()
+    }
   })
 
   it('disposes closed tabs on target_closed / tab.removed while preserving temporarily detached tabs and bounding idle sessions', async () => {

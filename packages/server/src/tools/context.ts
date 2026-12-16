@@ -605,7 +605,7 @@ export async function executeContextTool(
           return textResult(`Executed shortcut /${sc.name}\n${out || '(ok)'}`)
         }
         const steps = sc.steps ?? []
-        await runWorkflowOnTab(ctx, tab.tabId, steps)
+        await runWorkflowOnTab(ctx, tab, steps)
         return textResult(`Executed shortcut /${sc.name}: ${steps.length}/${steps.length} step(s) passed`, {
           name: sc.name,
           steps: steps.length,

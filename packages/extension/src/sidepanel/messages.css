@@ -2,8 +2,8 @@
 #chat-section.offline-welcome :is(.chat-top, .chat-composer-wrap) { display: none; }
 
 .chat-mark {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   flex: none;
 }
 .chat-steps > summary,
@@ -32,7 +32,7 @@
   height: 6px;
   margin: 0 4px 0 2px;
   border: solid currentColor;
-  border-width: 0 1.5px 1.5px 0;
+  border-width: 0 1px 1px 0;
   transform: rotate(-45deg);
 }
 .chat-steps[open] > summary::after,
@@ -65,7 +65,7 @@
 }
 .chat-perm-card:not(.is-resolved) {
   border: 1px solid var(--pill-warn-border);
-  border-radius: 12px;
+  border-radius: var(--radius-panel);
   background: var(--surface);
   color: var(--text-strong);
   font-size: 13px;
@@ -76,7 +76,7 @@
 .chat-perm-status {
   margin-bottom: 6px;
   color: var(--pill-warn-text);
-  font-weight: 550;
+  font-weight: 500;
 }
 .chat-perm-card .tool-detail {
   background: var(--surface-subtle);

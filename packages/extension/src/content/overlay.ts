@@ -1,28 +1,22 @@
+import { mountActivity, type ActivityCue } from './activity.js'
+import { mountControlBar, type ControlBanner } from './control-bar.js'
+
 /**
  * Closed Shadow Root visual overlay for BrowserPilot Content Script:
  * - Quiet viewport outline while AI controls the tab
- * - Interactive floating control capsule (status + Pause/Resume + Stop/Take Over)
+ * - Interactive floating control bar (status + Pause/Resume + Stop/Take Over)
  * - Action highlight box, smooth SVG ghost cursor + click ripple, toast, and picker hover box
  */
 
 let hostEl: HTMLDivElement | null = null
 let shadowRoot: ShadowRoot | null = null
-let borderEl: HTMLDivElement | null = null
-let pillEl: HTMLDivElement | null = null
-let pillStatusEl: HTMLSpanElement | null = null
-let pillPauseBtn: HTMLButtonElement | null = null
-let pillStopBtn: HTMLButtonElement | null = null
+let controlBar: ReturnType<typeof mountControlBar> | undefined
+let activity: ReturnType<typeof mountActivity> | undefined
+let cursorAllowed = true
 let modeEl: HTMLDivElement | null = null
 let isPicking = false
 let recording: 'record' | 'assert' | null = null
 let currentTheme: 'dark' | 'light' = 'dark'
-
-let highlightEl: HTMLDivElement | null = null
-let highlightLabelEl: HTMLSpanElement | null = null
-let highlightTimer: ReturnType<typeof setTimeout> | null = null
-
-let cursorEl: HTMLDivElement | null = null
-let cursorIdleTimer: ReturnType<typeof setTimeout> | null = null
 
 let toastEl: HTMLDivElement | null = null
 let toastTimer: ReturnType<typeof setTimeout> | null = null
@@ -88,35 +82,10 @@ export function removeOrphanedOverlayHost(): void {
 }
 
 function localizeBannerStatus(status: string | undefined, isEn: boolean): string {
-  const fallback = isEn ? 'Active' : '受控中'
-  if (!status) return fallback
-  if (isEn) {
-    if (status === '运行中') return 'Active'
-    if (status === '已暂停') return 'Paused'
-    return status
-  }
-  if (status === 'Active' || status === '运行中') return '受控中'
-  if (status === 'Connected') return '已连接'
-  if (status.startsWith('Flow ')) return `快捷流 ${status.slice('Flow '.length)}`
-  if (status === 'Paused') return '已暂停'
-  if (status === 'Waiting for you...') return '等待你操作…'
-  if (status.startsWith('Clicking ')) return `正在点击 ${status.slice('Clicking '.length)}`
-  if (status.startsWith('Filling ')) return `正在输入 ${status.slice('Filling '.length)}`
-  if (status === 'Scrolling down') return '向下滚动'
-  if (status === 'Scrolling up') return '向上滚动'
-  if (status === 'Scrolling left') return '向左滚动'
-  if (status === 'Scrolling right') return '向右滚动'
-  if (status.startsWith('Scrolling ')) return `正在滚动 ${status.slice('Scrolling '.length)}`
-  return status
-}
-
-function localizeHighlightLabel(label: string | undefined, isEn: boolean): string {
-  if (!label) return 'BrowserPilot'
-  if (isEn) return label
-  if (label.startsWith('click ')) return `点击 ${label.slice('click '.length)}`
-  if (label.startsWith('fill ')) return `输入 ${label.slice('fill '.length)}`
-  if (label.startsWith('hover ')) return `悬停 ${label.slice('hover '.length)}`
-  return label
+  if (status === 'Connected') return isEn ? 'Connected' : '已连接'
+  if (status?.startsWith('Flow ')) return isEn ? status : '快捷流 ' + status.slice(5)
+  if (status === 'Paused' || status === '已暂停') return isEn ? 'Paused' : '已暂停'
+  return isEn ? 'AI in control' : 'AI 控制中'
 }
 
 export function safeSendRuntimeMessage<T = unknown>(message: unknown): Promise<T | null> {
@@ -134,6 +103,7 @@ export function ensureOverlay(): ShadowRoot {
   hostEl?.remove()
   hostEl = document.createElement('div')
   hostEl.id = '__browserpilot_ui_host'
+  hostEl.translate = false
   hostEl.style.cssText = 'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;'
   hostEl.dataset.theme = currentTheme
   shadowRoot = hostEl.attachShadow({ mode: 'closed' })
@@ -141,40 +111,65 @@ export function ensureOverlay(): ShadowRoot {
   const style = document.createElement('style')
   style.textContent = `
     :host {
-      --bp-paper: #19212b;
-      --bp-ink: #edf3f8;
-      --bp-edge: #405060;
-      --bp-hover: #283746;
-      --bp-active: #5ee1d0;
-      --bp-warn: #ffca79;
-      --bp-shadow: 0 3px 12px rgba(0, 0, 0, .2);
+      --bp-paper: #202020;
+      --bp-ink: #d4d4d4;
+      --bp-muted: #acacac;
+      --bp-edge: #393939;
+      --bp-hover: #303030;
+      --bp-action: #383838;
+      --bp-action-hover: #444;
+      --bp-warn: #e1b979;
+      --bp-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --bp-shadow: 0 2px 8px rgb(0 0 0 / 16%);
     }
     :host([data-theme="light"]) {
-      --bp-paper: #fff;
-      --bp-ink: #192530;
-      --bp-edge: #d1dbe3;
-      --bp-hover: #eaf0f4;
-      --bp-active: #0f766e;
-      --bp-warn: #8d4f00;
-      --bp-shadow: 0 3px 12px rgba(16, 21, 28, .1);
+      --bp-paper: #fdfdfd;
+      --bp-ink: #383838;
+      --bp-muted: #686868;
+      --bp-edge: #e2e2e2;
+      --bp-hover: #f4f4f4;
+      --bp-action: #ebebeb;
+      --bp-action-hover: #dfdfdf;
+      --bp-warn: #865819;
+      --bp-shadow: 0 2px 8px rgb(0 0 0 / 8%);
     }
-    *, *::before { box-sizing: border-box; }
-    [hidden] { display: none; }
+    *, *::before, *::after { box-sizing: border-box; }
+    /* Component display rules must never revive a detached or hidden control. */
+    [hidden] { display: none !important; }
     @keyframes bp-ripple {
       0% { transform: translate(-50%, -50%) scale(0.35); opacity: 0.9; }
       100% { transform: translate(-50%, -50%) scale(2.4); opacity: 0; }
     }
+    /* Silver against dark pages, graphite against light ones. No page-wide tint. */
     .bp-border {
       position: fixed;
       inset: 0;
       pointer-events: none;
-      transition: border-color 160ms ease;
       border: 2px solid transparent;
+      border-radius: 11px;
     }
-    .bp-border.active { border-color: rgba(13, 148, 136, .78); }
-    .bp-border.paused { border-color: #d18c27; }
+    .bp-border.active, .bp-border.paused {
+      border-color: rgb(128 128 128 / 68%);
+      box-shadow: inset 0 0 0 1px rgb(255 255 255 / 22%), inset 0 0 14px 1px rgb(128 128 128 / 28%);
+    }
+    .bp-border.active::before {
+      content: "";
+      position: absolute;
+      inset: -2px;
+      border-radius: inherit;
+      border: 2px solid rgb(128 128 128 / 80%);
+      box-shadow: inset 0 0 7px 1px rgb(128 128 128 / 40%), inset 0 0 36px 2px rgb(128 128 128 / 44%);
+      opacity: 0;
+      transition: opacity 460ms ease-out;
+    }
+    .bp-border.active[data-working]::before { opacity: 1; transition-duration: 120ms; }
+    .bp-border.paused {
+      border-color: rgb(180 132 66 / 78%);
+      box-shadow: inset 0 0 14px rgb(180 132 66 / 24%);
+    }
     .bp-stack {
       position: fixed;
+      z-index: 1;
       bottom: 16px;
       left: 50%;
       transform: translateX(-50%);
@@ -185,121 +180,249 @@ export function ensureOverlay(): ShadowRoot {
       gap: 6px;
       pointer-events: none;
     }
-    .bp-pill, .bp-hint, .dp-toast {
+    .bp-stack.dock-top { top: 16px; bottom: auto; }
+    .bp-pill, .bp-notice, .bp-hint, .dp-toast {
       direction: ltr;
       text-align: left;
-      font: 500 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+      font: 400 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
       letter-spacing: normal;
       color: var(--bp-ink);
       background: var(--bp-paper);
       border: 1px solid var(--bp-edge);
-      border-radius: 12px;
+      border-radius: 8px;
       box-shadow: var(--bp-shadow);
       max-width: 100%;
     }
-    .bp-pill {
-      display: flex;
-      align-items: center;
-      padding: 6px 7px 6px 12px;
-      gap: 8px;
-      pointer-events: auto;
-    }
-    .bp-pill-status, .bp-hint { color: var(--bp-active); }
-    .bp-pill.paused .bp-pill-status, .bp-hint.warn { color: var(--bp-warn); }
-    .bp-pill-status::before, .bp-hint::before {
+    .bp-hint.warn, .bp-notice.error { color: var(--bp-warn); }
+    .bp-hint { padding: 7px 12px; }
+    .bp-hint::before {
       content: "";
       display: inline-block;
-      width: 7px;
-      height: 7px;
+      width: 6px;
+      height: 6px;
       margin-right: 7px;
       vertical-align: 1px;
-      border-radius: 50%;
+      border-radius: 1px;
       background: currentColor;
     }
-    .bp-hint { padding: 7px 12px; }
-    .bp-pill-brand { font-weight: 650; flex: none; }
-    .bp-pill-status {
+    .bp-pill, .bp-notice {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      border-radius: 12px;
+      padding: 7px 8px 7px 12px;
+      font-size: 12px;
+      pointer-events: auto;
+      user-select: none;
+      box-shadow: var(--bp-shadow), 0 8px 24px rgb(0 0 0 / 5%);
+    }
+    .bp-pill {
+      width: 374px;
+      max-width: 100%;
+    }
+    .bp-pill:lang(en) { width: 410px; }
+    .bp-notice {
+      pointer-events: none;
+      padding: 9px 14px;
+      overflow-wrap: anywhere;
+    }
+    .bp-pill svg, .bp-notice svg {
+      flex: none;
+      width: 15px;
+      height: 15px;
+      fill: none;
+      stroke: currentColor;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-width: 1.7;
+    }
+    .bp-pill > svg {
+      width: 27px;
+      height: 27px;
+      padding: 5px;
+      background: var(--bp-hover);
+      border: 1px solid var(--bp-edge);
+      border-radius: 7px;
+      stroke-width: 1.9;
+    }
+    .bp-pill-text {
+      flex: 1;
+      display: grid;
       min-width: 0;
-      margin-right: auto;
+      line-height: 16px;
+      gap: 1px;
+    }
+    .bp-pill-brand {
+      font: 500 12px/16px var(--bp-mono);
+      letter-spacing: -.025em;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .bp-pill-status {
+      color: var(--bp-muted);
+      font-size: 11.5px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    .bp-pill-status::before {
+      content: "";
+      display: inline-block;
+      width: 5px;
+      height: 5px;
+      margin-right: 5px;
+      vertical-align: 2px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .bp-pill.working .bp-pill-status { color: var(--bp-ink); }
+    .bp-pill.working .bp-pill-status::before {
+      width: 3px;
+      height: 9px;
+      margin: 0 8px 0 3px;
+      vertical-align: 0;
+      border-radius: 2px;
+      box-shadow: -4px 0 0 -1px currentColor, 4px 0 0 -1px currentColor;
+      animation: bp-wave 780ms ease-in-out 2;
+    }
+    @keyframes bp-wave { 50% { transform: scaleY(.48); } }
+    .bp-pill.paused .bp-pill-status { color: var(--bp-warn); }
+    .bp-pill.paused .bp-pill-status::before {
+      background: transparent;
+      width: 6px;
+      height: 7px;
+      border-radius: 0;
+      border-inline: 2px solid currentColor;
+    }
+    .bp-pill-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+    .bp-pill-actions::before { content: ""; height: 18px; border-left: 1px solid var(--bp-edge); margin-right: 1px; }
     .bp-pill-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      min-height: 32px;
+      padding: 4px 9px;
+      border: 0;
+      border-radius: 7px;
       cursor: pointer;
-      border: 1px solid transparent;
       background: transparent;
       color: inherit;
-      border-radius: 8px;
-      padding: 4px 9px;
-      min-height: 32px;
       font: inherit;
-      flex: none;
+      font-weight: 450;
+      white-space: nowrap;
+      transition: background 120ms, transform 90ms;
     }
-    .bp-pill-btn.stop { border-color: var(--bp-edge); }
     .bp-pill-btn:hover { background: var(--bp-hover); }
-    .bp-pill-btn:focus-visible { outline: 2px solid var(--bp-active); outline-offset: 1px; }
-    @media (max-width: 490px) {
-      .bp-pill-brand { display: none; }
-      .bp-pill { gap: 4px; padding-inline: 8px 5px; }
-      .bp-pill-btn { padding-inline: 6px; font-size: 12px; }
+    .bp-pill-btn.stop { background: var(--bp-action); }
+    .bp-pill-btn.stop:hover { background: var(--bp-action-hover); }
+    .bp-pill-btn:active { background: var(--bp-action-hover); transform: scale(.97); }
+    .bp-pill-btn:focus-visible { outline: 2px solid var(--bp-muted); outline-offset: 1px; }
+    .bp-pill-btn[aria-disabled=true] { cursor: progress; }
+    .bp-pill-btn[aria-busy=true] svg { animation: bp-spinner 700ms linear infinite; }
+    @keyframes bp-spinner { to { transform: rotate(360deg); } }
+    @media (max-width: 400px) {
+      .bp-pill > svg { display: none; }
+      .bp-pill { gap: 5px; }
+      .bp-pill-btn { padding-inline: 7px; }
     }
-    @media (max-width: 330px) {
-      .bp-pill { flex-wrap: wrap; justify-content: center; }
-      .bp-pill-status { margin-right: 0; max-width: 100%; }
-      .bp-pill-btn { max-width: 100%; overflow-wrap: anywhere; }
+    @media (max-width: 365px) {
+      .bp-pill:lang(en) .bp-pill-btn svg { display: none; }
+    }
+    @media (max-width: 320px) {
+      .bp-pill-btn svg, .bp-pill-actions::before { display: none; }
+      .bp-pill-btn { padding-inline: 5px; }
+    }
+    @media (max-width: 310px) {
+      .bp-pill { flex-wrap: wrap; padding: 8px; gap: 6px; }
+      .bp-pill-text { flex: auto; width: 100%; grid-template-columns: auto minmax(0, 1fr); gap: 8px; padding-inline: 3px; }
+      .bp-pill-actions { width: 100%; flex-wrap: wrap; }
+      .bp-pill-btn { flex: 1; }
     }
     @media (pointer: coarse) {
       .bp-pill-btn { min-height: 44px; }
     }
 
-    .dp-highlight {
+    .bp-activity {
+      position: fixed;
+      inset: 0;
+      overflow: clip;
+      pointer-events: none;
+      direction: ltr;
+    }
+    .dp-highlight, .dp-ripple, .dp-picker-box {
       position: fixed;
       pointer-events: none;
-      box-sizing: border-box;
-      border: 2px solid #0d9488;
-      background: rgba(45, 212, 191, 0.14);
-      border-radius: 6px;
-      transition: opacity 220ms ease, left 90ms ease, top 90ms ease, width 90ms ease, height 90ms ease;
-      opacity: 0;
+      border: 1px solid rgb(0 0 0 / 56%);
+      box-shadow: 0 0 0 1px rgb(255 255 255 / 56%);
+      background: color-mix(in srgb, var(--bp-ink) 6%, transparent);
+      border-radius: 4px;
     }
-    .dp-highlight-label {
-      position: fixed;
-      left: var(--bp-label-x);
-      width: max-content;
-      background: var(--bp-paper);
-      color: var(--bp-active);
-      border: 1px solid var(--bp-edge);
-      font: 500 12px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
-      padding: 2px 6px;
-      border-radius: 5px;
-      white-space: nowrap;
-      max-width: min(360px, calc(100vw - var(--bp-label-x) - 8px));
-      overflow: hidden;
-      text-overflow: ellipsis;
+    .dp-highlight, .dp-cursor, .bp-caption {
+      position: absolute;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 180ms ease-out;
+    }
+    .bp-activity .visible { opacity: 1; transition-duration: 100ms; }
+    .dp-highlight {
+      border-radius: 7px;
+      box-shadow: 0 0 0 1px rgb(255 255 255 / 70%), 0 0 0 4px rgb(128 128 128 / 14%);
     }
     .dp-cursor {
-      position: fixed;
-      width: 24px;
-      height: 24px;
-      transform: translate(-3px, -2px) scale(1);
-      transition: left 60ms linear, top 60ms linear, opacity 240ms ease, transform 100ms ease;
-      pointer-events: none;
-      opacity: 0;
-      filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.2));
+      width: 25px;
+      height: 25px;
+      transform: translate(-3px, -3px);
+      transition: left 85ms ease-out, top 85ms ease-out, opacity 180ms;
     }
-    .dp-cursor.clicking {
-      transform: translate(-3px, -2px) scale(0.84);
+    .dp-cursor::before {
+      content: "";
+      position: absolute;
+      width: 112px;
+      height: 112px;
+      left: 3px;
+      top: 3px;
+      transform: translate(-50%, -50%);
+      background: radial-gradient(circle, color-mix(in srgb, var(--bp-ink) 16%, transparent), transparent 68%);
     }
+    .dp-cursor svg {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      filter: drop-shadow(0 1px 2px rgb(0 0 0 / 25%));
+      transform-origin: 3px 3px;
+      transition: transform 100ms;
+    }
+    .dp-cursor.clicking svg { transform: scale(.84); }
+    .bp-caption {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      max-width: min(254px, calc(100% - 16px));
+      color: var(--bp-ink);
+      background: var(--bp-paper);
+      border: 1px solid var(--bp-edge);
+      border-radius: 9px;
+      padding: 5px 10px 5px 8px;
+      box-shadow: var(--bp-shadow), 0 4px 16px rgb(0 0 0 / 8%);
+      font: 450 12px/17px -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .bp-caption::before {
+      content: "AI";
+      font: 500 11px/13px var(--bp-mono);
+      color: var(--bp-muted);
+      padding-right: 7px;
+      border-right: 1px solid var(--bp-edge);
+    }
+    .bp-caption span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .dp-ripple {
-      position: fixed;
       width: 22px;
       height: 22px;
-      border-radius: 999px;
-      border: 2px solid #0d9488;
-      background: rgba(13, 148, 136, 0.16);
-      pointer-events: none;
-      animation: bp-ripple 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+      border-radius: 50%;
+      animation: bp-ripple 460ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
     }
     .dp-toast {
       position: fixed;
@@ -313,22 +436,18 @@ export function ensureOverlay(): ShadowRoot {
       pointer-events: none;
     }
     .dp-picker-box {
-      position: fixed;
-      border: 2px dashed #0d9488;
-      background: rgba(13, 148, 136, .12);
-      border-radius: 5px;
-      pointer-events: none;
+      border-style: dashed;
       display: none;
     }
     @media (prefers-reduced-motion: reduce) {
-      * { transition: none !important; }
+      *, *::before, *::after { transition: none !important; animation: none !important; }
       .dp-ripple { display: none; }
-      .dp-cursor.clicking { transform: translate(-3px, -2px); }
+      .dp-cursor.clicking svg { transform: none; }
     }
   `
   shadowRoot.appendChild(style)
 
-  borderEl = document.createElement('div')
+  const borderEl = document.createElement('div')
   borderEl.className = 'bp-border'
   shadowRoot.appendChild(borderEl)
 
@@ -338,45 +457,11 @@ export function ensureOverlay(): ShadowRoot {
   modeEl.className = 'bp-hint'
   modeEl.setAttribute('role', 'status')
   renderMode()
-  pillEl = document.createElement('div')
-  pillEl.className = 'bp-pill'
-  pillEl.hidden = true
-  pillEl.setAttribute('role', 'group')
-  pillEl.setAttribute('aria-label', 'BrowserPilot')
-  const brand = document.createElement('span')
-  brand.className = 'bp-pill-brand'
-  brand.textContent = 'BrowserPilot'
-  pillStatusEl = document.createElement('span')
-  pillStatusEl.className = 'bp-pill-status'
-  pillPauseBtn = document.createElement('button')
-  pillPauseBtn.className = 'bp-pill-btn'
-  pillPauseBtn.type = 'button'
-  pillPauseBtn.addEventListener('click', (e) => {
-    e.stopPropagation()
-    void safeSendRuntimeMessage({ type: 'browserpilot:toggle-pause' })
-  })
-  pillStopBtn = document.createElement('button')
-  pillStopBtn.className = 'bp-pill-btn stop'
-  pillStopBtn.type = 'button'
-  pillStopBtn.addEventListener('click', (e) => {
-    e.stopPropagation()
-    void safeSendRuntimeMessage({ type: 'browserpilot:stop-this-tab' })
-  })
-  pillEl.append(brand, pillStatusEl, pillPauseBtn, pillStopBtn)
-  stack.append(modeEl, pillEl)
+  stack.appendChild(modeEl)
+  activity?.reset()
+  controlBar = mountControlBar(stack, borderEl, safeSendRuntimeMessage, () => activity?.reset())
   shadowRoot.appendChild(stack)
-
-  highlightEl = document.createElement('div')
-  highlightEl.className = 'dp-highlight'
-  highlightLabelEl = document.createElement('span')
-  highlightLabelEl.className = 'dp-highlight-label'
-  highlightEl.appendChild(highlightLabelEl)
-  shadowRoot.appendChild(highlightEl)
-
-  cursorEl = document.createElement('div')
-  cursorEl.className = 'dp-cursor'
-  cursorEl.innerHTML = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4.5 3.5L19.5 11.2L12.6 13.1L9.8 19.8L4.5 3.5Z" fill="#0f766e" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="round"/></svg>`
-  shadowRoot.appendChild(cursorEl)
+  activity = mountActivity(shadowRoot, stack, controlBar.setActivity)
 
   toastEl = document.createElement('div')
   toastEl.className = 'dp-toast'
@@ -403,74 +488,27 @@ export function getPickerHoverBox(): HTMLDivElement | null {
   return pickerHoverBox
 }
 
-export function updateControlBanner(opts: {
-  active: boolean
-  status?: string
-  paused?: boolean
-  theme?: 'dark' | 'light'
-  language?: 'zh' | 'en'
-  mode?: 'working' | 'handoff'
-}): void {
+export function updateControlBanner(opts: ControlBanner): void {
   setOverlayPreferences(opts)
-  if (!opts.active || opts.mode === 'handoff') {
-    removeOrphanedOverlayHost()
-    if (borderEl) borderEl.className = 'bp-border'
-    if (pillEl) pillEl.hidden = true
-    return
-  }
-  ensureOverlay()
-  if (!borderEl || !pillEl || !pillStatusEl || !pillPauseBtn || !pillStopBtn) return
+  if (opts.active && opts.mode !== 'handoff') ensureOverlay()
+  else removeOrphanedOverlayHost()
 
-  const isEn = currentLanguage === 'en'
-  borderEl.className = opts.paused ? 'bp-border paused' : 'bp-border active'
-  pillEl.classList.toggle('paused', !!opts.paused)
-  pillPauseBtn.textContent = opts.paused ? (isEn ? 'Resume all' : '全部恢复') : isEn ? 'Pause all' : '全部暂停'
-  pillStopBtn.textContent = isEn ? 'Take over tab' : '接管此页'
-  const status = opts.paused ? (isEn ? 'Paused' : '已暂停') : localizeBannerStatus(opts.status, isEn)
-  pillStatusEl.textContent = status
-  pillStatusEl.title = status
-  pillEl.hidden = false
+  cursorAllowed = opts.attached !== false && opts.mode !== 'handoff' && !opts.paused && opts.showGhostCursor !== false
+  const english = currentLanguage === 'en'
+  controlBar?.update(opts, localizeBannerStatus(opts.status, english), english)
+  // Older bridges sent transient actions as banner text, including raw selectors.
+  const scroll = opts.status?.match(/^Scrolling (up|down|left|right)$/)
+  if (scroll) showActivity({ action: 'scroll', direction: scroll[1] as 'up' | 'down' | 'left' | 'right' })
 }
 
-export function showHighlight(box: { x: number; y: number; width: number; height: number }, label?: string): void {
-  ensureOverlay()
-  if (!highlightEl || !highlightLabelEl) return
-  highlightEl.style.left = `${box.x}px`
-  highlightEl.style.top = `${box.y}px`
-  highlightEl.style.width = `${box.width}px`
-  highlightEl.style.height = `${box.height}px`
-  highlightLabelEl.textContent = localizeHighlightLabel(label, currentLanguage === 'en')
-  highlightLabelEl.style.setProperty('--bp-label-x', `clamp(8px, ${box.x}px, 100vw - 180px)`)
-  highlightLabelEl.style.top = `clamp(4px, ${box.y >= 26 ? box.y - 25 : box.y + box.height + 3}px, 100vh - 26px)`
-  highlightEl.style.opacity = '1'
-  if (highlightTimer) clearTimeout(highlightTimer)
-  highlightTimer = setTimeout(() => {
-    if (highlightEl) highlightEl.style.opacity = '0'
-  }, 950)
-}
-
-function spawnClickRipple(x: number, y: number): void {
-  const root = ensureOverlay()
-  const ripple = document.createElement('div')
-  ripple.className = 'dp-ripple'
-  ripple.style.left = `${x}px`
-  ripple.style.top = `${y}px`
-  root.appendChild(ripple)
-  setTimeout(() => ripple.remove(), 450)
+export function showActivity(cue: ActivityCue): void {
+  activity?.show(cue, currentLanguage === 'en')
 }
 
 export function moveGhostCursor(x: number, y: number, clicking?: boolean): void {
+  if (!cursorAllowed) return
   ensureOverlay()
-  if (!cursorEl) return
-  cursorEl.style.left = `${x}px`
-  cursorEl.style.top = `${y}px`
-  cursorEl.style.opacity = '1'
-  cursorEl.classList.toggle('clicking', Boolean(clicking))
-  if (clicking) spawnClickRipple(x, y)
-  if (cursorIdleTimer) clearTimeout(cursorIdleTimer)
-  cursorIdleTimer = setTimeout(() => {
-    if (cursorEl) cursorEl.style.opacity = '0'
-  }, 3500)
+  activity?.move(x, y, clicking)
 }
 
 export function showToast(text: string): void {

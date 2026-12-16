@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { ActionabilityError } from '@browserpilot/core'
 import { BatchPageChanged, BatchRun, issueOperation, prepareBatch, unavailableBatch } from './tools/batch-operations.js'
 import type { AssertionDiagnostic, TabGroupColor } from '@browserpilot/protocol'
@@ -175,6 +176,8 @@ export async function executeTool(
   let mayHaveActed = false
   let inputSensitive = true
   let tabGuard: BrowserOnlyTabGuard | undefined
+  let waitHint: ReturnType<typeof setTimeout> | undefined
+  let finishWait: (() => void) | undefined
   try {
     const def = TOOL_DEFINITION_MAP.get(name)
     if (!def) {
@@ -266,6 +269,16 @@ export async function executeTool(
         await tabGuard?.check(tab)
         ctx.parentBatch?.beforeStep(tab)
         batchRun?.bind(tab)
+        if (name === 'browser_snapshot' || name === 'browser_find') tab.session.showActivity('read')
+        if (name === 'browser_wait') {
+          // Fast assertions should not flash over the pointer's last action.
+          const action = args.expectedText !== undefined || args.expectedValue !== undefined ? 'verify' : 'wait'
+          waitHint = setTimeout(() => {
+            const waitId = randomUUID()
+            tab.session.showActivity(action, { waitId })
+            finishWait = () => tab.session.showActivity(action, { waitId, finished: true })
+          }, 350)
+        }
         resolvedTabId = tab.tabId
         mayHaveActed = CONTROL_ACTIONS.has(name)
         return tab
@@ -347,6 +360,8 @@ export async function executeTool(
       isError: true,
     }
   } finally {
+    clearTimeout(waitHint)
+    finishWait?.()
     tabGuard?.dispose()
   }
 }

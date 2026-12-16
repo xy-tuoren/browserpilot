@@ -187,7 +187,6 @@ const FALLBACK_SCROLL_TARGET_FN = `async function(horizontal, dx, dy) {
 export async function probeAndScrollPage(
   deps: {
     session: TabCDPSession
-    tabId: number
     evaluate: <T = unknown>(expression: string) => Promise<T>
     resolveElement: (target: string) => Promise<ResolvedElement>
     wheel: (deltaX: number, deltaY: number, pos?: { x: number; y: number }) => Promise<void>
@@ -211,13 +210,9 @@ export async function probeAndScrollPage(
   const isHorizontal = (options.direction === 'left' || options.direction === 'right') || (dx !== 0 && dy === 0)
   const settleMs = options.settleMs ?? 80
 
-  void deps.session.transport
-    .setControlBanner?.(deps.tabId, {
-      active: true,
-      status: `Scrolling ${options.direction ?? (dy >= 0 ? 'down' : 'up')}`,
-      mode: 'working',
-    })
-    .catch(() => {})
+  deps.session.showActivity('scroll', {
+    direction: options.direction ?? (isHorizontal ? (dx >= 0 ? 'right' : 'left') : (dy >= 0 ? 'down' : 'up')),
+  })
 
   const probeMainScrollContainer = async (): Promise<ScrollContainerMetrics> => {
     return await deps.evaluate<ScrollContainerMetrics>(`(() => {

@@ -59,28 +59,11 @@ function sdFourPointSpark(px, py, cx, cy, radius) {
   return d * radius * 0.55
 }
 
-function blendOver(dstR, dstG, dstB, dstA, srcR, srcG, srcB, srcA) {
-  const sa = clamp01(srcA)
-  const da = clamp01(dstA)
-  const outA = sa + da * (1 - sa)
-  if (outA <= 1e-6) return [0, 0, 0, 0]
-  return [
-    (srcR * sa + dstR * da * (1 - sa)) / outA,
-    (srcG * sa + dstG * da * (1 - sa)) / outA,
-    (srcB * sa + dstB * da * (1 - sa)) / outA,
-    outA,
-  ]
-}
-
-/**
- * Evaluates the BrowserPilot Ceramic Light icon at normalized coordinate (nx, ny) in [0, 1].
- * Palette: frosted ceramic off-white squircle (#FFFFFF -> #F4F6FA -> #E8ECF3) with subtle slate hairline rim,
- * deep obsidian-ink `>_` prompt (#111827), and emerald-teal 4-point pilot spark (#0D9488).
- */
+/** The same monochrome prompt and spark appear on the toolbar and in the panel. */
 function sampleIcon(nx, ny, size) {
   const pad = size <= 16 ? 0.02 : 0.04
   const half = 0.5 - pad
-  const corner = size <= 16 ? 0.24 : 0.235
+  const corner = size <= 16 ? 0.20 : 0.18
   const bgDist = sdRoundedBox(nx, ny, half, half, corner)
   // Supersampling already performs geometric AA, so keep SDF transition tight & razor crisp
   const aa = 0.25 / size
@@ -88,40 +71,9 @@ function sampleIcon(nx, ny, size) {
   if (bgDist > aa * 2) return [0, 0, 0, 0]
   const bgMask = 1 - smoothstep(-aa, aa, bgDist)
 
-  // Frosted ceramic off-white gradient: pure porcelain white -> cool pearl -> subtle slate mist
-  const gradT = clamp01(nx * 0.45 + ny * 0.7 - 0.08)
-  let r, g, b
-  if (gradT < 0.5) {
-    const k = gradT * 2
-    r = lerp(255, 244, k)
-    g = lerp(255, 246, k)
-    b = lerp(255, 250, k)
-  } else {
-    const k = (gradT - 0.5) * 2
-    r = lerp(244, 232, k)
-    g = lerp(246, 236, k)
-    b = lerp(250, 243, k)
-  }
-
-  // Subtle emerald-teal ambient bloom behind the 4-point pilot spark
-  const glowDist = Math.hypot(nx - 0.685, ny - 0.335)
-  const glow = (1 - smoothstep(0.0, 0.4, glowDist)) * 0.1
-  r = lerp(r, 13, glow)
-  g = lerp(g, 148, glow)
-  b = lerp(b, 136, glow)
-
-  // Crisp precision hairline inner rim so the light squircle reads cleanly on white toolbars too
-  const rimWidth = size <= 32 ? 0.036 : 0.02
-  const rimMask = smoothstep(-rimWidth - aa, -rimWidth + aa, bgDist) * (1 - smoothstep(-aa, aa, bgDist))
-  const rimStrength = size <= 32 ? lerp(0.15, 0.2, ny) : lerp(0.12, 0.16, ny)
-  r = lerp(r, 15, rimMask * rimStrength)
-  g = lerp(g, 23, rimMask * rimStrength)
-  b = lerp(b, 42, rimMask * rimStrength)
-
-  let outR = r
-  let outG = g
-  let outB = b
-  let outA = bgMask
+  // A fine graphite rim keeps the white tile visible against light browser chrome.
+  const rimWidth = size <= 32 ? 0.045 : 0.022
+  const paper = lerp(250, 155, smoothstep(-rimWidth - aa, -rimWidth + aa, bgDist))
 
   // Boldness tuning for small 16px/32px toolbar legibility
   const boldBoost = size <= 16 ? 0.016 : size <= 32 ? 0.008 : 0
@@ -138,25 +90,9 @@ function sampleIcon(nx, ny, size) {
   const sparkSdf = (x, y) => sdFourPointSpark(x, y, 0.685, 0.335, sparkR)
   const glyphSdf = (x, y) => Math.min(chevronSdf(x, y), barSdf(x, y), sparkSdf(x, y))
 
-  // Soft ink drop shadow beneath glyph at larger sizes for tactile porcelain depth
-  if (size >= 48) {
-    const shDist = glyphSdf(nx, ny - 0.022)
-    const shAlpha = (1 - smoothstep(-0.015, 0.045, shDist)) * 0.12 * bgMask
-    ;[outR, outG, outB, outA] = blendOver(outR, outG, outB, outA, 15, 23, 42, shAlpha)
-  }
-
-  // Deep obsidian-ink `>_` prompt (#111827) + emerald-teal 4-point pilot spark (#0D9488)
-  const promptDist = Math.min(chevronSdf(nx, ny), barSdf(nx, ny))
-  const promptMask = (1 - smoothstep(-aa, aa, promptDist)) * bgMask
-  if (promptMask > 0) {
-    ;[outR, outG, outB, outA] = blendOver(outR, outG, outB, outA, 17, 24, 39, promptMask)
-  }
-  const sMask = (1 - smoothstep(-aa, aa, sparkSdf(nx, ny))) * bgMask
-  if (sMask > 0) {
-    ;[outR, outG, outB, outA] = blendOver(outR, outG, outB, outA, 13, 148, 136, sMask)
-  }
-
-  return [outR, outG, outB, outA]
+  const ink = smoothstep(-aa, aa, glyphSdf(nx, ny))
+  const shade = lerp(16, paper, ink)
+  return [shade, shade, shade, bgMask]
 }
 
 function renderIconPng(size) {

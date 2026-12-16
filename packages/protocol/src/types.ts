@@ -164,6 +164,18 @@ export interface BoundingBox {
   height: number
 }
 
+/** Short-lived in-page feedback. Never include locators, keys, URLs or form values. */
+export interface PageActivity {
+  action: 'click' | 'dblclick' | 'rightClick' | 'hover' | 'fill' | 'type' | 'check' | 'uncheck' | 'select'
+    | 'tap' | 'swipe' | 'drag' | 'key' | 'scroll' | 'navigate' | 'read' | 'wait' | 'verify'
+  point?: { x: number; y: number }
+  box?: BoundingBox
+  direction?: 'up' | 'down' | 'left' | 'right'
+  /** Match a slow wait to its completion without cancelling a newer hint. */
+  waitId?: string
+  finished?: boolean
+}
+
 export interface SomLabelItem {
   ref: string
   role: string

@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import type { FrameInfo } from '@browserpilot/protocol'
+import type { FrameInfo, PageActivity } from '@browserpilot/protocol'
 import { queryFrameId } from './locator/evaluator.js'
 import type { CDPEventPacket, CDPSendOptions, CDPTransport } from './transport.js'
 
@@ -51,6 +51,7 @@ interface FrameDOMNode {
 export class TabCDPSession {
   readonly tabId: number
   readonly transport: CDPTransport
+  private readonly takeover = new AbortController()
   private emitter = new EventEmitter()
   private unsubscribeTransport: () => void
   private enabledDomains = new Set<string>()
@@ -166,11 +167,32 @@ export class TabCDPSession {
     for (const packet of transport.getAttachedTargetEvents?.(tabId) ?? []) onEvent(packet)
   }
 
+  get takeoverSignal(): AbortSignal { return this.takeover.signal }
+
+  /** Presentation never delays a trusted input or retries it on failure. */
+  showActivity(action: PageActivity['action'], target: Omit<PageActivity, 'action'> = {}): void {
+    if (this.takeover.signal.aborted) return
+    const { point, box, direction, waitId, finished } = target
+    if (this.transport.showActivity) {
+      void this.transport.showActivity(this.tabId, {
+        action, box, direction, waitId, finished, point: point && { x: point.x, y: point.y },
+      }).catch(() => {})
+    } else if (box) {
+      void this.transport.highlightElement?.(this.tabId, box, action).catch(() => {})
+    }
+  }
+
+  /** Retire this handle permanently. A later, explicit attach gets a new session. */
+  releaseToUser(): void {
+    this.takeover.abort(new Error(`The user took over tab ${this.tabId}. Stop the current operation.`))
+  }
+
   async send<T = Record<string, unknown>>(
     method: string,
     params?: Record<string, unknown>,
     options?: CDPSendOptions,
   ): Promise<T> {
+    this.takeover.signal.throwIfAborted()
     return await this.transport.send<T>(this.tabId, method, params, options)
   }
 

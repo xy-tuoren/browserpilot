@@ -15,7 +15,6 @@ import type {
 
 export interface PageFormsDeps {
   session: TabCDPSession
-  tabId: number
   evaluate: <T = unknown>(expression: string) => Promise<T>
   resolveElement: (
     target: string,
@@ -77,10 +76,7 @@ async function fillElementAttempt(
 
   try {
   await markReady({ box: el.box, point: el.center, element: el })
-  void deps.session.transport
-    .setControlBanner?.(deps.tabId, { active: true, status: `Filling ${target}`, mode: 'working' })
-    .catch(() => {})
-  void deps.session.transport.highlightElement?.(deps.tabId, el.box, `fill ${target}`).catch(() => {})
+  deps.session.showActivity('fill', { point: el.center, box: el.box })
 
   if (underOwnPill) {
     await deps
@@ -342,6 +338,7 @@ export async function typeIntoElement(
       const { el, underOwnPill } = await deps.resolveActionableForClick(target)
       targetElement = el
       await markReady({ box: el.box, point: el.center, element: el })
+      deps.session.showActivity('type', { point: el.center, box: el.box })
       if (underOwnPill) {
         await deps
           .evaluate(`(() => { const h = document.getElementById('__browserpilot_ui_host'); if (h) h.style.display = 'none'; })()`)
@@ -358,6 +355,7 @@ export async function typeIntoElement(
       }
     } else {
       await markReady()
+      deps.session.showActivity('type')
     }
     await markReady({ element: targetElement, inspectFocused: true })
     const delayMs = options.delayMs ?? 0
@@ -429,6 +427,7 @@ export async function setCheckboxState(
     await markReady({ box: el.box, point: el.center })
     // A remount while waiting can change both the type and the state of this target.
     if (await readState(el) === desiredChecked) return false
+    deps.session.showActivity(desiredChecked ? 'check' : 'uncheck', { point: el.center, box: el.box })
     await deps.mouseClick(el.center.x, el.center.y, underOwnPill)
   } finally {
     releaseResolvedElement(deps.session, el)
@@ -492,6 +491,7 @@ export async function selectDropdownOption(
   const el = await deps.resolveElement(target, options.timeoutMs, { strict: options.strict })
   try {
     await markReady({ box: el.box, point: el.center })
+    deps.session.showActivity('select', { point: el.center, box: el.box })
     type Selection = { values: string[] } | { reason: 'not_found' | 'disabled' | 'ambiguous' | 'not_selectable' }
     const res = await deps.session.send<{ result?: { value?: Selection } }>(
       'Runtime.callFunctionOn',

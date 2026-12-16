@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { BrowserPilotDaemon } from '../src/daemon.js'
 import { TOOL_DEFINITIONS } from '../src/tools.js'
 import { checkDemoPage } from '../src/cli/demo.js'
+import { startDemoSite } from '../src/demo-page.js'
 import { runCli } from './helpers/cli.js'
 
 describe('CLI outcomes with a running daemon and no connected browser', () => {
@@ -66,6 +67,19 @@ describe('CLI outcomes with a running daemon and no connected browser', () => {
     const manual = await runCli(home, ['setup', '--dry-run', '--show-token'])
     expect(manual.stdout.includes(token)).toBe(true)
     expect((await fs.stat(file)).mtimeMs).toBe(before)
+  })
+
+  it('opts the local demo out of automatic translation so the smoke check can read the exact labels', async () => {
+    const site = await startDemoSite('en', 'smoke')
+    try {
+      const html = await (await fetch(site.url)).text()
+      expect(html).toMatch(/<html [^>]*translate="no"/)
+      expect(html).toContain('<meta name="google" content="notranslate">')
+      expect(html).toContain(`<title>${site.title}</title>`)
+      expect(html).toContain(site.pendingLabel)
+    } finally {
+      site.close()
+    }
   })
 
   it('rejects a stale snapshot even when the demo tab has the correct URL and title', async () => {

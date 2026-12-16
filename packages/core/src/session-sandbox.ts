@@ -192,7 +192,7 @@ export interface SessionSandboxHost {
     maxTabs?: number
     maxCharsPerTab?: number
   }): Promise<unknown>
-  waitForPopup(options?: { action?: () => Promise<unknown>; timeoutMs?: number; sessionId?: string }): Promise<BrowserPilotTab>
+  waitForPopup(options?: { action?: () => Promise<unknown>; timeoutMs?: number; sessionId?: string; signal?: AbortSignal }): Promise<BrowserPilotTab>
 }
 
 export async function executeInSessionSandbox(
@@ -218,8 +218,18 @@ export async function executeInSessionSandbox(
       logs.push(args.map((a) => (typeof a === 'string' ? a : util.inspect(a, { depth: 4, maxArrayLength: 50 }))).join(' '))
     }
 
+    // A script can yield, then resolve the same tab by ID again. Keep the original
+    // control signal for this invocation even if a new request reconnects that tab.
+    const controls = new Map<number, AbortSignal>()
+    const initialId = options.tabId ?? sess.activeTabId
+    const initial = initialId !== undefined ? host.getTrackedTab(initialId) : undefined
+    if (initial) controls.set(initial.tabId, initial.session.takeoverSignal)
+    const controlFor = (id = options.tabId ?? sess.activeTabId) => id === undefined ? undefined : controls.get(id)
     let autoTracedTab: BrowserPilotTab | null = null
-    const maybeAttachTrace = async (t: BrowserPilotTab): Promise<BrowserPilotTab> => {
+    const trackTab = async (t: BrowserPilotTab): Promise<BrowserPilotTab> => {
+      controlFor(t.tabId)?.throwIfAborted()
+      t.session.takeoverSignal.throwIfAborted()
+      controls.set(t.tabId, t.session.takeoverSignal)
       if (options.tracePath && !autoTracedTab && !t.trace.isActive()) {
         autoTracedTab = t
         await t.trace.start({ title: `exec (${sessionId})` }).catch(() => {})
@@ -228,17 +238,15 @@ export async function executeInSessionSandbox(
     }
 
     const getTab = async (tabOrId?: BrowserPilotTab | number): Promise<BrowserPilotTab> => {
-      if (tabOrId instanceof BrowserPilotTab) return await maybeAttachTrace(tabOrId)
-      if (typeof tabOrId === 'number') {
-        return await maybeAttachTrace(await host.resolveActiveTab({ tabId: tabOrId, sessionId }))
-      }
-      return await maybeAttachTrace(await host.resolveActiveTab({ tabId: options.tabId, sessionId }))
+      if (tabOrId instanceof BrowserPilotTab) return await trackTab(tabOrId)
+      controlFor(tabOrId)?.throwIfAborted()
+      return await trackTab(await host.resolveActiveTab({ tabId: tabOrId ?? options.tabId, sessionId }))
     }
 
     // Track initial error cursor on current tab (if any)
     const trackedTab = sess.activeTabId !== undefined ? host.getTrackedTab(sess.activeTabId) : undefined
     if (trackedTab && options.tracePath) {
-      await maybeAttachTrace(trackedTab)
+      await trackTab(trackedTab)
     }
     const beforeErrorId = trackedTab?.console.getLatestId() ?? 0
 
@@ -282,18 +290,14 @@ export async function executeInSessionSandbox(
             sessionId,
           })
           sess.activeTabId = t.tabId
-          return await maybeAttachTrace(t)
+          return await trackTab(t)
         },
         use: async (tabOrIdOrUrl: BrowserPilotTab | { tabId: number } | number | string) => {
           if (tabOrIdOrUrl && typeof tabOrIdOrUrl === 'object' && typeof tabOrIdOrUrl.tabId === 'number') {
-            const t = await host.resolveActiveTab({ tabId: tabOrIdOrUrl.tabId, sessionId })
-            sess.activeTabId = t.tabId
-            return await maybeAttachTrace(t)
+            return await getTab(tabOrIdOrUrl.tabId)
           }
           if (typeof tabOrIdOrUrl === 'number') {
-            const t = await host.resolveActiveTab({ tabId: tabOrIdOrUrl, sessionId })
-            sess.activeTabId = t.tabId
-            return await maybeAttachTrace(t)
+            return await getTab(tabOrIdOrUrl)
           }
           if (typeof tabOrIdOrUrl !== 'string') {
             throw new Error('tabs.use() expects a tab object, numeric tabId, or URL/title substring')
@@ -302,9 +306,7 @@ export async function executeInSessionSandbox(
           const all = await host.listTabs()
           const match = [...all].reverse().find((t) => t.url.includes(query) || t.title.includes(query))
           if (!match) throw new Error(`No tab matching "${query}"`)
-          const t = await host.resolveActiveTab({ tabId: match.tabId, sessionId })
-          sess.activeTabId = t.tabId
-          return await maybeAttachTrace(t)
+          return await getTab(match.tabId)
         },
         activate: async (tabOrId?: BrowserPilotTab | { tabId: number } | number) => {
           const targetId =
@@ -319,10 +321,9 @@ export async function executeInSessionSandbox(
             sess.activeTabId = current.tabId
             return current
           }
+          controlFor(targetId)?.throwIfAborted()
           await host.transport.activateTab(targetId)
-          const t = await host.resolveActiveTab({ tabId: targetId, sessionId })
-          sess.activeTabId = t.tabId
-          return await maybeAttachTrace(t)
+          return await getTab(targetId)
         },
         current: () => getTab(),
         close: (tabOrId?: BrowserPilotTab | { tabId: number } | number) => {
@@ -335,6 +336,7 @@ export async function executeInSessionSandbox(
           if (resolvedId === undefined || !Number.isInteger(resolvedId) || resolvedId < 0) {
             throw new Error('tabs.close() requires a tab object, numeric tabId, or an active session tab')
           }
+          controlFor(resolvedId)?.throwIfAborted()
           return host.closeTab(resolvedId)
         },
         readAll: (opts?: {
@@ -344,7 +346,10 @@ export async function executeInSessionSandbox(
           mode?: 'summary' | 'markdown' | 'snapshot'
           maxTabs?: number
           maxCharsPerTab?: number
-        }) => host.readTabsContext(opts),
+        }) => {
+          for (const id of opts?.tabIds ?? controls.keys()) controlFor(id)?.throwIfAborted()
+          return host.readTabsContext(opts)
+        },
         group: (opts: { tabIds: number[]; title?: string; color?: TabGroupColor; collapsed?: boolean }) => {
           if (!host.transport.groupTabs) throw new Error('Tab grouping requires the Chrome extension transport')
           return host.transport.groupTabs(opts)
@@ -694,7 +699,7 @@ export async function executeInSessionSandbox(
         return await waitForFunction<T>(t.session, expression, opts)
       },
       waitForPopup: async (opts?: { action?: () => Promise<unknown>; timeoutMs?: number }) => {
-        return await host.waitForPopup({ ...opts, sessionId })
+        return await trackTab(await host.waitForPopup({ ...opts, sessionId, signal: controlFor() }))
       },
       cdp: async (method: string, params?: Record<string, unknown>, tab?: BrowserPilotTab) => {
         const t = await getTab(tab)

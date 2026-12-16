@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { forwardDebuggerEvent } from '../src/bg/bridge.js'
 import { executeBridgeMethod } from '../src/bg/rpc.js'
-import { bgState, DEFAULT_CONFIG, registerStateHooks, STORAGE_ATTACHED_KEY } from '../src/bg/state.js'
-import { ensureAttached, restoreAttachedTabsOnBoot } from '../src/bg/tabs.js'
+import { bgState, DEFAULT_CONFIG, registerStateHooks, saveConfig, STORAGE_ATTACHED_KEY } from '../src/bg/state.js'
+import { detachTab, ensureAttached, restoreAttachedTabsOnBoot } from '../src/bg/tabs.js'
 
 function deferred() {
   let resolve!: () => void
@@ -72,11 +72,42 @@ describe('attached tab recovery after worker restart', () => {
 
   afterEach(() => {
     bgState.attachedTabs.clear()
+    bgState.takenOverTabs.clear()
     bgState.inFlightAttaches.clear()
     bgState.workerReady = Promise.resolve()
     vi.clearAllTimers()
     vi.useRealTimers()
     vi.unstubAllGlobals()
+  })
+
+  it('keeps a recovered tab retryable if Chrome cannot complete a takeover', async () => {
+    await restoreAttachedTabsOnBoot()
+    const original = bgState.attachedTabs.get(7)!
+    detach.mockRejectedValueOnce(new Error('Transient debugger failure'))
+    await expect(detachTab(7, { userTakeover: true })).rejects.toThrow('Transient debugger failure')
+    expect(bgState.attachedTabs.get(7)).toBe(original)
+    expect(bgState.takenOverTabs.has(7)).toBe(false)
+    expect(original.detaching).toBeUndefined()
+
+    const release = deferred()
+    detach.mockImplementationOnce(() => release.promise)
+    const taking = detachTab(7, { userTakeover: true })
+    await expect(ensureAttached(7)).rejects.toThrow('detached while attaching')
+    expect(bgState.attachedTabs.has(7)).toBe(true)
+    release.resolve()
+    await taking
+    expect(bgState.attachedTabs.has(7)).toBe(false)
+    await expect(executeBridgeMethod('cdp.send', { tabId: 7, method: 'Runtime.evaluate' })).rejects.toThrow(/user took over/i)
+    expect(attach).not.toHaveBeenCalled()
+    expect(detach).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the previous pause state when the config write fails', async () => {
+    const original = bgState.config
+    chrome.storage.local.set = vi.fn(async () => { throw new Error('Storage unavailable') })
+    await expect(saveConfig({ paused: true })).rejects.toThrow('Storage unavailable')
+    expect(bgState.config).toBe(original)
+    expect(bgState.config.paused).toBe(false)
   })
 
   it('restores only owned debugger roots and lazily recovers each tab without attaching the root again', async () => {

@@ -6,6 +6,7 @@ import {
   type BoundingBox,
   type DownloadEntry,
   type ExtensionConfig,
+  type PageActivity,
   type SomLabelItem,
   type TabGroupColor,
   type TabInfo,
@@ -83,6 +84,7 @@ export interface CDPTransport {
     ungroupedCount: number
   }>
   highlightElement?(tabId: number, box: BoundingBox, label?: string): Promise<void>
+  showActivity?(tabId: number, activity: PageActivity): Promise<void>
   showSomLabels?(tabId: number, labels: SomLabelItem[]): Promise<void>
   hideSomLabels?(tabId: number): Promise<void>
   moveGhostCursor?(tabId: number, x: number, y: number, clicking?: boolean): Promise<void>

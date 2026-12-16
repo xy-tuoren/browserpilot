@@ -1,4 +1,5 @@
 import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { monoContrast, monoLuminance } from '../../../scripts/test-contrast.js'
 import { type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
@@ -302,6 +303,33 @@ describe.skipIf(!chromeBin)('@browserpilot/core v1.6 Codegen & Interactive Trace
     expect(overlayStats.hasJpeg).toBe(true)
     expect(overlayStats.circles).toBeGreaterThanOrEqual(2)
     expect(overlayStats.rects).toBe(1)
+
+    // The viewer is monochrome in either mode, but captured screenshots retain their own colors.
+    const modes = new Set<string>()
+    for (let i = 0; i < 2; i++) {
+      const palette = await viewerTab.page.evaluate<{
+        mode: string; primary: [string, string]; tab: [string, string]; duration: [string, string]; imageFilter: string
+      }>(`(() => {
+        const style = selector => getComputedStyle(document.querySelector(selector))
+        const primary = style('#btn-export-json')
+        return {
+          mode: document.documentElement.dataset.theme,
+          primary: [primary.color, primary.backgroundColor],
+          tab: [style('.tab-btn.active').color, style('#steps-pane').backgroundColor],
+          duration: [style('.step-item.selected .step-dur').color, style('.step-item.selected').backgroundColor],
+          imageFilter: style('.frame-img-box img').filter,
+        }
+      })()`)
+      modes.add(palette.mode)
+      const [ink, paper] = palette.primary
+      expect(monoLuminance(paper) > monoLuminance(ink)).toBe(palette.mode === 'dark')
+      expect(monoContrast(...palette.primary)).toBeGreaterThanOrEqual(4.5)
+      expect(monoContrast(...palette.tab)).toBeGreaterThanOrEqual(4.5)
+      expect(monoContrast(...palette.duration)).toBeGreaterThanOrEqual(4.5)
+      expect(palette.imageFilter).toBe('none')
+      await viewerTab.page.click('#btn-theme')
+    }
+    expect(modes).toEqual(new Set(['light', 'dark']))
 
     await viewerTab.page.click('#rtab-net')
     const netText = await viewerTab.page.evaluate<string>('document.getElementById("right-body").textContent')
