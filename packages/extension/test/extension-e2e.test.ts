@@ -429,19 +429,27 @@ describe.skipIf(!chromeBin)('@browserpilot/extension real Chrome MV3 zero-click 
     await transport.closeTab(extraTab.tabId)
 
     // Open real Side Panel extension HTML page and verify Chat + Workflows + Security UI mount with ZERO console errors
-    const spTab = (await transport.rpc('tabs.create', {
-      url: `chrome-extension://${String(helloPayload?.extensionId)}/sidepanel.html`,
-      active: true,
-    })) as { tabId: number }
+    const panelUrl = `chrome-extension://${String(helloPayload?.extensionId)}/sidepanel.html`
+    const spTab = (await transport.rpc('tabs.create', { url: panelUrl, active: true })) as { tabId: number }
     const browser = await BrowserCDP.connect(cdpPort)
     try {
-      const panel = await poll(async () => (await browser.targets()).find((t) => t.url.endsWith('/sidepanel.html')), 'panel tab')
+      const panel = await poll(async () => (await browser.targets()).find((t) => t.url === panelUrl), 'panel tab')
       const { sessionId } = await browser.send<{ sessionId: string }>('Target.attachToTarget', { targetId: panel.targetId, flatten: true })
-      const response = await browser.send<{ result: { value: unknown[] } }>('Runtime.evaluate', {
+      // CDP can report the target URL before the extension page is ready.
+      // Poll only the readiness check so the recording request is sent once.
+      await poll(async () => {
+        const { result } = await browser.send<{ result: { value?: boolean } }>('Runtime.evaluate', {
+          expression: `document.readyState === 'complete' && typeof globalThis.chrome?.runtime?.sendMessage === 'function'`,
+          returnByValue: true,
+        }, sessionId)
+        return result.value || undefined
+      }, 'side panel messaging API')
+      const response = await browser.send<{ result: { value?: unknown[]; description?: string }; exceptionDetails?: unknown }>('Runtime.evaluate', {
         expression: `Promise.all(['get-active-tab-context','codegen-start'].map(type =>
           chrome.runtime.sendMessage({type: 'browserpilot:' + type})))`,
         awaitPromise: true, returnByValue: true,
       }, sessionId)
+      expect(response.exceptionDetails, response.result.description).toBeUndefined()
       // A restricted active page must never redirect recording to an unrelated background page.
       expect(response.result.value).toMatchObject([null, { ok: false }])
       expect(await transport.rpc('extension.codegen', { action: 'status' })).toMatchObject({ active: false })
