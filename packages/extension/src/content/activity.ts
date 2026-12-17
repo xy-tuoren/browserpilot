@@ -71,7 +71,7 @@ export function captionPosition(point: Point, box: BoundingBox | undefined, size
   return { left, top: Math.max(topLimit + 8, within(top, bottom - height)) }
 }
 
-export function mountActivity(root: ShadowRoot, stack: HTMLElement, setActivity: (label: string) => boolean) {
+export function mountActivity(root: ParentNode, stack: HTMLElement, setActivity: (label: string) => boolean) {
   const layer = document.createElement('div')
   layer.className = 'bp-activity'
   // Assistive technology gets one live announcement from the control bar.

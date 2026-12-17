@@ -3,7 +3,7 @@ import { mountControlBar, type ControlBanner } from './control-bar.js'
 
 /**
  * Closed Shadow Root visual overlay for BrowserPilot Content Script:
- * - Quiet viewport outline while AI controls the tab
+ * - Soft edge lighting while AI controls the tab
  * - Interactive floating control bar (status + Pause/Resume + Stop/Take Over)
  * - Action highlight box, smooth SVG ghost cursor + click ripple, toast, and picker hover box
  */
@@ -104,13 +104,28 @@ export function ensureOverlay(): ShadowRoot {
   hostEl = document.createElement('div')
   hostEl.id = '__browserpilot_ui_host'
   hostEl.translate = false
-  hostEl.style.cssText = 'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;'
+  hostEl.style.cssText = 'all:initial;'
   hostEl.dataset.theme = currentTheme
   shadowRoot = hostEl.attachShadow({ mode: 'closed' })
 
   const style = document.createElement('style')
   style.textContent = `
+    /* The host is the only box exposed to site CSS. Collapse it even on
+       pages with global !important rules. Capture and click temporarily
+       set visibility and display, so leave those two properties alone. */
     :host {
+      position: fixed !important;
+      inset: 0 auto auto 0 !important;
+      z-index: 2147483647 !important;
+      width: 0 !important;
+      height: 0 !important;
+      min-width: 0 !important;
+      min-height: 0 !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      border: 0 !important;
+      overflow: clip !important;
+      pointer-events: none !important;
       --bp-paper: #202020;
       --bp-ink: #d4d4d4;
       --bp-muted: #acacac;
@@ -119,9 +134,14 @@ export function ensureOverlay(): ShadowRoot {
       --bp-action: #383838;
       --bp-action-hover: #444;
       --bp-warn: #e1b979;
+      --bp-brand: var(--bp-ink);
+      --bp-activity: var(--bp-muted);
+      --bp-control: #9ab8dc;
+      --bp-signal: #85ace2;
       --bp-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       --bp-shadow: 0 2px 8px rgb(0 0 0 / 16%);
     }
+    :host::before, :host::after { content: none !important; }
     :host([data-theme="light"]) {
       --bp-paper: #fdfdfd;
       --bp-ink: #383838;
@@ -131,52 +151,112 @@ export function ensureOverlay(): ShadowRoot {
       --bp-action: #ebebeb;
       --bp-action-hover: #dfdfdf;
       --bp-warn: #865819;
+      --bp-brand: #333333;
+      --bp-activity: #777777;
+      --bp-control: #426a9e;
+      --bp-signal: #528be0;
       --bp-shadow: 0 2px 8px rgb(0 0 0 / 8%);
     }
     *, *::before, *::after { box-sizing: border-box; }
+    /* Keep the top layer inside the shadow root so page popover rules cannot style it. */
+    .bp-viewport {
+      position: fixed;
+      inset: 0;
+      width: auto;
+      height: auto;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      pointer-events: none;
+      overflow: clip;
+      contain: strict;
+      direction: ltr;
+    }
+    .bp-viewport::backdrop { display: none; }
     /* Component display rules must never revive a detached or hidden control. */
     [hidden] { display: none !important; }
     @keyframes bp-ripple {
       0% { transform: translate(-50%, -50%) scale(0.35); opacity: 0.9; }
       100% { transform: translate(-50%, -50%) scale(2.4); opacity: 0; }
     }
-    /* Silver against dark pages, graphite against light ones. No page-wide tint. */
+    /* Feather four narrow strips into the page. The centre is unpainted,
+       and the glow can move without filtering or sampling site content. */
     .bp-border {
-      position: fixed;
+      --depth: clamp(32px, 8.5vmin, 76px);
+      position: absolute;
       inset: 0;
       pointer-events: none;
-      border: 2px solid transparent;
-      border-radius: 11px;
     }
-    .bp-border.active, .bp-border.paused {
-      border-color: rgb(128 128 128 / 68%);
-      box-shadow: inset 0 0 0 1px rgb(255 255 255 / 22%), inset 0 0 14px 1px rgb(128 128 128 / 28%);
+    .bp-border:is(.active, .paused) > span {
+      position: absolute;
+      overflow: clip;
+      mask-image: linear-gradient(var(--inward),
+        #000, rgb(0 0 0 / 74%) 15%, rgb(0 0 0 / 33%) 42%, rgb(0 0 0 / 7%) 72%, transparent);
+      background: linear-gradient(var(--along),
+        rgb(62 141 235 / 45%), rgb(70 133 230 / 31%), rgb(70 131 236 / 43%));
     }
-    .bp-border.active::before {
+    .bp-border > :is(.top, .bottom) {
+      inset-inline: 0;
+      height: var(--depth);
+      --along: to right;
+      --drift: bp-drift-x;
+    }
+    .bp-border > :is(.left, .right) {
+      inset-block: 0;
+      width: var(--depth);
+      --along: to bottom;
+      --drift: bp-drift-y;
+    }
+    /* Leave more room for navigation against the top of the page. */
+    .bp-border > .top { top: 0; height: min(var(--depth), 52px); --inward: to bottom; }
+    .bp-border > .bottom { bottom: 0; --inward: to top; }
+    .bp-border > .left { left: 0; --inward: to right; }
+    .bp-border > .right { right: 0; --inward: to left; }
+    .bp-border.active > span::before, .bp-border.active > span::after {
       content: "";
       position: absolute;
-      inset: -2px;
-      border-radius: inherit;
-      border: 2px solid rgb(128 128 128 / 80%);
-      box-shadow: inset 0 0 7px 1px rgb(128 128 128 / 40%), inset 0 0 36px 2px rgb(128 128 128 / 44%);
+      inset: 0;
       opacity: 0;
-      transition: opacity 460ms ease-out;
+      transition: opacity 650ms ease-out;
     }
-    .bp-border.active[data-working]::before { opacity: 1; transition-duration: 120ms; }
-    .bp-border.paused {
-      border-color: rgb(180 132 66 / 78%);
-      box-shadow: inset 0 0 14px rgb(180 132 66 / 24%);
+    .bp-border.active > span::before {
+      background: linear-gradient(var(--along), transparent,
+        rgb(68 139 230 / 46%) 30%, rgb(67 142 237 / 68%), rgb(72 134 229 / 46%) 70%, transparent);
+      animation: var(--drift) 4s ease-in-out infinite alternate paused;
+    }
+    .bp-border.active > :is(.bottom, .left)::before { animation-direction: alternate-reverse; }
+    .bp-border.active > :is(.left, .right)::before { animation-delay: -2s; }
+    @keyframes bp-drift-x { from { transform: translateX(-40%); } to { transform: translateX(40%); } }
+    @keyframes bp-drift-y { from { transform: translateY(-40%); } to { transform: translateY(40%); } }
+    /* Stop the two dot grids from overlapping at each corner. */
+    .bp-border.active > span::after {
+      mask-image: linear-gradient(var(--along),
+        transparent var(--depth), #000 20%, #000 80%, transparent calc(100% - var(--depth)));
+      background: radial-gradient(circle, rgb(255 255 255 / 44%) .45px, transparent .95px) 0 0 / 11px 11px;
+    }
+    .bp-border.active[data-working] > span::before, .bp-border.active[data-working] > span::after {
+      opacity: 1;
+      transition-duration: 240ms;
+      animation-play-state: running;
+    }
+    .bp-border.paused { --depth: clamp(22px, 5vmin, 48px); }
+    .bp-border.paused > span { background: rgb(234 156 49 / 30%); }
+    @media (forced-colors: active) {
+      .bp-border > span { display: none; }
+      .bp-border.active, .bp-border.paused { outline: 3px solid Highlight; outline-offset: -3px; }
+      .bp-border.paused { outline-style: dashed; }
     }
     .bp-stack {
-      position: fixed;
+      position: absolute;
       z-index: 1;
       bottom: 16px;
-      left: 50%;
-      transform: translateX(-50%);
+      inset-inline: 12px;
+      margin-inline: auto;
       display: flex;
       flex-direction: column;
       align-items: center;
-      width: min(520px, calc(100vw - 24px));
+      max-width: 520px;
       gap: 6px;
       pointer-events: none;
     }
@@ -218,10 +298,10 @@ export function ensureOverlay(): ShadowRoot {
       box-shadow: var(--bp-shadow), 0 8px 24px rgb(0 0 0 / 5%);
     }
     .bp-pill {
-      width: 374px;
+      width: 396px;
       max-width: 100%;
     }
-    .bp-pill:lang(en) { width: 410px; }
+    .bp-pill:lang(en) { width: 462px; }
     .bp-notice {
       pointer-events: none;
       padding: 9px 14px;
@@ -249,36 +329,62 @@ export function ensureOverlay(): ShadowRoot {
     .bp-pill-text {
       flex: 1;
       display: grid;
+      container-type: inline-size;
+      grid-template-columns: auto minmax(0, 1fr);
       min-width: 0;
       line-height: 16px;
-      gap: 1px;
+      gap: 1px 4px;
     }
+    .bp-pill-text:lang(en) { letter-spacing: -.012em; }
     .bp-pill-brand {
+      grid-column: 1 / -1;
+      color: var(--bp-brand);
       font: 500 12px/16px var(--bp-mono);
       letter-spacing: -.025em;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    .bp-pill-status {
-      color: var(--bp-muted);
+    .bp-pill-status, .bp-pill-owner {
+      color: var(--bp-control);
       font-size: 11.5px;
+      font-weight: 700;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .bp-pill-status::before {
+    /* PingFang can render the same Chinese glyphs at weights 600 and 700. */
+    .bp-pill-owner:lang(zh), .bp-pill-owner[hidden] + .bp-pill-status:lang(zh) {
+      -webkit-text-stroke: .15px currentColor;
+    }
+    .bp-pill-owner[hidden] + .bp-pill-status { grid-column: 1 / -1; }
+    .bp-pill-owner:not([hidden]) + .bp-pill-status {
+      color: var(--bp-activity);
+      font-weight: 600;
+    }
+    @media (prefers-contrast: more) {
+      .bp-pill-text { --bp-activity: var(--bp-ink); }
+    }
+    .bp-pill-owner:not([hidden]) + .bp-pill-status::before {
       content: "";
       display: inline-block;
-      width: 5px;
-      height: 5px;
-      margin-right: 5px;
+      height: 9px;
+      margin-right: 4px;
+      border-left: 1px solid var(--bp-edge);
+    }
+    .bp-pill-owner::before, .bp-pill-owner[hidden] + .bp-pill-status::before {
+      content: "";
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      margin: 0 6px 0 2px;
       vertical-align: 2px;
       border-radius: 50%;
-      background: currentColor;
+      background: var(--bp-signal);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--bp-signal) 15%, transparent);
     }
-    .bp-pill.working .bp-pill-status { color: var(--bp-ink); }
-    .bp-pill.working .bp-pill-status::before {
+    .bp-pill.working .bp-pill-owner::before {
+      color: var(--bp-signal);
       width: 3px;
       height: 9px;
       margin: 0 8px 0 3px;
@@ -291,10 +397,21 @@ export function ensureOverlay(): ShadowRoot {
     .bp-pill.paused .bp-pill-status { color: var(--bp-warn); }
     .bp-pill.paused .bp-pill-status::before {
       background: transparent;
+      box-shadow: none;
       width: 6px;
       height: 7px;
       border-radius: 0;
       border-inline: 2px solid currentColor;
+    }
+    @container (width < 144px) {
+      .bp-pill-brand:has(+ .bp-pill-owner:not([hidden])) { display: none; }
+      .bp-pill-owner, .bp-pill-status { grid-column: 1 / -1; }
+      .bp-pill-owner:not([hidden]) + .bp-pill-status::before { display: none; }
+    }
+    @container (width < 180px) {
+      .bp-pill-brand:lang(en):has(+ .bp-pill-owner:not([hidden])) { display: none; }
+      .bp-pill-owner:lang(en), .bp-pill-status:lang(en) { grid-column: 1 / -1; }
+      .bp-pill-owner:not([hidden]) + .bp-pill-status:lang(en)::before { display: none; }
     }
     .bp-pill-actions { display: flex; align-items: center; gap: 4px; flex: none; }
     .bp-pill-actions::before { content: ""; height: 18px; border-left: 1px solid var(--bp-edge); margin-right: 1px; }
@@ -337,7 +454,7 @@ export function ensureOverlay(): ShadowRoot {
     }
     @media (max-width: 310px) {
       .bp-pill { flex-wrap: wrap; padding: 8px; gap: 6px; }
-      .bp-pill-text { flex: auto; width: 100%; grid-template-columns: auto minmax(0, 1fr); gap: 8px; padding-inline: 3px; }
+      .bp-pill-text { flex: auto; width: 100%; padding-inline: 3px; }
       .bp-pill-actions { width: 100%; flex-wrap: wrap; }
       .bp-pill-btn { flex: 1; }
     }
@@ -346,14 +463,14 @@ export function ensureOverlay(): ShadowRoot {
     }
 
     .bp-activity {
-      position: fixed;
+      position: absolute;
       inset: 0;
       overflow: clip;
       pointer-events: none;
       direction: ltr;
     }
     .dp-highlight, .dp-ripple, .dp-picker-box {
-      position: fixed;
+      position: absolute;
       pointer-events: none;
       border: 1px solid rgb(0 0 0 / 56%);
       box-shadow: 0 0 0 1px rgb(255 255 255 / 56%);
@@ -361,11 +478,11 @@ export function ensureOverlay(): ShadowRoot {
       border-radius: 4px;
     }
     .dp-highlight, .dp-cursor, .bp-caption {
-      position: absolute;
       pointer-events: none;
       opacity: 0;
       transition: opacity 180ms ease-out;
     }
+    .dp-cursor, .bp-caption { position: absolute; }
     .bp-activity .visible { opacity: 1; transition-duration: 100ms; }
     .dp-highlight {
       border-radius: 7px;
@@ -425,10 +542,10 @@ export function ensureOverlay(): ShadowRoot {
       animation: bp-ripple 460ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
     }
     .dp-toast {
-      position: fixed;
+      position: absolute;
       top: 16px;
       right: 16px;
-      max-width: min(420px, calc(100vw - 32px));
+      max-width: min(420px, calc(100% - 32px));
       overflow: hidden;
       white-space: nowrap;
       text-overflow: ellipsis;
@@ -447,9 +564,19 @@ export function ensureOverlay(): ShadowRoot {
   `
   shadowRoot.appendChild(style)
 
+  const viewport = document.createElement('div')
+  viewport.className = 'bp-viewport'
+  shadowRoot.appendChild(viewport)
+
   const borderEl = document.createElement('div')
   borderEl.className = 'bp-border'
-  shadowRoot.appendChild(borderEl)
+  borderEl.setAttribute('aria-hidden', 'true')
+  for (const side of ['top', 'bottom', 'left', 'right']) {
+    const edge = document.createElement('span')
+    edge.className = side
+    borderEl.appendChild(edge)
+  }
+  viewport.appendChild(borderEl)
 
   const stack = document.createElement('div')
   stack.className = 'bp-stack'
@@ -460,20 +587,26 @@ export function ensureOverlay(): ShadowRoot {
   stack.appendChild(modeEl)
   activity?.reset()
   controlBar = mountControlBar(stack, borderEl, safeSendRuntimeMessage, () => activity?.reset())
-  shadowRoot.appendChild(stack)
-  activity = mountActivity(shadowRoot, stack, controlBar.setActivity)
+  viewport.appendChild(stack)
+  activity = mountActivity(viewport, stack, controlBar.setActivity)
 
   toastEl = document.createElement('div')
   toastEl.className = 'dp-toast'
   toastEl.setAttribute('role', 'status')
   toastEl.hidden = true
-  shadowRoot.appendChild(toastEl)
+  viewport.appendChild(toastEl)
 
   pickerHoverBox = document.createElement('div')
   pickerHoverBox.className = 'dp-picker-box'
-  shadowRoot.appendChild(pickerHoverBox)
+  viewport.appendChild(pickerHoverBox)
 
   ;(document.documentElement || document.body)?.appendChild(hostEl)
+  // A transformed <html> can trap even fixed descendants in its scroll area.
+  // A manual popover stays viewport-relative without dismissing site popovers.
+  if (typeof viewport.showPopover === 'function') {
+    viewport.popover = 'manual'
+    try { viewport.showPopover() } catch { viewport.removeAttribute('popover') }
+  }
   return shadowRoot
 }
 

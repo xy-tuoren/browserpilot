@@ -69,12 +69,15 @@ export function mountControlBar(stack: HTMLElement, border: HTMLElement, send: S
   const brand = document.createElement('span')
   brand.className = 'bp-pill-brand'
   brand.textContent = 'BrowserPilot'
+  const owner = document.createElement('span')
+  owner.className = 'bp-pill-owner'
+  owner.hidden = true
   const status = document.createElement('span')
   status.className = 'bp-pill-status'
   status.setAttribute('role', 'status')
   const text = document.createElement('div')
   text.className = 'bp-pill-text'
-  text.append(brand, status)
+  text.append(brand, owner, status)
 
   const pause = actionButton('pause')
   const take = actionButton('stop')
@@ -131,6 +134,11 @@ export function mountControlBar(stack: HTMLElement, border: HTMLElement, send: S
     bar.classList.toggle('paused', paused)
     const working = !!activity && !paused && !pending
     bar.classList.toggle('working', working)
+    // Keep ownership visible next to changing activity without repeating it
+    // in the live region on every step.
+    const controlLabel = en ? 'AI in control' : 'AI 控制中'
+    if (owner.textContent !== controlLabel) owner.textContent = controlLabel
+    owner.hidden = paused || !!pending || !!resumeTimer || (!working && !flow)
     border.className = 'bp-border ' + (paused ? 'paused' : 'active')
     border.toggleAttribute('data-working', working)
     pause.ariaDisabled = take.ariaDisabled = String(!!pending)

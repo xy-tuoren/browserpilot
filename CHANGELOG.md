@@ -4,6 +4,15 @@ All notable changes to **BrowserPilot** (`browserpilot-cdp`) are documented in t
 
 > BrowserPilot follows pre-1.0 Semantic Versioning (`0.x.y`) while core APIs, extension UX, and real-world site compatibility continue to mature toward `1.0.0`.
 
+## [0.5.6] - 2026-12-17
+
+### Changed
+- A soft blue glow marks the edges of a controlled page. It moves during agent actions, stays still with reduced motion and turns amber when paused. The centre of the page keeps its original colours.
+- The control bar keeps “AI in control” visible alongside the current action. Bolder text, a steel-blue indicator and a two-line layout on narrow screens make both easier to read.
+
+### Fixed
+- The overlay and click ripple no longer add scrollbars on pages with transformed layouts or site-wide sizing rules. Controls stay in view while scrolling, and buttons at the page edges remain clickable.
+
 ## [0.5.5] - 2026-12-16
 
 ### Added
