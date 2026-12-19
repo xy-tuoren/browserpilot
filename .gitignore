@@ -8,6 +8,7 @@ coverage/
 *.webm
 *.png
 !packages/extension/icons/*.png
+!docs/assets/*.png
 .env
 .env.*
 packages/server/extension/
