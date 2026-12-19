@@ -138,10 +138,16 @@ try {
 const { homepage } = JSON.parse(await fs.readFile(path.join(serverRoot, 'package.json'), 'utf8'))
 const { origin, pathname } = new URL(homepage)
 const repository = origin + pathname
+const rawBase = `https://raw.githubusercontent.com${pathname}/main/`
 for (const file of ['README.md', 'README.zh-CN.md']) {
   const doc = (await fs.readFile(path.join(repoRoot, file), 'utf8'))
+    .replaceAll('src="./docs/assets/', 'src="' + rawBase + 'docs/assets/')
+    .replaceAll('](./docs/assets/', '](' + rawBase + 'docs/assets/')
+    .replaceAll('](./docs/', '](' + repository + '/blob/main/docs/')
+    .replaceAll('](./PRIVACY.md)', '](' + repository + '/blob/main/PRIVACY.md)')
     .replaceAll('](./skills/browserpilot/', '](./dist/skills/browserpilot/')
     .replaceAll('](./packages/', '](' + repository + '/tree/main/packages/')
+    .replaceAll('](./benchmarks/', '](' + repository + '/blob/main/benchmarks/')
     .replaceAll('](benchmarks/', '](' + repository + '/blob/main/benchmarks/')
   await fs.writeFile(path.join(serverRoot, file), doc)
 }
