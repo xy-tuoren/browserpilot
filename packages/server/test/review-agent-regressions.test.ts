@@ -292,4 +292,101 @@ describe('review: agent permissions and process lifecycle', () => {
       await runner.dispose()
     }
   })
+
+  it('resolves ACP pending ask_question tool updates cleanly with structured input', async () => {
+    const adapterPath = path.join(dir, 'acp-ask-question.mjs')
+    const questionPayload = {
+      questions: [
+        {
+          question: 'Pick a report reason',
+          is_multi_select: false,
+          options: ['(Recommended) Wrong category', 'Off-topic'],
+        },
+      ],
+    }
+    await fs.writeFile(adapterPath, `
+      import readline from 'node:readline';
+      const send = message => process.stdout.write(JSON.stringify(message) + '\\n');
+      const payload = ${JSON.stringify(questionPayload)};
+      readline.createInterface({ input: process.stdin }).on('line', line => {
+        const message = JSON.parse(line);
+        if (message.method === 'initialize') {
+          send({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        } else if (message.method === 'session/new') {
+          send({ jsonrpc: '2.0', id: message.id, result: { sessionId: 'session-q-' + process.pid } });
+        } else if (message.method === 'session/prompt') {
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId: 'q_call_1',
+                title: 'Run ask_question',
+                name: 'ask_question',
+                status: 'in_progress',
+                args: payload,
+              },
+            },
+          });
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              update: {
+                sessionUpdate: 'tool_call_update',
+                toolCallId: 'q_call_1',
+                status: 'pending',
+                rawInput: payload,
+              },
+            },
+          });
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: 'Pick a report reason\\n- [1] Wrong category\\n- [2] Off-topic' },
+              },
+            },
+          });
+          send({ jsonrpc: '2.0', id: message.id, result: { stopReason: 'end_turn' } });
+        }
+      });
+    `)
+    await saveCustomAgentAdapter({
+      id: 'review-acp-ask-question',
+      name: 'ACP ask_question fixture',
+      protocol: 'acp',
+      command: process.execPath,
+      args: [adapterPath],
+      mcpInjection: 'none',
+    })
+    const runner = createRunner()
+    try {
+      const events: AgentStreamEvent[] = []
+      const res = await runner.runChat({ agentId: 'review-acp-ask-question', prompt: 'report post' }, (event) => {
+        events.push(event)
+      })
+      expect(res.ok).toBe(true)
+      const toolCalls = events.filter((e): e is Extract<AgentStreamEvent, { type: 'tool_call' }> => e.type === 'tool_call')
+      const toolResults = events.filter((e): e is Extract<AgentStreamEvent, { type: 'tool_result' }> => e.type === 'tool_result')
+      expect(toolCalls.length).toBeGreaterThanOrEqual(1)
+      expect(toolCalls[0]).toMatchObject({
+        callId: 'q_call_1',
+        name: 'Run ask_question',
+        input: questionPayload,
+      })
+      expect(toolResults).toHaveLength(1)
+      expect(toolResults[0]).toMatchObject({
+        callId: 'q_call_1',
+        name: 'Run ask_question',
+        isError: false,
+        output: 'Awaiting user selection',
+      })
+    } finally {
+      await runner.dispose()
+    }
+  })
 })

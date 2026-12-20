@@ -1,7 +1,11 @@
 import { Window } from 'happy-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as chatApi from '../src/sidepanel/api.js'
-import { readStoredConversations } from '../src/sidepanel/chat-utils.js'
+import {
+  extractAgentQuestions,
+  formatAgentQuestionReply,
+  readStoredConversations,
+} from '../src/sidepanel/chat-utils.js'
 import type { AgentStreamEvent } from '@browserpilot/protocol'
 import {
   type ChatMessage,
@@ -610,5 +614,239 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
       expect.any(Object),
       'zh',
     )
+  })
+
+  it('extracts and formats structured ask_question and AskUserQuestion payloads', () => {
+    const agyPrompt = extractAgentQuestions({
+      tools: [
+        {
+          callId: 'call_agy_1',
+          name: 'Run ask_question',
+          status: 'ok',
+          input: {
+            questions: [
+              {
+                question: '请选择举报理由',
+                is_multi_select: false,
+                options: [
+                  '(Recommended) 其他内容（注明错版）',
+                  '偏离话题',
+                  '垃圾信息（推荐）',
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    })
+    expect(agyPrompt).toEqual({
+      callId: 'call_agy_1',
+      questions: [
+        {
+          question: '请选择举报理由',
+          multiSelect: false,
+          options: [
+            { index: 1, label: '其他内容（注明错版）', rawLabel: '(Recommended) 其他内容（注明错版）', recommended: true },
+            { index: 2, label: '偏离话题', rawLabel: '偏离话题' },
+            { index: 3, label: '垃圾信息', rawLabel: '垃圾信息（推荐）', recommended: true },
+          ],
+        },
+      ],
+    })
+    expect(formatAgentQuestionReply(agyPrompt!, { 0: [1] })).toBe('[1] 其他内容（注明错版）')
+
+    const claudePrompt = extractAgentQuestions({
+      tools: [
+        {
+          callId: 'call_cc_1',
+          name: 'AskUserQuestion',
+          status: 'ok',
+          input: {
+            questions: [
+              {
+                header: 'Scope',
+                question: 'Which checks should run?',
+                multiSelect: true,
+                options: [
+                  { label: 'Unit tests', description: 'Fast vitest suite' },
+                  { label: 'Typecheck', description: 'tsc --noEmit' },
+                ],
+              },
+              {
+                header: 'Target',
+                question: 'Deploy after checks?',
+                multiSelect: false,
+                options: [{ label: 'Yes' }, { label: 'No' }],
+              },
+            ],
+          },
+        },
+      ],
+    })
+    expect(claudePrompt?.questions).toHaveLength(2)
+    expect(claudePrompt?.questions[0]).toMatchObject({
+      header: 'Scope',
+      multiSelect: true,
+    })
+    expect(claudePrompt?.questions[0].options[0]).toMatchObject({
+      index: 1,
+      label: 'Unit tests',
+      description: 'Fast vitest suite',
+    })
+    expect(formatAgentQuestionReply(claudePrompt!, { 0: [2, 1], 1: [2] }, { 0: 'Also lint' })).toBe(
+      '1. Which checks should run?\n   → [1] Unit tests; [2] Typecheck; Other: Also lint\n2. Deploy after checks?\n   → [2] No',
+    )
+  })
+
+  it('renders an interactive QuestionCard for ask_question, cleans up pending status on done/restore, and sends clicked replies', async () => {
+    const ctrl = new SidePanelChatController()
+    ctrl.init()
+    ;(ctrl as unknown as { connected: boolean }).connected = true
+    vi.spyOn(chatApi, 'getActiveTabContext').mockResolvedValue({ tabId: 9, url: 'https://linux.do/t/topic/1' })
+    const stream = vi.spyOn(chatApi, 'streamDaemonChat').mockResolvedValue()
+
+    const msg: ChatMessage = {
+      id: 'a_q_1',
+      role: 'assistant',
+      text: '',
+      thinking: '',
+      tools: [],
+      permissions: [],
+      streaming: true,
+      agentName: 'Antigravity (ACP)',
+    }
+    ;(ctrl as unknown as { messages: ChatMessage[] }).messages.push(msg)
+
+    // Tool arrives with empty input first, then receives structured questions on update
+    ctrl.handleStreamEvent(msg, {
+      type: 'tool_call',
+      runId: 'r_q',
+      callId: 'ask_1',
+      name: 'Run ask_question',
+      input: {},
+    })
+    ctrl.handleStreamEvent(msg, {
+      type: 'tool_call',
+      runId: 'r_q',
+      callId: 'ask_1',
+      name: 'Run ask_question',
+      input: {
+        questions: [
+          {
+            question: '请选择举报理由并确认提交',
+            is_multi_select: false,
+            options: ['(Recommended) 其他内容（错版交易帖）', '偏离话题', '垃圾信息'],
+          },
+        ],
+      },
+    })
+    // While still streaming, QuestionCard must not appear yet
+    const pending = byId('chat-pending')
+    expect(pending.querySelector('.chat-question-card')).toBeNull()
+
+    ctrl.handleStreamEvent(msg, { type: 'delta', runId: 'r_q', text: '已打开举报弹窗，请选择：' })
+    // Simulate older daemon that sends `done` without an explicit tool_result for ask_question
+    ctrl.handleStreamEvent(msg, { type: 'done', runId: 'r_q', durationMs: 800 })
+
+    // Pending question tool must be resolved to 'ok' (never stuck as 未完成 or degraded to error on persist)
+    expect(msg.tools[0].status).toBe('ok')
+    expect(byId('chat-messages').textContent).not.toContain('未完成')
+
+    // Persistence round-trip preserves 'ok' status
+    ctrl.persistCurrentConversation()
+    const stored = await readStoredConversations()
+    expect(stored?.conversations[0].messages[0].tools[0].status).toBe('ok')
+
+    // Interactive QuestionCard renders inside #chat-pending with clickable buttons + Recommended badge
+    const card = pending.querySelector('.chat-question-card')!
+    expect(card).toBeTruthy()
+    const optBtns = Array.from(card.querySelectorAll<HTMLButtonElement>('.chat-q-opt'))
+    expect(optBtns).toHaveLength(3)
+    expect(optBtns[0].querySelector('.chat-q-label')?.textContent).toBe('其他内容（错版交易帖）')
+    expect(optBtns[0].querySelector('.chat-q-rec')?.textContent).toBe('推荐')
+    expect(optBtns[1].querySelector('.chat-q-rec')).toBeNull()
+
+    // Clicking option 1 immediately sends "[1] 其他内容（错版交易帖）" and hides the QuestionCard
+    optBtns[0].click()
+    await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
+    expect(stream.mock.calls[0][0].prompt).toBe('[1] 其他内容（错版交易帖）')
+    expect(pending.querySelector('.chat-question-card')).toBeNull()
+  })
+
+  it('supports multi-select toggling and inline custom reply submission inside QuestionCard', async () => {
+    const ctrl = new SidePanelChatController()
+    ctrl.init()
+    vi.spyOn(chatApi, 'fetchDetectedAgents').mockResolvedValue([
+      {
+        id: 'antigravity-acp',
+        name: 'Antigravity',
+        protocol: 'acp',
+        command: 'agy',
+        available: true,
+        builtin: true,
+        supportsResume: true,
+        supportsPermissions: true,
+      },
+    ])
+    vi.spyOn(chatApi, 'getActiveTabContext').mockResolvedValue({ tabId: 10, url: 'https://example.com' })
+    const stream = vi.spyOn(chatApi, 'streamDaemonChat').mockResolvedValue()
+
+    const msg: ChatMessage = {
+      id: 'a_q_multi',
+      role: 'assistant',
+      text: 'Pick options',
+      thinking: '',
+      tools: [
+        {
+          callId: 'ask_multi',
+          name: 'Run ask_question',
+          status: 'ok',
+          input: {
+            questions: [
+              {
+                question: '选择要执行的步骤',
+                is_multi_select: true,
+                options: ['截图保存', '导出控制台报错', '继续提交表单'],
+              },
+            ],
+          },
+        },
+      ],
+      permissions: [],
+      streaming: false,
+    }
+    ;(ctrl as unknown as { messages: ChatMessage[] }).messages.push(msg)
+    // Simulate connecting after restoring a conversation with an unanswered ask_question
+    ctrl.onStateChanged('zh', true)
+
+    const pending = byId('chat-pending')
+    const card = pending.querySelector('.chat-question-card')!
+    expect(card).toBeTruthy()
+    const optBtns = Array.from(card.querySelectorAll<HTMLButtonElement>('.chat-q-opt'))
+    const submitBtn = card.querySelector<HTMLButtonElement>('.chat-q-submit')!
+    expect(submitBtn.disabled).toBe(true)
+
+    // Toggle two options and add custom text
+    optBtns[0].click()
+    optBtns[2].click()
+    await vi.waitFor(() => expect(optBtns[0].classList.contains('is-selected')).toBe(true))
+    expect(optBtns[0].getAttribute('aria-pressed')).toBe('true')
+    expect(optBtns[2].classList.contains('is-selected')).toBe(true)
+    expect(submitBtn.disabled).toBe(false)
+
+    card.querySelector<HTMLButtonElement>('.chat-q-other-toggle')!.click()
+    const input = await vi.waitFor(() => {
+      const el = card.querySelector<HTMLInputElement>('.chat-q-other-input')
+      expect(el).toBeTruthy()
+      return el!
+    })
+    input.value = '顺便检查网络面板'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await new Promise((r) => setTimeout(r, 0))
+
+    submitBtn.click()
+    await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
+    expect(stream.mock.calls[0][0].prompt).toBe('[1] 截图保存\n[3] 继续提交表单\nOther: 顺便检查网络面板')
+    expect(pending.querySelector('.chat-question-card')).toBeNull()
   })
 })

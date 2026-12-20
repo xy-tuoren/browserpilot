@@ -23,6 +23,7 @@ import {
   archivedPermission,
   filterAgentsForPicker,
   isNearBottom,
+  isQuestionTool,
   MAX_CONVERSATIONS,
   PERM_ICONS,
   readStoredConversations,
@@ -388,7 +389,7 @@ export class SidePanelChatController {
     this.renderHistorySelect()
     this.renderAttachments()
     if (langChanged || connectionChanged) this.renderAgentSelect()
-    if (langChanged || (connectionChanged && !this.messages.length)) this.renderMessages()
+    if (langChanged || connectionChanged) this.renderMessages()
     if (reconnected) void this.loadAgentsAndShortcuts(true)
     void this.refreshActiveTabBadge()
   }
@@ -959,6 +960,15 @@ export class SidePanelChatController {
           input: ev.input,
           status: 'running',
         })
+      } else if (ev.input !== undefined) {
+        const isIncomingEmptyObj =
+          typeof ev.input === 'object' &&
+          ev.input !== null &&
+          !Array.isArray(ev.input) &&
+          Object.keys(ev.input as Record<string, unknown>).length === 0
+        if (existing.input === undefined || !isIncomingEmptyObj) {
+          existing.input = ev.input
+        }
       }
     } else if (ev.type === 'tool_result') {
       const existing = msg.tools.find((t) => t.callId === ev.callId)
@@ -986,6 +996,12 @@ export class SidePanelChatController {
     } else if (ev.type === 'done') {
       if (ev.sessionId) this.sessionId = ev.sessionId
       if (ev.text && !msg.text) msg.text = ev.text
+      for (const tool of msg.tools) {
+        if (tool.status === 'running' && isQuestionTool(tool)) {
+          tool.status = 'ok'
+          tool.output ??= 'Awaiting user selection'
+        }
+      }
       msg.durationMs = ev.durationMs
       msg.streaming = false
     } else if (ev.type === 'error') {
@@ -1042,10 +1058,12 @@ export class SidePanelChatController {
       messages: this.messages,
       panel: this.flows,
       connected: this.connected,
+      busy: Boolean(this.activeRunId || this.flows.busy),
       agentStatus: this.agentStatus,
       onRefreshAgents: () => void this.loadAgentsAndShortcuts(true),
       onOpenAgents: this.openAgents,
       onQuickPrompt: (prompt) => this.sendPromptText(prompt),
+      onAnswerQuestion: (answer) => this.sendPromptText(answer),
       onResolvePermission: (msg, perm, option) => void this.resolvePermission(msg, perm, option),
       onSaveShortcut: async (name, steps) => {
         await daemonFetchJson('/api/shortcuts', {

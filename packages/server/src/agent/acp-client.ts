@@ -48,7 +48,16 @@ interface ActiveTurnHandler {
     event: Extract<AgentStreamEvent, { type: 'permission' }>,
   ) => Promise<AgentPermissionDecision>
   textBuffer: string
-  toolStarts: Map<string, { name: string; startedAt: number }>
+  toolStarts: Map<string, { name: string; startedAt: number; input?: unknown }>
+}
+
+const QUESTION_TOOL_NAME_RE = /\b(?:ask_question|ask_user_question|askuserquestion)\b/i
+
+function isQuestionPayload(name: string, input: unknown): boolean {
+  if (QUESTION_TOOL_NAME_RE.test(name)) return true
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return false
+  const questions = (input as { questions?: unknown }).questions
+  return Array.isArray(questions) && questions.length > 0
 }
 
 function extractTextFromUpdateContent(content: unknown): string {
@@ -386,20 +395,33 @@ export class AcpAgentClient {
       }
     } else if (kind === 'tool_call') {
       const callId = String(update.toolCallId ?? `acp_call_${Date.now()}`)
-      const name = String(update.title ?? update.kind ?? 'tool')
-      turn.toolStarts.set(callId, { name, startedAt: Date.now() })
+      const name = String(update.title ?? update.name ?? update.kind ?? 'tool')
+      const input = update.rawInput ?? update.args
+      turn.toolStarts.set(callId, { name, startedAt: Date.now(), input })
       turn.emit({
         type: 'tool_call',
         runId: turn.runId,
         callId,
         name,
-        input: update.rawInput,
+        input,
       })
     } else if (kind === 'tool_call_update') {
       const callId = String(update.toolCallId ?? '')
       const status = String(update.status ?? '')
+      const started = turn.toolStarts.get(callId)
+      const name = started?.name ?? (typeof update.title === 'string' ? update.title : typeof update.name === 'string' ? update.name : undefined)
+      const input = update.rawInput ?? update.args
+      if (input !== undefined && callId) {
+        if (started) started.input = input
+        turn.emit({
+          type: 'tool_call',
+          runId: turn.runId,
+          callId,
+          name: name ?? 'tool',
+          input,
+        })
+      }
       if (status === 'completed' || status === 'failed') {
-        const started = turn.toolStarts.get(callId)
         turn.toolStarts.delete(callId)
         const rawOut = update.rawOutput ?? extractTextFromUpdateContent(update.content)
         const preview =
@@ -412,9 +434,22 @@ export class AcpAgentClient {
           type: 'tool_result',
           runId: turn.runId,
           callId,
-          name: started?.name ?? (typeof update.title === 'string' ? update.title : undefined),
+          name,
           output: preview,
           isError: status === 'failed',
+          durationMs: started ? Date.now() - started.startedAt : undefined,
+        })
+      } else if (status === 'pending' && callId && isQuestionPayload(name ?? '', input ?? started?.input)) {
+        // ACP servers like `agy acp` pause ask_question as `pending` and finish the turn so
+        // the user can answer in the next prompt; mark the tool call cleanly resolved.
+        turn.toolStarts.delete(callId)
+        turn.emit({
+          type: 'tool_result',
+          runId: turn.runId,
+          callId,
+          name,
+          output: 'Awaiting user selection',
+          isError: false,
           durationMs: started ? Date.now() - started.startedAt : undefined,
         })
       }

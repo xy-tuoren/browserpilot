@@ -5,9 +5,13 @@ import type { AgentPermissionOption, ExtensionLanguage } from '@browserpilot/pro
 import { MESSAGES } from '../../i18n.js'
 import {
   escapeHtml,
+  extractAgentQuestions,
   extractReplayStepsFromChatTools,
+  formatAgentQuestionReply,
+  isQuestionTool,
   permissionReceiptStatus,
   renderMarkdownSafe,
+  type AgentQuestionPrompt,
   type ChatMessage,
   type ChatPermissionItem,
   type ChatToolItem,
@@ -16,6 +20,8 @@ import {
 export interface ChatMessagesProps extends WelcomeProps {
   lang: ExtensionLanguage
   messages: ChatMessage[]
+  busy?: boolean
+  onAnswerQuestion?: (answer: string) => void
   onResolvePermission: (msg: ChatMessage, perm: ChatPermissionItem, option: AgentPermissionOption) => void
   onSaveShortcut: (name: string, steps: Array<Record<string, unknown>>) => Promise<void>
 }
@@ -27,6 +33,7 @@ const marks = {
   clock: 'M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18Zm0 4v5l3 2',
   selected: 'M5 6h14M5 12h14M5 18h9',
   shield: 'm12 2 8 3v7q0 6-8 10-8-4-8-10V5zM12 7v5m0 3v.1',
+  question: 'M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3m0 4h.01M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18Z',
 }
 
 function Mark({ name }: { name: keyof typeof marks }) {
@@ -36,11 +43,14 @@ function Mark({ name }: { name: keyof typeof marks }) {
 
 function ToolCallRow({ tool, lang, streaming }: { tool: ChatToolItem; lang: ExtensionLanguage; streaming?: boolean }) {
   const zh = lang === 'zh'
-  const status = {
-    running: streaming ? MESSAGES[lang].chatRunningTool : zh ? '未完成' : 'Unfinished',
-    error: zh ? '失败' : 'Failed',
-    ok: zh ? '完成' : 'Done',
-  }[tool.status]
+  const awaitingChoice = !streaming && tool.status === 'running' && isQuestionTool(tool)
+  const status = awaitingChoice
+    ? (zh ? '等待选择' : 'Awaiting choice')
+    : {
+        running: streaming ? MESSAGES[lang].chatRunningTool : zh ? '未完成' : 'Unfinished',
+        error: zh ? '失败' : 'Failed',
+        ok: zh ? '完成' : 'Done',
+      }[tool.status]
   const bodyParts = [
     tool.input !== undefined
       ? `${zh ? '输入' : 'Input'}\n${typeof tool.input === 'string' ? tool.input : JSON.stringify(tool.input, null, 2)}`
@@ -52,7 +62,7 @@ function ToolCallRow({ tool, lang, streaming }: { tool: ChatToolItem; lang: Exte
   return (
     <details class="chat-tool" data-call-id={tool.callId}>
       <summary>
-        <Mark name={tool.status === 'running' ? 'clock' : tool.status} />
+        <Mark name={awaitingChoice ? 'question' : tool.status === 'running' ? 'clock' : tool.status} />
         <span class="tool-name">{tool.name}</span>
         <span class={tool.status === 'ok' ? 'sr-only' : 'time'}>{status}</span>
         {tool.durationMs !== undefined && <span class="time">{tool.durationMs} ms</span>}
@@ -65,17 +75,20 @@ function ToolCallRow({ tool, lang, streaming }: { tool: ChatToolItem; lang: Exte
 function ToolSummary({ msg, lang }: { msg: ChatMessage; lang: ExtensionLanguage }) {
   const zh = lang === 'zh'
   const running = msg.tools.find((tool) => tool.status === 'running')
+  const awaitingChoice = Boolean(running && !msg.streaming && isQuestionTool(running))
   const errors = msg.tools.filter((tool) => tool.status === 'error').length
   const count = msg.tools.length
   const stepCount = zh ? `${count} 步` : `${count} step${count === 1 ? '' : 's'}`
-  const runningLabel = msg.streaming ? MESSAGES[lang].chatRunningTool : zh ? '未完成' : 'Unfinished'
+  const runningLabel = awaitingChoice
+    ? (zh ? '等待选择' : 'Awaiting choice')
+    : msg.streaming ? MESSAGES[lang].chatRunningTool : zh ? '未完成' : 'Unfinished'
   const doneLabel = zh ? `已完成 ${stepCount}` : `${stepCount} completed`
   const failedLabel = errors === count
     ? zh ? `${stepCount}失败` : `${stepCount} failed`
     : zh ? `${count} 步中有 ${errors} 步失败` : `${errors} of ${stepCount} failed`
   return (
     <summary>
-      <Mark name={errors ? 'error' : running ? 'clock' : 'ok'} />
+      <Mark name={errors ? 'error' : awaitingChoice ? 'question' : running ? 'clock' : 'ok'} />
       {running && <>{runningLabel}<span class="tool-name">{running.name}</span></>}
       {errors > 0 ? <span class="error">{failedLabel}</span> : !running && doneLabel}
     </summary>
@@ -327,12 +340,196 @@ function ChatMessageList(props: ChatMessagesProps) {
   )
 }
 
+function QuestionCard({
+  prompt,
+  lang,
+  disabled,
+  onAnswer,
+}: {
+  prompt: AgentQuestionPrompt
+  lang: ExtensionLanguage
+  disabled?: boolean
+  onAnswer: (answer: string) => void
+}) {
+  const zh = lang === 'zh'
+  const instantSingle = prompt.questions.length === 1 && !prompt.questions[0].multiSelect
+  const [selections, setSelections] = useState<Record<number, number[]>>({})
+  const [customOpen, setCustomOpen] = useState<Record<number, boolean>>({})
+  const [customTexts, setCustomTexts] = useState<Record<number, string>>({})
+
+  const toggleOption = (qIdx: number, optIndex: number, multiSelect: boolean) => {
+    if (disabled) return
+    if (instantSingle) {
+      const reply = formatAgentQuestionReply(prompt, { 0: [optIndex] })
+      if (reply) onAnswer(reply)
+      return
+    }
+    setSelections((prev) => {
+      const cur = prev[qIdx] ?? []
+      if (!multiSelect) {
+        return { ...prev, [qIdx]: cur.includes(optIndex) ? [] : [optIndex] }
+      }
+      const next = cur.includes(optIndex) ? cur.filter((x) => x !== optIndex) : [...cur, optIndex]
+      return { ...prev, [qIdx]: next }
+    })
+  }
+
+  const submitAll = () => {
+    if (disabled) return
+    const reply = formatAgentQuestionReply(prompt, selections, customTexts)
+    if (reply) onAnswer(reply)
+  }
+
+  const hasAnyAnswer = prompt.questions.some(
+    (_q, idx) => (selections[idx]?.length ?? 0) > 0 || Boolean((customTexts[idx] ?? '').trim()),
+  )
+  const heading = instantSingle
+    ? (zh ? '请选择一项继续' : 'Choose an option to continue')
+    : prompt.questions.length > 1
+      ? (zh ? `请回答以下 ${prompt.questions.length} 个问题` : `Answer ${prompt.questions.length} questions`)
+      : (zh ? '可多选后点击提交' : 'Select one or more options')
+
+  return (
+    <div class="chat-question-card" data-question-call-id={prompt.callId} role="group" aria-label={heading}>
+      <div class="chat-q-head">
+        <Mark name="question" />
+        <span>{heading}</span>
+      </div>
+      {prompt.questions.map((q, qIdx) => {
+        const chosen = selections[qIdx] ?? []
+        const showCustom = Boolean(customOpen[qIdx])
+        return (
+          <div key={qIdx} class="chat-q-block">
+            <div class="chat-q-prompt">
+              {q.header ? <span class="chat-q-header">{q.header}</span> : null}
+              <span>{prompt.questions.length > 1 ? `${qIdx + 1}. ` : ''}{q.question}</span>
+            </div>
+            <div class="chat-q-options">
+              {q.options.map((opt) => {
+                const selected = chosen.includes(opt.index)
+                return (
+                  <button
+                    key={opt.index}
+                    type="button"
+                    class={`chat-q-opt${selected ? ' is-selected' : ''}`}
+                    aria-pressed={!instantSingle ? selected : undefined}
+                    disabled={disabled}
+                    onClick={() => toggleOption(qIdx, opt.index, q.multiSelect)}
+                  >
+                    <span class={`chat-q-idx${q.multiSelect ? ' is-multi' : ''}`}>
+                      {selected ? '✓' : opt.index}
+                    </span>
+                    <span class="chat-q-body">
+                      <span class="chat-q-label">{opt.label}</span>
+                      {opt.description ? <span class="chat-q-desc">{opt.description}</span> : null}
+                    </span>
+                    {opt.recommended ? (
+                      <span class="chat-q-rec">{zh ? '推荐' : 'Recommended'}</span>
+                    ) : null}
+                  </button>
+                )
+              })}
+            </div>
+            <div class="chat-q-other-wrap">
+              {!showCustom ? (
+                <button
+                  type="button"
+                  class="chat-q-other-toggle"
+                  disabled={disabled}
+                  onClick={() => setCustomOpen((prev) => ({ ...prev, [qIdx]: true }))}
+                >
+                  {zh ? '其他 / 自定义回复…' : 'Other / custom reply…'}
+                </button>
+              ) : (
+                <div class="chat-q-other-row">
+                  <input
+                    type="text"
+                    class="chat-q-other-input"
+                    value={customTexts[qIdx] ?? ''}
+                    disabled={disabled}
+                    placeholder={zh ? '输入自定义回复…' : 'Type a custom reply…'}
+                    onInput={(e) => {
+                      const val = (e.currentTarget as HTMLInputElement).value
+                      setCustomTexts((prev) => ({ ...prev, [qIdx]: val }))
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && instantSingle) {
+                        e.preventDefault()
+                        const text = ((e.currentTarget as HTMLInputElement).value || customTexts[qIdx] || '').trim()
+                        if (text && !disabled) onAnswer(text)
+                      }
+                    }}
+                  />
+                  {instantSingle ? (
+                    <button
+                      type="button"
+                      class="primary chat-q-submit"
+                      disabled={disabled || !(customTexts[qIdx] ?? '').trim()}
+                      onClick={() => {
+                        const text = (customTexts[qIdx] ?? '').trim()
+                        if (text && !disabled) onAnswer(text)
+                      }}
+                    >
+                      {zh ? '发送' : 'Send'}
+                    </button>
+                  ) : null}
+                </div>
+              )}
+            </div>
+          </div>
+        )
+      })}
+      {!instantSingle ? (
+        <div class="chat-q-footer">
+          <button
+            type="button"
+            class="primary chat-q-submit"
+            disabled={disabled || !hasAnyAnswer}
+            onClick={submitAll}
+          >
+            {zh ? '提交选择' : 'Submit selection'}
+          </button>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 export function renderChatMessages(container: HTMLElement, props: ChatMessagesProps): void {
   const pending = document.getElementById('chat-pending')
-  const cards = props.messages.flatMap((msg) => msg.permissions
+  const permCards = props.messages.flatMap((msg) => msg.permissions
     .filter((perm) => needsDecision(msg, perm))
     .map((perm) => <PermissionCard key={perm.requestId} msg={msg} perm={perm} lang={props.lang}
       onResolvePermission={props.onResolvePermission} />))
+
+  const lastMsg = props.messages[props.messages.length - 1]
+  const activeQuestion =
+    lastMsg &&
+    lastMsg.role === 'assistant' &&
+    !lastMsg.streaming &&
+    !lastMsg.error &&
+    !lastMsg.cancelled &&
+    !lastMsg.interrupted &&
+    props.connected &&
+    !props.busy &&
+    props.onAnswerQuestion
+      ? extractAgentQuestions(lastMsg)
+      : null
+
+  const cards = [
+    ...permCards,
+    ...(activeQuestion && props.onAnswerQuestion
+      ? [
+          <QuestionCard
+            key={`q:${lastMsg.id}:${activeQuestion.callId}`}
+            prompt={activeQuestion}
+            lang={props.lang}
+            disabled={props.busy || !props.connected}
+            onAnswer={props.onAnswerQuestion}
+          />,
+        ]
+      : []),
+  ]
   render(<><ChatMessageList {...props} />{!pending && cards}</>, container)
   if (pending && (cards.length || pending.hasChildNodes())) render(cards, pending)
 }

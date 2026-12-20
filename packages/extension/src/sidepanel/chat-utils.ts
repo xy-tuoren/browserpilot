@@ -434,3 +434,129 @@ export function filterAgentsForPicker<T extends { id: string; available: boolean
     .filter((a) => a.available || !OPTIONAL_BRIDGE_AGENT_IDS.has(a.id))
     .sort((a, b) => Number(b.available) - Number(a.available))
 }
+
+export interface AgentQuestionOption {
+  index: number
+  label: string
+  rawLabel: string
+  description?: string
+  recommended?: boolean
+}
+
+export interface AgentQuestionItem {
+  question: string
+  header?: string
+  multiSelect: boolean
+  options: AgentQuestionOption[]
+}
+
+export interface AgentQuestionPrompt {
+  callId: string
+  questions: AgentQuestionItem[]
+}
+
+const QUESTION_TOOL_RE = /\b(?:ask_question|ask_user_question|askuserquestion)\b/i
+const RECOMMENDED_PREFIX_RE = /^\s*(?:\(recommended\)|（推荐）|\(推荐\))\s*/i
+const RECOMMENDED_SUFFIX_RE = /\s*(?:\(recommended\)|（推荐）|\(推荐\))\s*$/i
+
+function parseQuestionOption(raw: unknown, idx: number): AgentQuestionOption | null {
+  let rawLabel = ''
+  let description: string | undefined
+  if (typeof raw === 'string') {
+    rawLabel = raw.trim()
+  } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>
+    const candidate = obj.label ?? obj.title ?? obj.name ?? obj.value ?? obj.text
+    if (typeof candidate === 'string') rawLabel = candidate.trim()
+    if (typeof obj.description === 'string' && obj.description.trim()) {
+      description = obj.description.trim()
+    }
+  }
+  if (!rawLabel) return null
+  const recommended = RECOMMENDED_PREFIX_RE.test(rawLabel) || RECOMMENDED_SUFFIX_RE.test(rawLabel)
+  const cleaned = rawLabel.replace(RECOMMENDED_PREFIX_RE, '').replace(RECOMMENDED_SUFFIX_RE, '').trim()
+  return {
+    index: idx + 1,
+    label: cleaned || rawLabel,
+    rawLabel,
+    ...(description ? { description } : {}),
+    ...(recommended ? { recommended: true } : {}),
+  }
+}
+
+export function isQuestionTool(tool: Pick<ChatToolItem, 'name' | 'input'>): boolean {
+  if (QUESTION_TOOL_RE.test(tool.name || '')) return true
+  if (!tool.input || typeof tool.input !== 'object' || Array.isArray(tool.input)) return false
+  const questions = (tool.input as { questions?: unknown }).questions
+  return Array.isArray(questions) && questions.length > 0
+}
+
+/**
+ * Extracts structured multiple-choice questions emitted by ACP/CLI agent question tools
+ * (Antigravity `ask_question`, Claude Code `AskUserQuestion`, etc.) so the Side Panel
+ * can render clickable selection buttons instead of forcing manual typing.
+ */
+export function extractAgentQuestions(msg: Pick<ChatMessage, 'tools'>): AgentQuestionPrompt | null {
+  for (let i = msg.tools.length - 1; i >= 0; i--) {
+    const tool = msg.tools[i]
+    if (!isQuestionTool(tool)) continue
+    if (!tool.input || typeof tool.input !== 'object' || Array.isArray(tool.input)) continue
+    const rawQuestions = (tool.input as { questions?: unknown }).questions
+    if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) continue
+
+    const parsed: AgentQuestionItem[] = []
+    for (const item of rawQuestions) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+      const q = item as Record<string, unknown>
+      const question = typeof q.question === 'string' ? q.question.trim() : ''
+      const rawOpts = Array.isArray(q.options) ? q.options : []
+      const options = rawOpts
+        .map((opt, idx) => parseQuestionOption(opt, idx))
+        .filter((o): o is AgentQuestionOption => o !== null)
+      if (!question || options.length === 0) continue
+      const header = typeof q.header === 'string' && q.header.trim() ? q.header.trim() : undefined
+      const multiSelect = Boolean(q.is_multi_select ?? q.multiSelect ?? q.isMultiSelect)
+      parsed.push({ question, ...(header ? { header } : {}), multiSelect, options })
+    }
+    if (parsed.length > 0) {
+      return { callId: tool.callId, questions: parsed }
+    }
+  }
+  return null
+}
+
+/**
+ * Formats selected option(s) and/or custom text into a clear, unambiguous user message
+ * to send back to the waiting ACP/CLI agent.
+ */
+export function formatAgentQuestionReply(
+  prompt: AgentQuestionPrompt,
+  selections: Record<number, number[]>,
+  customTexts: Record<number, string> = {},
+): string {
+  const formatOne = (q: AgentQuestionItem, qIdx: number): string => {
+    const chosenIndices = Array.from(new Set(selections[qIdx] ?? [])).sort((a, b) => a - b)
+    const parts = chosenIndices
+      .map((idx) => q.options.find((o) => o.index === idx))
+      .filter((o): o is AgentQuestionOption => Boolean(o))
+      .map((o) => `[${o.index}] ${o.label}`)
+    const custom = (customTexts[qIdx] ?? '').trim()
+    if (custom) {
+      parts.push(parts.length > 0 ? `Other: ${custom}` : custom)
+    }
+    return parts.join('\n')
+  }
+
+  if (prompt.questions.length === 1) {
+    return formatOne(prompt.questions[0], 0)
+  }
+
+  return prompt.questions
+    .map((q, qIdx) => {
+      const answer = formatOne(q, qIdx)
+      if (!answer) return ''
+      return `${qIdx + 1}. ${q.question}\n   → ${answer.replace(/\n/g, '; ')}`
+    })
+    .filter(Boolean)
+    .join('\n')
+}
