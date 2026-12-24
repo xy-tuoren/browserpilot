@@ -207,7 +207,7 @@ export async function executeDevToolsTool(
   switch (name) {
     case 'browser_evaluate': {
       const tab = await resolveTab()
-      await enforceActionApproval(tab, { action: 'evaluate', detail: `evaluate(${String(args.expression).slice(0, 80)})` })
+      await enforceActionApproval(tab, { action: 'evaluate', detail: `evaluate(${String(args.expression).slice(0, 80)})` }, ctx)
       if (args.target !== undefined && args.frame !== undefined) {
         throw new Error('Use a chained target locator instead of combining target and frame')
       }
@@ -423,7 +423,7 @@ export async function executeDevToolsTool(
 
     case 'browser_cdp': {
       const tab = await resolveTab()
-      await enforceActionApproval(tab, { action: 'cdp', detail: `cdp(${String(args.method)})` })
+      await enforceActionApproval(tab, { action: 'cdp', detail: `cdp(${String(args.method)})` }, ctx)
       const res = await tab.session.send(
         String(args.method),
         args.params as Record<string, unknown> | undefined,

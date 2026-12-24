@@ -113,6 +113,23 @@ describe('CLI browser target routing', () => {
       tabId: 9,
       tabGroup: '调试8787看板',
     }))
+
+    callTool.mockClear()
+    const noGroupParsed = parseFlags(['snapshot', '--tab', '9', '--no-group', '--tab-group', 'ignored'])
+    await runDirectToolShortcutCommand(client, 'snapshot', noGroupParsed.positional, noGroupParsed.flags, resolveCliTarget(noGroupParsed.flags))
+    expect(callTool).toHaveBeenCalledWith('browser_snapshot', expect.objectContaining({
+      tabId: 9,
+      noGroup: true,
+    }))
+    expect(callTool.mock.calls[0]?.[1]?.tabGroup).toBeUndefined()
+
+    callTool.mockClear()
+    const actGroupParsed = parseFlags(['activate', '--tab', '9', '--tab-group', '海外赞助配置'])
+    await runDirectToolShortcutCommand(client, 'activate', actGroupParsed.positional, actGroupParsed.flags, resolveCliTarget(actGroupParsed.flags))
+    expect(callTool).toHaveBeenCalledWith('browser_select_tab', expect.objectContaining({
+      tabId: 9,
+      tabGroup: '海外赞助配置',
+    }))
   })
 
   it('routes default screenshot, labeled-screenshot, and pdf outputs into ~/.browserpilot/shots instead of cwd', async () => {

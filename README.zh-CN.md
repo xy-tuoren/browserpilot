@@ -35,9 +35,10 @@
 ## 核心亮点
 
 - **零点击接管真实 Chrome（纯 CDP v1.3）** — 通过 Chrome Native Messaging 直接复用你当前已登录的浏览器、Cookie 和扩展，零 Playwright/Puppeteer 体积开销，无需逐页点图标授权，也不弹 `--autoConnect` 确认框。
-- **专为 AI 省 Token 设计** — 默认 20 工具 `core` MCP 模式直降 **64.9%** Schema 开销（`--full` 展开全部 59 工具）；`snapshot -i --viewport` 穿透 Shadow DOM 与跨域 OOPIF iframe，实测节省 **78%–98.7%** 页面上下文 Token。
-- **实时可视化控制与秒级接管** — 受控页面边缘亮起柔和钢蓝光效，底部悬浮 **AI 控制中** 实时动作条，配合极简四标签侧边栏（**对话 / 动态 / 快捷流 / 设置**）。随时点 **接管** 立刻交还页面控制权；无需任何 Agent 也可直接体验 **运行本地示例**。
-- **100% 本地优先与内置安全护栏** — 全链路仅走本机 `127.0.0.1` / Native Messaging，零遥测（详见 [PRIVACY.md](./PRIVACY.md)）。默认对密码、Cookie 与 Bearer Token 脱敏，硬拦截全库清空命令，支持逐站点信任卡片与 Prompt Injection 边界包裹。
+- **精简页面上下文** — 默认 MCP 提供 22 个工具，按需用 `--full` 启用全部 60 个。可按视口、关键词、页面区域或 iframe 缩小快照。
+- **[把 AI 操作存为快捷流](./docs/zh-CN/flows-and-recording.md)** — 选择 **快捷流 → 新建 → 让 AI 做一次**，或在对话完成后点 **存为快捷流**。核对步骤、选择每次要填写的内容，以后点击运行或输入 `/命令` 即可重放，无需再调用 AI。
+- **实时可视化控制与秒级接管** — 受控页面边缘亮起柔和钢蓝光效，底部悬浮 **AI 控制中** 实时动作条，配合极简四标签侧边栏（**对话 / 任务 / 快捷流 / 设置**）。点 **接管** 可随时收回页面控制权。无需配置 Agent 也能体验 **快捷流 → 运行本地示例**。
+- **本机连接与权限** — 扩展通过本地服务连接 Chrome。可按网站控制访问范围，针对敏感操作逐次确认。你选择的 Agent 可能向其模型提供商发送网页内容，详见[隐私说明](./PRIVACY.md)。
 
 ---
 
@@ -57,7 +58,7 @@ browserpilot setup
 browserpilot doctor --smoke
 ```
 
-`setup` 会初始化本地守护进程配置并自动注册 Chrome Native Messaging（已内置官方商店扩展 ID `mpgcgmlcjjgbjbbpliclpebjhkjkaebj`，免填 Token 零配置直连），且绝不修改你的 AI 客户端配置。也可以直接打开侧边栏点击 **运行本地示例**，无需配置任何 Agent。可先用 `browserpilot setup --dry-run` 预览变更。
+`setup` 配对商店版扩展并注册本地连接，无需手填令牌。`doctor --smoke` 会在临时标签页验证读取，随后关闭该页。没有安装 Agent 时，可在侧边栏打开 **快捷流 → 运行本地示例**。运行 `browserpilot setup --dry-run` 可提前预览变更。
 
 ### 3. 接入你的 AI Agent
 
@@ -66,7 +67,7 @@ browserpilot doctor --smoke
   npx skills add xy-tuoren/browserpilot
   # 或运行 browserpilot skill --path 复制内置 Skill 目录到 .claude/skills/ 或 .agents/skills/
   ```
-- **方式 B — MCP Server stdio 模式** *（默认 20 个低 Token 核心工具；加 `--caps=interaction` 开启可恢复批处理 `browser_batch`，加 `--full` 展开全部 59 工具）*
+- **方式 B — MCP Server stdio 模式** *（默认 22 个低 Token 核心工具；加 `--caps=interaction` 开启可恢复批处理 `browser_batch`，加 `--full` 展开全部 60 工具）*
   ```json
   {
     "mcpServers": {
@@ -91,7 +92,7 @@ browserpilot doctor --smoke
 ```bash
 git clone https://github.com/xy-tuoren/browserpilot.git && cd browserpilot
 pnpm install && pnpm build
-node packages/server/dist/cli.js setup
+node packages/server/dist/cli.js setup --unpacked
 browserpilot clients                                 # 查看已连接的浏览器与 Profile
 browserpilot doctor --smoke --client <id>            # 指定浏览器冒烟验证（支持 --check / --json）
 browserpilot setup --dry-run --show-token            # 手动配对时查看令牌（请勿公开泄露）
@@ -103,30 +104,23 @@ browserpilot setup --dry-run --show-token            # 手动配对时查看令�
 
 ## 为什么选择 BrowserPilot？
 
-| 能力 | Playwriter | Chrome DevTools MCP | Claude in Chrome | ChatGPT 扩展 | **BrowserPilot** |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| 复用真实已登录 Chrome（Cookie / 登录态） | 是 | 是 | 是 | 是 | **是** |
-| 零点击直接接管已打开标签页 | 否 | 否 | 部分 | 是 | **真正零点击** |
-| 零 Playwright / Puppeteer 运行时依赖 | 否 | 否 | 是 | 是 | **100% 纯 CDP** |
-| 低 Token 分级 MCP + Streamable HTTP | 部分 | 否 | 闭源 | 闭源 | **20 核心 / 59 全量 + HTTP** |
-| 模糊找元素 + 视口/Shadow/OOPIF 快照 | 否 | 否 | 部分 | 否 | **中英双语 · 省 98.7% Token** |
-| 实时动作条、四标签侧边栏与一键接管 | 否 | 否 | 部分 | 部分 | **钢蓝边光 + 秒级接管** |
-| 录制 Codegen、回放、零依赖 GIF 与 HTML Trace | 否 | 否 | 仅 GIF | 否 | **完整闭环** |
-| 本地 `/shortcut`、定时任务与站点记忆 | 否 | 否 | 部分 | 站点记忆 | **三合一 · 100% 本地** |
-| 逐站点信任卡片、自动脱敏与三端 CI | 部分 | 部分 | 部分 | 部分 | **是（macOS/Linux/Win）** |
+| 想做什么 | 从哪里开始 | 怎么确认结果 |
+| --- | --- | --- |
+| 让 AI 处理已打开的网页 | 在 **对话** 里选好网页，编辑指令后发送 | 到 **任务** 查看进度，点 **回到对话** 看结果 |
+| 重复执行验证过的操作 | 在回复下方保存快捷流，或选 **快捷流 → ⋯ → 另存为模板** | 选择每次要询问的内容，确认末尾有检查步骤 |
+| 修复失效的元素 | 在失败任务里选 **请 AI 排查** | 回到原网页核对建议，检查通过后另存副本 |
+| 用脚本控制网页 | 先运行 `browserpilot snapshot -i --viewport --json` | 用相同的浏览器和标签页编号执行操作，再用 `wait` 核对结果 |
+| 查看外部 Agent 的操作 | 在 CLI 或 MCP 执行期间打开 **任务** | 需要确认时前往原网页，遇到结果待核对时先检查页面 |
 
-### 上下文开销、延迟与体积实测
+### 本地实测
 
-| 指标 | 优化前 / 全量基线 | BrowserPilot 默认优化版 | 改善 |
-| :--- | :---: | :---: | :---: |
-| MCP 启动加载的 Schema（`tools/list`） | 59 工具（`--full`）：`35.9 KB`（约 9,194 tokens） | 20 核心工具：`12.6 KB`（约 3,231 tokens） | **-64.9% Token** |
-| 核心交互延迟（真实 Chromium 实测） | `click`：`73.6ms`，`fill`：`40.5ms` | 单 RPC 融合 2-rAF：`click`：`54.1ms`，`fill`：`28.5ms` | **提速 26.5% / 29.6%** |
-| 11,000+ DOM 节点企业级大表快照 | 全量 AXTree：`20,517` tokens | `snapshot -i --viewport`：`257` tokens（`scope` 仅 `53`） | **-98.7% Token** |
-| 真实公网站点实测（`GitHub` / `Wikipedia` / `MDN`） | `10.8k` / `22.4k` / `6.0k` tokens | `snapshot -i --viewport`：`1.4k` / `1.7k` / `1.3k` tokens | **实测省 78%–92%** |
-| 点击后观察页面变化所需调用次数 | `click` + `snapshot`（2 次调用） | `click --diff` / `returnDiff: true`（1 次调用） | **少 1 次调用** |
-| npm 安装包解压体积（`browserpilot-cdp`） | `3.2 MB` | `~950 KB`（ESM 拆包 + 完整 `.d.ts` SDK） | **-70% 体积** |
+| 测试项 | 全量输出 | 精简输出 | 减少量 |
+| --- | --- | --- | --- |
+| MCP 工具定义 | `--full` 返回 60 个工具，共 41,798 字节 | 默认返回 22 个工具，共 16,519 字节 | 60.5% |
+| 11,000 多个 DOM 节点的表格 | 约 20,517 tokens | `snapshot -i --viewport` 约 242 tokens，指定局部范围约 53 tokens | 视口模式减少 98.8% |
+| 点击后观察变化 | 先调用 `click`，再调用 `snapshot` | `click --diff` 或 `returnDiff: true` | 少 1 次工具调用 |
 
-*本地复测：`node scripts/agent-eval.mjs`、`node scripts/agent-recovery.mjs`，配对方法详见[基准测试指南](./benchmarks/README.md)。*
+用 `node scripts/agent-eval.mjs` 可复测本地脚本场景。Token 数按 UTF-8 字节数除以 4 估算，结果随页面和视口变化。中断恢复测试使用 `node scripts/agent-recovery.mjs`，配对对照方法见[基准指南](./benchmarks/README.md)。
 
 ---
 
@@ -156,7 +150,7 @@ JS
 
 ```bash
 browserpilot open https://example.com --background --no-group --json  # 静默后台打开并输出纯 JSON
-browserpilot snapshot -i --viewport                                   # 视口交互快照（省 78%–98.7% Token）
+browserpilot snapshot -i --viewport --json                            # 查看当前视口并取得目标编号
 browserpilot snapshot --scope "#modal" --frame "iframe#outer >> iframe#inner"
 browserpilot click e3 --diff && browserpilot fill e4 "hello" --diff   # 可信交互并附带单轮页面 Diff
 browserpilot console --level error --since-last                       # 去重后的增量控制台报错
@@ -195,20 +189,20 @@ AI Coding Agents (Claude Code / Cursor / Codex / Antigravity / 自定义 SDK)
 
 ---
 
-## 完整 MCP 工具矩阵（共 59 个工具）
+## 完整 MCP 工具矩阵（共 60 个工具）
 
-默认 `browserpilot mcp` 暴露 **20 个低 Token 核心工具**（传 `--caps=interaction,extraction,devtools,context,media` 按需开启，传 `--full` 展开全部 59 个）：
+默认 `browserpilot mcp` 暴露 **22 个低 Token 核心工具**（传 `--caps=interaction,extraction,devtools,context,media` 按需开启，传 `--full` 展开全部 60 个）：
 
 <details>
-<summary><strong>点击展开全部 6 个分组共 59 个 MCP 工具</strong></summary>
+<summary><strong>点击展开全部 6 个分组共 60 个 MCP 工具</strong></summary>
 
 | 分组 | 工具列表 |
 | :--- | :--- |
-| **`core`（默认 — 20 个）** | `browser_status`, `browser_tabs`, `browser_open_tab`, `browser_select_tab`, `browser_close_tab`, `browser_navigate`, `browser_snapshot`（`interactiveOnly` / `wrapUntrusted` / `frame` / `scope` / `search`）, `browser_find`（中英双语模糊找元素，跨 DOM/Shadow/OOPIF）, `browser_screenshot`（`grid` / `zoom` / `clip`）, `browser_labeled_screenshot`, `browser_click`（`returnDiff`）, `browser_fill`（`returnDiff` + 富文本增强）, `browser_select_option`, `browser_press_key`, `browser_scroll`（`untilTarget` 虚拟滚动查找）, `browser_wait`, `browser_handoff`, `browser_console`, `browser_network`（默认脱敏）, `browser_exec`（代码沙盒 + `sandboxMode`） |
+| **`core`（默认 — 22 个）** | `browser_status`, `browser_tabs`, `browser_open_tab`, `browser_select_tab`, `browser_close_tab`, `browser_navigate`, `browser_bookmarks`（原生 `chrome.bookmarks` 目录树/搜索/批量去重收藏，直连账号同步）, `browser_shortcuts`（本地 `/shortcut` 快捷流，支持侧边栏 AI 直接保存命名）, `browser_snapshot`（`interactiveOnly` / `wrapUntrusted` / `frame` / `scope` / `search`）, `browser_find`（中英双语模糊找元素，跨 DOM/Shadow/OOPIF）, `browser_screenshot`（`grid` / `zoom` / `clip`）, `browser_labeled_screenshot`, `browser_click`（`returnDiff`）, `browser_fill`（`returnDiff` + 富文本增强）, `browser_select_option`, `browser_press_key`, `browser_scroll`（`untilTarget` 虚拟滚动查找）, `browser_wait`, `browser_handoff`, `browser_console`, `browser_network`（默认脱敏）, `browser_exec`（代码沙盒 + `sandboxMode`） |
 | **`interaction`（9 个）** | `browser_check`, `browser_fill_form`, `browser_type`, `browser_hover`, `browser_drag`（Pointer + HTML5 `DataTransfer` + 多点绘制）, `browser_touch`（`tap`/`swipe`）, `browser_upload_file`, `browser_handle_dialog`, `browser_batch` |
 | **`extraction`（7 个）** | `browser_tabs_context`（多标签并发聚合 `read_all` + 标签组整理 `organize`/`group`/`ungroup`）, `browser_frames`, `browser_clean_html`, `browser_markdown`, `browser_inspect_element`, `browser_pinned`, `browser_evaluate` |
 | **`devtools`（7 个）** | `browser_network_intercept`, `browser_styles`, `browser_react_info`, `browser_debugger`, `browser_live_edit`, `browser_performance`, `browser_cdp` |
-| **`context`（11 个）** | `browser_history`, `browser_clipboard`, `browser_pdf`, `browser_init_script`, `browser_permissions`, `browser_emulate`, `browser_cookies`, `browser_storage`, `browser_shortcuts`（本地 `/shortcut` 快捷流）, `browser_schedule`（守护进程定时任务）, `browser_memory`（本地站点记忆） |
+| **`context`（10 个）** | `browser_history`, `browser_clipboard`, `browser_pdf`, `browser_init_script`, `browser_permissions`, `browser_emulate`, `browser_cookies`, `browser_storage`, `browser_schedule`（守护进程定时任务）, `browser_memory`（本地站点记忆） |
 | **`media`（5 个）** | `browser_record`, `browser_gif`（零依赖步进 GIF 动图录制）, `browser_downloads`, `browser_action_recorder`, `browser_trace` |
 
 </details>
@@ -217,7 +211,10 @@ AI Coding Agents (Claude Code / Cursor / Codex / Antigravity / 自定义 SDK)
 
 ## 安全、隐私与进阶文档
 
-- **逐站点规则与随时接管**：在侧边栏 **设置** 中配置域名黑白名单、资料标签与确认模式（`BROWSERPILOT_APPROVAL_MODE=high-risk|strict`），随时暂停全局或单独接管某个标签页。
+- **网站权限**　在侧边栏「设置」顶部切换「允许 AI 操作」，只影响当前域名。在「网站权限管理」中查看禁止、允许和信任名单。禁止规则优先，包括 `*.example.com` 这样的通配规则。允许列表为空时，所有未被禁止的网站都可操作。
+- **操作确认**　新安装的扩展默认使用「高风险确认」，升级时保留已保存的选择。在「安全与权限」中也可以选择自动执行或严格确认。信任网站可跳过常规确认，移除后恢复全局设置。服务进程的 `BROWSERPILOT_APPROVAL_MODE`（`off`、`high-risk`、`strict`）优先于面板选择。
+- **单次授权**　网页操作工具识别到付款、转账、下单或删除时，每次都要单独确认，即使选择自动执行或已信任该网站。识别依赖目标文字等线索，无法覆盖所有网站或任意脚本。请在操作前核对账号、金额和对象。
+- **外观与偏好**　在「控制提示」中分别设置边缘光晕、AI 光标、目标高亮、文字提示和动画。全部关闭后，仍可暂停或接管。标签页自动连接、分组和本地服务配置位于「更多 → 高级设置」。
 - **敏感信息默认脱敏**：HTML Trace 与 `browser_network` 详情默认自动对 `Authorization`、`Cookie`、`Set-Cookie`、`X-API-Key`、密码输入、Bearer Token 及 URL 敏感参数做 `<REDACTED>` 脱敏。
 - **Prompt Injection 与受限沙盒护栏**：传 `--wrap-untrusted` 用 `<untrusted_page_content>` 包裹外部网页内容；传 `--restricted-sandbox` 在 `browser_exec` 中拦截 Node 系统模块；双层硬拦截 `Network.clearBrowserCookies` / `Network.clearBrowserCache`。
 - **三端零报错 MV3 门禁**：macOS / Linux / Windows 三端 CI 自动校验真实 Chrome `chrome://extensions` 错误面板，`manifestErrors` / `runtimeErrors` / `runtimeWarnings` 全为 `0`。

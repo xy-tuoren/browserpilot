@@ -1,12 +1,11 @@
 import {
   CDP_PROTOCOL_VERSION,
-  colorForGroupName,
-  DEFAULT_TAB_GROUP_TITLE,
   isRestrictedUrl,
   isUrlAllowedByDomainRules,
-  type TabGroupColor,
 } from '@browserpilot/protocol'
+import { restoreManagedTabs, ungroupTabIfManaged } from './tab-groups.js'
 import { sendEvent } from './bridge.js'
+import { interruptTasks, pendingApprovals } from './task-history.js'
 import {
   bgState,
   broadcastUiUpdate,
@@ -20,10 +19,7 @@ import {
 interface PersistedAttachedTab {
   tabId: number
   attachedAt: number
-  tabGroup?: string
-  tabGroupColor?: TabGroupColor
-  groupedByExtension?: boolean
-  assignedGroupId?: number
+  noGroup?: boolean
   lastPinnedVar?: string
 }
 
@@ -57,7 +53,7 @@ export async function detachDisallowedTabs(): Promise<void> {
 
 /**
  * Persists lightweight attached-tab metadata to `chrome.storage.session` so MV3
- * Service Worker restarts preserve Tab Group ownership & pinned state without
+ * Service Worker restarts preserve popup preferences and pinned state without
  * accidentally claiming tabs owned by Chrome DevTools or another extension.
  */
 export async function persistAttachedTabs(): Promise<void> {
@@ -66,10 +62,7 @@ export async function persistAttachedTabs(): Promise<void> {
     const entries: PersistedAttachedTab[] = Array.from(bgState.attachedTabs.values()).map((r) => ({
       tabId: r.tabId,
       attachedAt: r.attachedAt,
-      tabGroup: r.tabGroup,
-      tabGroupColor: r.tabGroupColor,
-      groupedByExtension: r.groupedByExtension,
-      assignedGroupId: r.assignedGroupId,
+      noGroup: r.noGroup,
       lastPinnedVar: r.lastPinnedVar,
     }))
     await chrome.storage.session.set({ [STORAGE_ATTACHED_KEY]: entries })
@@ -101,90 +94,6 @@ async function removeForeignExtensionIframes(tabId: number): Promise<void> {
   }
 }
 
-export async function assignTabGroup(
-  tabId: number,
-  groupTitle?: string,
-  groupColor?: TabGroupColor,
-): Promise<number | undefined> {
-  if (!bgState.config.groupTabs) return undefined
-  const title = (groupTitle || DEFAULT_TAB_GROUP_TITLE).trim()
-  const color: chrome.tabGroups.ColorEnum = (groupColor || colorForGroupName(title)) as chrome.tabGroups.ColorEnum
-  try {
-    const tab = await chrome.tabs.get(tabId).catch(() => null)
-    const windowId = tab?.windowId
-    const cacheKey = windowId !== undefined ? `${windowId}:${title}` : title
-    let existingGroupId = bgState.tabGroupIds.get(cacheKey)
-
-    if (existingGroupId === undefined && chrome.tabGroups?.query) {
-      const groups = await chrome.tabGroups
-        .query(windowId !== undefined ? { title, windowId } : { title })
-        .catch(() => [])
-      if (groups.length > 0) {
-        existingGroupId = groups[0].id
-      }
-    }
-
-    let groupId: number
-    if (existingGroupId !== undefined) {
-      try {
-        await chrome.tabGroups.get(existingGroupId)
-        groupId = await chrome.tabs.group({ groupId: existingGroupId, tabIds: [tabId] })
-      } catch {
-        groupId = await chrome.tabs.group({ tabIds: [tabId] })
-      }
-    } else {
-      groupId = await chrome.tabs.group({ tabIds: [tabId] })
-    }
-    bgState.tabGroupIds.set(cacheKey, groupId)
-    await chrome.tabGroups.update(groupId, { title, color })
-    return groupId
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * Ungroups a tab if BrowserPilot placed it in a managed Tab Group so Chrome dissolves
- * empty groups cleanly instead of persisting leftover Saved Tab Groups capsules.
- */
-export async function ungroupTabIfManaged(tabId: number, rec?: AttachedTabRecord): Promise<void> {
-  try {
-    const tab = await chrome.tabs.get(tabId).catch(() => null)
-    if (!tab || tab.groupId === undefined || tab.groupId < 0) return
-
-    let isManaged = Boolean(rec?.groupedByExtension)
-    if (!isManaged) {
-      for (const gid of bgState.tabGroupIds.values()) {
-        if (gid === tab.groupId) {
-          isManaged = true
-          break
-        }
-      }
-    }
-    if (!isManaged && chrome.tabGroups?.get) {
-      const grp = await chrome.tabGroups.get(tab.groupId).catch(() => null)
-      if (grp?.title === DEFAULT_TAB_GROUP_TITLE || (rec?.tabGroup && grp?.title === rec.tabGroup)) {
-        isManaged = true
-      }
-    }
-    if (!isManaged) return
-
-    const prevGroupId = tab.groupId
-    await chrome.tabs.ungroup(tabId).catch(() => {})
-
-    if (chrome.tabGroups?.get) {
-      const stillExists = await chrome.tabGroups.get(prevGroupId).catch(() => null)
-      if (!stillExists) {
-        for (const [k, v] of bgState.tabGroupIds.entries()) {
-          if (v === prevGroupId) bgState.tabGroupIds.delete(k)
-        }
-      }
-    }
-  } catch {
-    // Best-effort cleanup
-  }
-}
-
 /**
  * Rebuilds `attachedTabs` after MV3 Service Worker sleep/wake cycles by reconciling
  * `chrome.storage.session` metadata and `chrome.debugger.getTargets()`, verifying
@@ -192,6 +101,7 @@ export async function ungroupTabIfManaged(tabId: number, rec?: AttachedTabRecord
  * or another extension are never misattributed to BrowserPilot.
  */
 export async function restoreAttachedTabsOnBoot(): Promise<void> {
+  await restoreManagedTabs().catch(() => {})
   if (typeof chrome.debugger?.getTargets !== 'function') return
   try {
     const savedByTabId = new Map<number, PersistedAttachedTab>()
@@ -213,11 +123,6 @@ export async function restoreAttachedTabsOnBoot(): Promise<void> {
       const saved = savedByTabId.get(t.tabId)
       const tab = await chrome.tabs.get(t.tabId).catch(() => null)
       if (!tab) continue
-      const grp =
-        tab.groupId !== undefined && tab.groupId >= 0 && chrome.tabGroups?.get
-          ? await chrome.tabGroups.get(tab.groupId).catch(() => null)
-          : null
-
       // A tab can close or lose its debugger while the metadata is being read.
       // Verify ownership immediately before publishing the restored record.
       const ownedByUs = await chrome.debugger
@@ -225,25 +130,16 @@ export async function restoreAttachedTabsOnBoot(): Promise<void> {
         .then(() => true, () => false)
       if (!ownedByUs) continue
 
-      const tabGroup = saved?.tabGroup ?? grp?.title ?? undefined
-      const assignedGroupId = saved?.assignedGroupId ?? grp?.id
       bgState.attachedTabs.set(t.tabId, {
         tabId: t.tabId,
         attachedAt: saved?.attachedAt ?? Date.now(),
+        restoredAt: Date.now(),
         lastCommandAt: 0,
-        tabGroup,
-        tabGroupColor: saved?.tabGroupColor,
-        groupedByExtension: saved?.groupedByExtension ?? Boolean(grp?.title),
-        assignedGroupId,
+        noGroup: saved?.noGroup,
         lastPinnedVar: saved?.lastPinnedVar,
         childSessions: new Map(),
         needsChildTargetRecovery: true,
       })
-
-      if (tabGroup && assignedGroupId !== undefined) {
-        const cacheKey = tab.windowId !== undefined ? `${tab.windowId}:${tabGroup}` : tabGroup
-        bgState.tabGroupIds.set(cacheKey, assignedGroupId)
-      }
     }
 
     await detachDisallowedTabs()
@@ -268,10 +164,7 @@ export function assertCurrentAttachment(record: AttachedTabRecord): void {
   if (bgState.config.paused) throw new Error('BrowserPilot is paused by user in the extension popup.')
 }
 
-async function resumeAttachedTab(
-  record: AttachedTabRecord,
-  options?: { tabGroup?: string; tabGroupColor?: TabGroupColor; noGroup?: boolean },
-): Promise<AttachedTabRecord> {
+async function resumeAttachedTab(record: AttachedTabRecord): Promise<AttachedTabRecord> {
   const { tabId } = record
   await assertTabAllowed(tabId)
   assertCurrentAttachment(record)
@@ -288,59 +181,13 @@ async function resumeAttachedTab(
     record.needsChildTargetRecovery = false
   }
 
-  const requestedGroup = options?.noGroup ? undefined : options?.tabGroup?.trim() || undefined
-  if (
-    bgState.config.groupTabs &&
-    requestedGroup &&
-    requestedGroup !== DEFAULT_TAB_GROUP_TITLE &&
-    requestedGroup !== record.tabGroup
-  ) {
-    const tab = await chrome.tabs.get(tabId).catch(() => null)
-    const inManualUserGroup =
-      Boolean(tab && tab.groupId !== undefined && tab.groupId >= 0 && !record.groupedByExtension)
-    if (tab && !tab.pinned && !inManualUserGroup) {
-      const nextColor = options?.tabGroupColor ?? colorForGroupName(requestedGroup)
-      let renamedInPlace = false
-      if (record.assignedGroupId !== undefined && chrome.tabs?.query && chrome.tabGroups?.update) {
-        const peers = await chrome.tabs.query({ groupId: record.assignedGroupId }).catch(() => [])
-        if (peers.length === 1 && peers[0]?.id === tabId) {
-          const updated = await chrome.tabGroups
-            .update(record.assignedGroupId, {
-              title: requestedGroup,
-              color: nextColor as chrome.tabGroups.ColorEnum,
-            })
-            .then(() => true, () => false)
-          if (updated) {
-            for (const [k, v] of bgState.tabGroupIds.entries()) {
-              if (v === record.assignedGroupId) bgState.tabGroupIds.delete(k)
-            }
-            const cacheKey = tab.windowId !== undefined ? `${tab.windowId}:${requestedGroup}` : requestedGroup
-            bgState.tabGroupIds.set(cacheKey, record.assignedGroupId)
-            renamedInPlace = true
-          }
-        }
-      }
-      if (!renamedInPlace) {
-        const gid = await assignTabGroup(tabId, requestedGroup, nextColor)
-        if (gid !== undefined) {
-          record.assignedGroupId = gid
-        }
-      }
-      record.tabGroup = requestedGroup
-      record.tabGroupColor = nextColor
-      record.groupedByExtension = true
-      await persistAttachedTabs()
-      void broadcastUiUpdate()
-    }
-  }
-
   record.lastCommandAt = Date.now()
   return record
 }
 
 export async function ensureAttached(
   tabId: number,
-  options?: { tabGroup?: string; tabGroupColor?: TabGroupColor; noGroup?: boolean },
+  options?: { noGroup?: boolean },
 ): Promise<AttachedTabRecord> {
   await bgState.workerReady
   if (bgState.config.paused) {
@@ -350,10 +197,10 @@ export async function ensureAttached(
   if (inflight) return inflight
 
   const existing = bgState.attachedTabs.get(tabId)
-  if (existing && !existing.needsChildTargetRecovery) return resumeAttachedTab(existing, options)
+  if (existing && !existing.needsChildTargetRecovery) return resumeAttachedTab(existing)
 
   const task = (async (): Promise<AttachedTabRecord> => {
-    if (existing) return resumeAttachedTab(existing, options)
+    if (existing) return resumeAttachedTab(existing)
     const tab = await chrome.tabs.get(tabId)
     const url = tab.url || tab.pendingUrl || ''
     assertUrlAllowed(url)
@@ -375,20 +222,12 @@ export async function ensureAttached(
       }
     }
 
-    const alreadyInUserGroup = tab.groupId !== undefined && tab.groupId >= 0
-    const explicitGroup = options?.noGroup ? undefined : options?.tabGroup?.trim() || undefined
-    const effectiveTabGroup = options?.noGroup
-      ? undefined
-      : explicitGroup ??
-        (bgState.config.groupTabs && !alreadyInUserGroup && !tab.pinned ? DEFAULT_TAB_GROUP_TITLE : undefined)
-
     const now = Date.now()
     const rec: AttachedTabRecord = {
       tabId,
       attachedAt: now,
       lastCommandAt: now,
-      tabGroup: effectiveTabGroup,
-      tabGroupColor: options?.tabGroupColor,
+      noGroup: options?.noGroup,
       childSessions: new Map(),
     }
     bgState.takenOverTabs.delete(tabId)
@@ -404,16 +243,9 @@ export async function ensureAttached(
 
     await setChildAutoAttach(tabId, true).catch(() => {})
 
-    if (effectiveTabGroup && !tab.pinned) {
-      const gid = await assignTabGroup(tabId, effectiveTabGroup, options?.tabGroupColor)
-      if (gid !== undefined) {
-        rec.groupedByExtension = true
-        rec.assignedGroupId = gid
-      }
-    }
-
     await persistAttachedTabs()
     if (rec.detaching || bgState.attachedTabs.get(tabId) !== rec) throw new Error(`Tab ${tabId} detached while attaching`)
+    scheduleIdleReleaseSweep()
     updateBadge()
     broadcastUiUpdate()
     pushControlBanner(tabId, { active: true, status: 'Active' })
@@ -428,6 +260,70 @@ export async function ensureAttached(
   } finally {
     bgState.inFlightAttaches.delete(tabId)
   }
+}
+
+export const IDLE_AUTO_RELEASE_MS = 45_000
+const IDLE_SWEEP_INTERVAL_MS = 15_000
+let idleSweepTimer: ReturnType<typeof setTimeout> | null = null
+
+function canAutoReleaseTab(tabId: number, rec: AttachedTabRecord): boolean {
+  if (rec.detaching) return false
+  if ((rec.activeCommands ?? 0) > 0) return false
+  if (rec.handoffActive) return false
+  if (bgState.codegen.active && bgState.codegen.tabId === tabId) return false
+  if (pendingApprovals().some((item) => item.tabId === tabId)) return false
+  return true
+}
+
+export function scheduleIdleReleaseSweep(): void {
+  if (bgState.attachedTabs.size === 0 || bgState.config.autoRelease === false) {
+    if (idleSweepTimer) {
+      clearTimeout(idleSweepTimer)
+      idleSweepTimer = null
+    }
+    return
+  }
+  if (idleSweepTimer) return
+  idleSweepTimer = setTimeout(() => {
+    idleSweepTimer = null
+    void releaseIdleTabs().finally(() => {
+      if (bgState.attachedTabs.size > 0) scheduleIdleReleaseSweep()
+    })
+  }, IDLE_SWEEP_INTERVAL_MS)
+  ;(idleSweepTimer as { unref?: () => void }).unref?.()
+}
+
+/** Releases attached tabs that have had no commands or active handoff/approval for `idleMs`. */
+export async function releaseIdleTabs(idleMs = IDLE_AUTO_RELEASE_MS): Promise<number[]> {
+  if (bgState.config.autoRelease === false || bgState.config.paused) return []
+  const now = Date.now()
+  const released: number[] = []
+  for (const [tabId, rec] of Array.from(bgState.attachedTabs.entries())) {
+    if (!canAutoReleaseTab(tabId, rec)) continue
+    const lastActiveAt = Math.max(rec.lastCommandAt || 0, rec.restoredAt || 0, rec.attachedAt || 0)
+    if (now - lastActiveAt < idleMs) continue
+    await detachTab(tabId)
+    released.push(tabId)
+  }
+  if (bgState.attachedTabs.size === 0 && idleSweepTimer) {
+    clearTimeout(idleSweepTimer)
+    idleSweepTimer = null
+  }
+  return released
+}
+
+/** Releases specific tabs immediately after a Side Panel chat turn or shortcut run completes. */
+export async function autoReleaseTabs(tabIds: number[]): Promise<number[]> {
+  if (bgState.config.autoRelease === false || bgState.config.paused) return []
+  const unique = Array.from(new Set(tabIds.filter((id) => Number.isInteger(id) && id >= 0)))
+  const released: number[] = []
+  for (const tabId of unique) {
+    const rec = bgState.attachedTabs.get(tabId)
+    if (!rec || !canAutoReleaseTab(tabId, rec)) continue
+    await detachTab(tabId)
+    released.push(tabId)
+  }
+  return released
 }
 
 export async function detachTab(tabId: number, options?: { userTakeover?: boolean }): Promise<void> {
@@ -446,11 +342,12 @@ export async function detachTab(tabId: number, options?: { userTakeover?: boolea
   if (bgState.attachedTabs.get(tabId) !== rec) return
   if (options?.userTakeover) bgState.takenOverTabs.add(tabId)
   bgState.attachedTabs.delete(tabId)
+  void interruptTasks(tabId)
   void persistAttachedTabs()
   pushControlBanner(tabId, { active: false })
   updateBadge()
   broadcastUiUpdate()
   sendEvent('tab.detached', { tabId, reason: options?.userTakeover ? 'user_takeover' : 'requested' })
   logActivity('tab.detach', 'info', `Detached tab #${tabId}`, tabId)
-  await ungroupTabIfManaged(tabId, rec)
+  await ungroupTabIfManaged(tabId)
 }

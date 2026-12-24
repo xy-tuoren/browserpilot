@@ -279,7 +279,7 @@
     }
     .tab-group-pill {
       flex: none;
-      max-width: 80px;
+      max-width: min(96px, 48%);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -413,11 +413,11 @@
   <div class="panel-wrap">
     <div class="settings-surface">
       <label id="row-auto-attach" class="tile">
-        <span id="lbl-auto-attach" class="row-label">自动接管</span>
+        <span id="lbl-auto-attach" class="row-label">自动连接</span>
         <span class="switch"><input id="opt-auto-attach" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
       </label>
       <label id="row-highlights" class="tile">
-        <span id="lbl-highlights" class="row-label">操作提示</span>
+        <span id="lbl-highlights" class="row-label">目标高亮</span>
         <span class="switch"><input id="opt-highlights" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
       </label>
       <label id="row-cursor" class="tile">
@@ -425,7 +425,7 @@
         <span class="switch"><input id="opt-cursor" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
       </label>
       <label id="row-groups" class="tile">
-        <span id="lbl-groups" class="row-label">标签分组</span>
+        <span id="lbl-groups" class="row-label">AI 新标签分组</span>
         <span class="switch"><input id="opt-groups" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
       </label>
     </div>

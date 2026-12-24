@@ -4,7 +4,6 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import {
-  deriveTaskTabGroup,
   resolveAgentPermissionMode,
   type AgentAdapterSpec,
   type AgentChatRequest,
@@ -236,7 +235,7 @@ export async function terminateProcessCleanly(proc: ChildProcess | null): Promis
 }
 
 export function resolveTaskTabGroup(req: AgentChatRequest): string | undefined {
-  return req.tabGroup?.trim() || deriveTaskTabGroup(req.prompt)
+  return req.tabGroup?.trim() || undefined
 }
 
 export function buildAcpMcpServers(

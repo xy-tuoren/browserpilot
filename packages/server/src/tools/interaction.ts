@@ -15,7 +15,7 @@ import {
 import { actionResult, observePage } from './observation.js'
 import { batchReceipt } from './receipts.js'
 import { runWorkflowOnTab, WorkflowStepError } from '../workflow.js'
-import { appendPostActionDiff, enforceActionApproval } from './guardrails.js'
+import { appendPostActionDiff, enforceActionApproval as confirmAction } from './guardrails.js'
 import {
   formatFeedbackSuffix,
   textResult,
@@ -382,6 +382,7 @@ export async function executeInteractionTool(
   args: Record<string, unknown>,
 ): Promise<ToolExecutionResult | null> {
   const { manager, sessionId, resolveTab } = ctx
+  const enforceActionApproval: typeof confirmAction = (tab, input) => confirmAction(tab, input, ctx)
 
   switch (name) {
     case 'browser_click': {
@@ -393,12 +394,13 @@ export async function executeInteractionTool(
             ? { x: args.x, y: args.y }
             : null
       if (!target) throw new Error('Provide either target or (x, y) coordinates')
-      await enforceActionApproval(tab, {
-        action: 'click',
-        target: typeof target === 'string' ? target : `(${target.x}, ${target.y})`,
-      })
       const { feedback } = await tab.runWithFeedback(() =>
         tab.page.click(target, {
+          beforeActivate: element => enforceActionApproval(tab, {
+            action: 'click', element,
+            target: typeof target === 'string' ? target : `(${target.x}, ${target.y})`,
+            point: typeof target === 'string' ? undefined : target,
+          }),
           button: args.button as MouseButton | undefined,
           clickCount: args.clickCount as number | undefined,
           modifiers: args.modifiers as KeyModifier[] | undefined,
@@ -418,6 +420,7 @@ export async function executeInteractionTool(
     case 'browser_check': {
       const tab = await resolveTab()
       const desired = args.checked !== false
+      await enforceActionApproval(tab, { action: 'check', target: String(args.target) })
       const options = { force: Boolean(args.force), strict: Boolean(args.strict), timeoutMs: args.timeoutMs as number | undefined }
       const { result: changed, feedback } = await tab.runWithFeedback(() =>
         desired
@@ -472,8 +475,10 @@ export async function executeInteractionTool(
 
     case 'browser_type': {
       const tab = await resolveTab()
+      const target = typeof args.target === 'string' ? args.target : undefined
+      await enforceActionApproval(tab, { action: 'type', target })
       const { feedback } = await tab.runWithFeedback(() =>
-        tab.page.type((args.target as string | undefined) ?? null, String(args.text), {
+        tab.page.type(target ?? null, String(args.text), {
           delayMs: args.delayMs as number | undefined,
           onInputSensitivity: ctx.onInputSensitivity,
         }),
@@ -483,6 +488,9 @@ export async function executeInteractionTool(
 
     case 'browser_press_key': {
       const tab = await resolveTab()
+      const key = String(args.key).split('+').at(-1)?.toLowerCase()
+      const activationKey = key === 'enter' ? 'Enter' : key === 'space' || key === ' ' ? 'Space' : undefined
+      await enforceActionApproval(tab, { action: 'press_key', activationKey })
       const action = (args.action as 'press' | 'down' | 'up' | undefined) ?? 'press'
       const repeat = typeof args.repeat === 'number' ? args.repeat : undefined
       const modifiers = args.modifiers as KeyModifier[] | undefined
@@ -546,6 +554,7 @@ export async function executeInteractionTool(
 
     case 'browser_drag': {
       const tab = await resolveTab()
+      await enforceActionApproval(tab, { action: 'drag', target: typeof args.toTarget === 'string' ? args.toTarget : undefined })
       const points = args.points as Array<{ x: number; y: number }> | undefined
       if (Array.isArray(points) && points.length >= 2) {
         await tab.page.mouseStroke(points, { stepsPerSegment: args.steps as number | undefined })
@@ -578,7 +587,13 @@ export async function executeInteractionTool(
               ? { x: args.x, y: args.y }
               : null
         if (!target) throw new Error('Provide either target or (x, y) for touch tap')
-        const { feedback } = await tab.runWithFeedback(() => tab.page.tap(target))
+        const { feedback } = await tab.runWithFeedback(() =>
+          tab.page.tap(target, undefined, element => enforceActionApproval(tab, {
+            action: 'tap', element,
+            target: typeof target === 'string' ? target : undefined,
+            point: typeof target === 'string' ? undefined : target,
+          })),
+        )
         const msg = await appendPostActionDiff(
           tab,
           `Tapped ${typeof target === 'string' ? target : `(${target.x}, ${target.y})`}\n${formatFeedbackSuffix(feedback)}`,
@@ -587,6 +602,7 @@ export async function executeInteractionTool(
         return textResult(msg)
       }
       if (action === 'swipe') {
+        await enforceActionApproval(tab, { action: 'swipe', target: typeof args.toTarget === 'string' ? args.toTarget : undefined })
         const from =
           typeof args.fromTarget === 'string'
             ? args.fromTarget
@@ -608,6 +624,7 @@ export async function executeInteractionTool(
     case 'browser_select_option': {
       if ((args.values === undefined) === (args.value === undefined)) throw new Error('Provide either value or values for the select control.')
       const tab = await resolveTab()
+      await enforceActionApproval(tab, { action: 'select_option', target: String(args.target) })
       const vals = Array.isArray(args.values)
         ? (args.values as unknown[]).map(String)
         : Array.isArray(args.value)
@@ -627,6 +644,7 @@ export async function executeInteractionTool(
     case 'browser_upload_file': {
       const tab = await resolveTab()
       const files = (args.files as string[]) ?? []
+      await enforceActionApproval(tab, { action: 'upload_file', target: String(args.target) })
       await tab.page.uploadFiles(String(args.target), files)
       return textResult(`Uploaded ${files.length} file(s) to ${args.target}`)
     }

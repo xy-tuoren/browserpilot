@@ -7,7 +7,7 @@ export interface ShortcutListEntry {
   steps?: ReplayFlowStep[]
 }
 
-type PreviewStep = { action: ShortcutAction; target?: string; ms?: number; url?: string }
+type PreviewStep = { action: ShortcutAction; target?: string; ms?: number; url?: string; inputName?: string; expectedOrigin?: string }
 export type ShortcutPreview = Omit<ShortcutListEntry, 'steps'> & { steps?: PreviewStep[] }
 
 /** Allowlist display metadata on both sides. Old daemons may return full steps. */
@@ -20,6 +20,13 @@ export function shortcutPreview(input: ShortcutListEntry): ShortcutPreview {
   for (const step of input.steps) {
     if (!isShortcutAction(step?.action)) continue
     const summary: PreviewStep = { action: step.action }
+    if (typeof step.inputName === 'string' && /^[a-z][\w-]{0,39}$/.test(step.inputName)) summary.inputName = step.inputName
+    if (typeof step.expectedOrigin === 'string') {
+      try {
+        const origin = new URL(step.expectedOrigin).origin
+        if (origin === step.expectedOrigin && /^https?:/.test(origin)) summary.expectedOrigin = origin
+      } catch { /* Keep only a valid web origin. */ }
+    }
     const selector = step.target || step.selector || step.fromTarget
     if (step.action === 'wait' && typeof step.ms === 'number') {
       summary.ms = step.ms

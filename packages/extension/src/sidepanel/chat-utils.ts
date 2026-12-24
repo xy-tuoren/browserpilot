@@ -1,4 +1,7 @@
-import { validateWorkflowSteps, type AgentPermissionMode, type AgentPermissionOption } from '@browserpilot/protocol'
+import {
+  activitySummary, chatToolStep, isObservation, makeChatShortcut, shortcutStepIssue, validateWorkflowSteps,
+  type ChatShortcut, type ShortcutIssue, type ReplayFlowStep, type AgentPermissionMode, type AgentPermissionOption,
+} from '@browserpilot/protocol'
 
 export type AgentStatus = 'loading' | 'available' | 'missing' | 'failed'
 
@@ -32,6 +35,9 @@ export interface ChatMessage {
   cancelled?: boolean
   interrupted?: boolean
   agentName?: string
+  shortcut?: ChatShortcut
+  creatingShortcut?: boolean
+  savedAs?: string
   durationMs?: number
 }
 
@@ -208,126 +214,86 @@ export function renderMarkdownSafe(raw: string): string {
   return htmlParts.join('')
 }
 
-const sensitiveField = /password|passwd|pwd|secret|token/i
-
-function chatWaitStep(args: Record<string, unknown>): Record<string, unknown> | null {
-  const timeout = typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}
-  if (args.expectedText !== undefined || args.expectedValue !== undefined) {
-    if (typeof args.selector !== 'string' || sensitiveField.test(args.selector)) return null
-    const action = args.expectedValue !== undefined ? 'assert_value' : 'assert_text'
-    return { action, target: args.selector, value: args.expectedValue ?? args.expectedText, ...timeout }
+/** Compatibility for agents that emit tool events without using the injected MCP connection. */
+function chatSteps(tools: ChatToolItem[], requireComplete: boolean): { steps: ReplayFlowStep[]; issue?: ShortcutIssue } {
+  const steps: ReplayFlowStep[] = []
+  const tabs = new Set<number>()
+  const clients = new Set<string>()
+  const reject = (issue: ShortcutIssue) => ({ steps: [], issue })
+  for (const tool of tools) {
+    const name = tool.name.replace(/^mcp__browserpilot__/, '')
+    if (isObservation(name)) continue
+    if (tool.status !== 'ok') {
+      if (requireComplete) return reject('incomplete')
+      continue
+    }
+    if (!name.startsWith('browser_') || !tool.input || typeof tool.input !== 'object' || Array.isArray(tool.input)) {
+      return reject('unsupported')
+    }
+    const args = tool.input as Record<string, unknown>
+    if (typeof args.tabId === 'number') tabs.add(args.tabId)
+    if (typeof args.clientId === 'string') clients.add(args.clientId)
+    if (tabs.size > 1 || clients.size > 1 || name === 'browser_open_tab') return reject('multiple-tabs')
+    try {
+      const batch = name === 'browser_batch'
+      const group = validateWorkflowSteps(batch ? args.steps : [chatToolStep(name, args)])
+      for (const step of group) {
+        const issue = shortcutStepIssue(step)
+        if (issue) {
+          if (!requireComplete && !batch && issue === 'sensitive') continue
+          return reject(issue)
+        }
+        steps.push(step)
+      }
+    } catch { return reject('unsupported') }
   }
-  if (args.popup || args.responseUrl || args.fn) return null
-  const step: Record<string, unknown> = { action: 'wait', ...timeout }
-  for (const key of ['selector', 'state', 'text', 'gone', 'url', 'frame', 'ms']) {
-    if (args[key] !== undefined) step[key] = args[key]
-  }
-  return step
+  return { steps }
 }
 
-/**
- * Extracts replayable BrowserPilot workflow steps from successful tool calls inside
- * an assistant message so users can promote a proven AI run into a reusable `/shortcut`
- * (automatically skipping password/secret fill inputs).
- */
+/** Legacy display helper. A reusable shortcut always requires the whole action sequence below. */
 export function extractReplayStepsFromChatTools(tools: ChatToolItem[]): Array<Record<string, unknown>> {
-  const steps: Array<Record<string, unknown>> = []
-  for (const tool of tools) {
-    if (tool.status !== 'ok') continue
-    if (!tool.input || typeof tool.input !== 'object' || Array.isArray(tool.input)) continue
-    const args = tool.input as Record<string, unknown>
-    const normalizedName = tool.name.replace(/^mcp__browserpilot__/, '')
-    const target = typeof args.target === 'string' ? args.target : undefined
+  return chatSteps(tools, false).steps.map(step => ({ ...step }))
+}
 
-    switch (normalizedName) {
-      case 'browser_batch': {
-        // Never turn a partially understood batch into a shorter workflow.
-        try {
-          const batch = validateWorkflowSteps(args.steps)
-          for (const step of batch) {
-            if (sensitiveField.test(step.target ?? step.selector ?? '') || step.fn) return []
-            steps.push({ ...step })
-          }
-        } catch {
-          return []
-        }
-        break
-      }
-      case 'browser_wait': {
-        const step = chatWaitStep(args)
-        if (!step) return []
-        steps.push(step)
-        break
-      }
-      case 'browser_navigate':
-        if (typeof args.url === 'string' && args.url) {
-          steps.push({ action: 'navigate', url: args.url })
-        }
-        break
-      case 'browser_click':
-        if (target) {
-          steps.push({ action: Number(args.clickCount) === 2 ? 'dblclick' : 'click', target })
-        }
-        break
-      case 'browser_fill': {
-        if (!target) break
-        if (sensitiveField.test(target)) break
-        steps.push({ action: 'fill', target, value: String(args.value ?? '') })
-        break
-      }
-      case 'browser_type':
-        if (target && sensitiveField.test(target)) break
-        if (typeof args.text === 'string') {
-          steps.push({ action: 'type', ...(target ? { target } : {}), text: args.text })
-        }
-        break
-      case 'browser_press_key':
-        if (typeof args.key === 'string' && args.key) {
-          steps.push({ action: 'press_key', key: args.key })
-        }
-        break
-      case 'browser_check':
-        if (target) {
-          steps.push({ action: args.checked === false ? 'uncheck' : 'check', target })
-        }
-        break
-      case 'browser_select_option':
-        if (target) {
-          steps.push({ action: 'select_option', target, value: args.values ?? args.value ?? '' })
-        }
-        break
-      case 'browser_scroll':
-        steps.push({
-          action: 'scroll',
-          ...(target ? { target } : {}),
-          ...(args.untilTarget ? { untilTarget: String(args.untilTarget) } : {}),
-          ...(args.direction ? { direction: String(args.direction) } : {}),
-          ...(typeof args.amount === 'number' ? { amount: args.amount } : {}),
-          ...(typeof args.maxScrolls === 'number' ? { maxScrolls: args.maxScrolls } : {}),
-        })
-        break
-      case 'browser_drag':
-        if (args.fromTarget && args.toTarget) {
-          steps.push({
-            action: 'drag',
-            fromTarget: args.fromTarget,
-            toTarget: args.toTarget,
-            ...(args.mode ? { mode: args.mode } : {}),
-          })
-        }
-        break
-      case 'browser_touch':
-        if (args.action === 'swipe' && args.fromTarget && args.toTarget) {
-          steps.push({ action: 'swipe', fromTarget: args.fromTarget, toTarget: args.toTarget })
-        } else if (target) {
-          steps.push({ action: 'tap', target })
-        }
-        break
-      default:
-        break
-    }
+export function shortcutForMessage(msg: ChatMessage): ChatShortcut | undefined {
+  if (msg.streaming || msg.error || msg.cancelled || msg.interrupted || msg.tools.some(isQuestionTool)) return
+  if (msg.tools.some(t => t.status !== 'ok' && !isObservation(t.name.replace(/^mcp__browserpilot__/, '')))) return
+  if (msg.shortcut) return msg.shortcut
+  if (!msg.tools.some(t => /^(?:mcp__browserpilot__)?browser_/.test(t.name))) return
+  const { steps, issue } = chatSteps(msg.tools, true)
+  if (issue) return { issue }
+  return makeChatShortcut(steps)
+}
+
+/** Raw browser tool payloads can echo form data, URL parameters, snapshot
+ * contents or script source. Keep questions interactive and store the safe
+ * replay template separately from the display-only tool summaries. */
+export function toolForDisplay(tool: ChatToolItem): ChatToolItem {
+  const name = tool.name.replace(/^mcp__browserpilot__/, '')
+  if (!name.startsWith('browser_') && !name.startsWith('shortcut:/')) return tool
+  const { input, output: _output, ...meta } = tool
+  const args = input && typeof input === 'object' ? input as Record<string, unknown> : undefined
+  const { step, detail } = activitySummary(name.slice('browser_'.length), args)
+  if (step) return { ...meta, input: { target: step.target } }
+  if (detail && detail !== '<REDACTED>') return { ...meta, input: { url: detail } }
+  return meta
+}
+
+export function redactShortcutTools(msg: ChatMessage): void {
+  const sensitive = msg.shortcut && 'issue' in msg.shortcut && msg.shortcut.issue === 'sensitive'
+  msg.tools = msg.tools.map(tool => sensitive && !isQuestionTool(tool)
+    ? { ...tool, input: undefined, output: undefined } : toolForDisplay(tool))
+}
+
+function archivedShortcut(msg: ChatMessage): ChatShortcut | undefined {
+  const draft = msg.shortcut ?? shortcutForMessage(msg)
+  if (!draft || 'issue' in draft) return draft
+  // Never silently truncate a URL and offer to replay a different workflow.
+  if (draft.steps.some(s => (s.url && /[?#]/.test(s.url)) ||
+      (['fill', 'type', 'assert_value'].includes(s.action) && !!(s.text || s.value)))) {
+    return { issue: 'sensitive' }
   }
-  return steps
+  return draft
 }
 
 export function isNearBottom(el: HTMLElement): boolean {
@@ -358,7 +324,8 @@ export function sanitizeConversationForStorage(conv: PersistedConversation): Per
       ...(m.streaming ? { interrupted: true } : {}),
       thinking: (m.thinking || '').slice(0, 4000),
       text: (m.text || '').slice(0, 12000),
-      tools: (m.tools ?? []).map((t) => ({
+      shortcut: archivedShortcut(m),
+      tools: (m.tools ?? []).map(toolForDisplay).map((t) => ({
         ...t,
         status: t.status === 'running' ? 'error' : t.status,
         output: t.output ? t.output.slice(0, 1500) : undefined,
@@ -559,4 +526,29 @@ export function formatAgentQuestionReply(
     })
     .filter(Boolean)
     .join('\n')
+}
+
+/**
+ * Removes verbatim question/option fallback lines (e.g. `agy acp`'s synthesized
+ * `<question>\n- [1] <option>` dump) from an assistant bubble while the interactive
+ * QuestionCard is actively presenting those exact questions one step at a time.
+ */
+export function stripRedundantQuestionFallback(text: string, prompt: AgentQuestionPrompt): string {
+  const knownQuestions = new Set(prompt.questions.map((q) => q.question.trim()))
+  const knownOptions = new Set<string>()
+  for (const q of prompt.questions) {
+    for (const opt of q.options) {
+      knownOptions.add(opt.rawLabel.trim())
+      knownOptions.add(opt.label.trim())
+    }
+  }
+  const kept: string[] = []
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (trimmed && knownQuestions.has(trimmed)) continue
+    const bulletMatch = /^(?:[-*•·]\s*)?\[(\d+)\]\s+(.+)$/.exec(trimmed)
+    if (bulletMatch && knownOptions.has(bulletMatch[2].trim())) continue
+    kept.push(line)
+  }
+  return kept.join('\n').replace(/\n{3,}/g, '\n\n').trim()
 }

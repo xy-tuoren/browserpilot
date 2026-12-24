@@ -17,24 +17,26 @@ const BROWSER_ONLY_TOOLS = new Set([
   'browser_debugger', 'browser_live_edit', 'browser_performance', 'browser_history',
   'browser_clipboard', 'browser_pdf', 'browser_permissions',
   'browser_emulate', 'browser_cookies', 'browser_storage', 'browser_shortcuts',
-  'browser_schedule', 'browser_memory', 'browser_gif', 'browser_downloads',
+  'browser_schedule', 'browser_memory', 'browser_bookmarks', 'browser_gif', 'browser_downloads',
   'browser_action_recorder',
 ])
 
 const BROWSER_ONLY_ACTIONS: Record<string, readonly string[]> = {
   // Stored scripts and scheduled jobs execute outside this request's policy.
-  browser_shortcuts: ['list', 'get'],
+  // Declarative workflow steps can be saved safely; host JS ("code") and stored runs remain blocked.
+  browser_shortcuts: ['list', 'get', 'save'],
   browser_schedule: ['list'],
   browser_downloads: ['list', 'wait', 'clear'],
   browser_gif: ['start', 'frame', 'stop', 'clear', 'status'],
   browser_history: ['back', 'forward', 'reload'],
 }
 
-const LOCAL_PATH_ARGUMENTS: Record<string, readonly string[]> = {
+const RESTRICTED_ARGUMENTS: Record<string, readonly string[]> = {
   browser_screenshot: ['path'],
   browser_labeled_screenshot: ['path'],
   browser_pdf: ['path'],
   browser_action_recorder: ['outputPath'],
+  browser_shortcuts: ['code'],
 }
 
 export function enforceToolAccessPolicy(
@@ -51,9 +53,28 @@ export function enforceToolAccessPolicy(
       if (step.action === 'navigate') assertBrowserOnlyUrl(normalizeNavigationUrl(String(step.url ?? '')))
     }
   }
+  if (name === 'browser_bookmarks') {
+    if (typeof args.url === 'string' && args.url.trim()) {
+      assertBrowserOnlyUrl(args.url.trim())
+    }
+    if (Array.isArray(args.items)) {
+      for (const item of args.items as Array<Record<string, unknown>>) {
+        if (typeof item?.url === 'string' && item.url.trim()) {
+          assertBrowserOnlyUrl(item.url.trim())
+        }
+      }
+    }
+  }
+  if (name === 'browser_shortcuts' && args.action === 'save' && Array.isArray(args.steps)) {
+    for (const step of args.steps as Array<Record<string, unknown>>) {
+      if ((step?.action === 'navigate' || step?.action === 'goto') && typeof step.url === 'string') {
+        assertBrowserOnlyUrl(normalizeNavigationUrl(step.url))
+      }
+    }
+  }
   const actions = BROWSER_ONLY_ACTIONS[name]
-  const hasLocalPath = LOCAL_PATH_ARGUMENTS[name]?.some((key) => args[key] !== undefined && args[key] !== '')
-  if (!BROWSER_ONLY_TOOLS.has(name) || (actions && !actions.includes(String(args.action))) || hasLocalPath) {
+  const hasRestrictedArg = RESTRICTED_ARGUMENTS[name]?.some((key) => args[key] !== undefined && args[key] !== '')
+  if (!BROWSER_ONLY_TOOLS.has(name) || (actions && !actions.includes(String(args.action))) || hasRestrictedArg) {
     throw new Error(`${name}${args.action ? ` (${args.action})` : ''} requires Allow Local Tools. Browser-only access cannot execute host code, read/write local files, or launch stored workflows.`)
   }
 }
@@ -129,7 +150,7 @@ export class BrowserOnlyTabGuard {
 export function browserOnlyToolDefinitions(definitions: ToolDefinition[]): ToolDefinition[] {
   return definitions.filter((def) => BROWSER_ONLY_TOOLS.has(def.name)).map((def) => {
     const properties = { ...def.inputSchema.properties }
-    for (const key of LOCAL_PATH_ARGUMENTS[def.name] ?? []) delete properties[key]
+    for (const key of RESTRICTED_ARGUMENTS[def.name] ?? []) delete properties[key]
     if (BROWSER_ONLY_ACTIONS[def.name]) {
       properties.action = { type: 'string', enum: [...BROWSER_ONLY_ACTIONS[def.name]] }
     }

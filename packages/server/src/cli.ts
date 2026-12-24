@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 import { BROWSERPILOT_VERSION } from '@browserpilot/protocol'
 import { listDetectedAgents } from './agent/index.js'
-import { DaemonClient } from './client.js'
-import { parseFlags, printHelp, resolveCliTarget } from './cli/args.js'
+import { DaemonClient, DaemonRequestError } from './client.js'
+import { printHelp } from './cli/help.js'
+import { detectSystemLocale } from './cli/locale.js'
+import { parseFlags, resolveCliTarget } from './cli/args.js'
+import { runAskCommand } from './cli/ask.js'
 import { runDirectToolShortcutCommand } from './cli/commands.js'
 import {
   runBrowserStartCommand,
@@ -25,13 +28,19 @@ async function main(): Promise<'keep-alive' | void> {
   const cmd = positional[0]
 
   if (cmd === 'version' || flags.version || flags.v) {
-    console.log(BROWSERPILOT_VERSION)
+    console.log(flags.json ? JSON.stringify({ version: BROWSERPILOT_VERSION }) : BROWSERPILOT_VERSION)
     return
   }
 
   if (!cmd || cmd === 'help' || flags.help || flags.h) {
-    printHelp()
+    printHelp(cmd === 'help' ? positional[1] : cmd, flags)
     return
+  }
+
+  // Reject unsupported machine mode before starting an interactive or long-running action.
+  if (flags.json && (['skill', 'mcp', 'codegen', 'browser', 'run'].includes(cmd) ||
+      (cmd === 'daemon' && positional[1] && positional[1] !== 'status'))) {
+    throw new Error(`browserpilot ${cmd} does not support --json. See browserpilot ${cmd} --help.`)
   }
 
   if (cmd === 'skill') {
@@ -129,10 +138,25 @@ async function main(): Promise<'keep-alive' | void> {
   }
 
   const client = await DaemonClient.connectOrStart()
-  const { clientId, tabId, sessionId, tabGroup } = target
+  client.toolOptions = {
+    source: 'cli',
+    onApproval: notice => {
+      if (flags.json) return console.error(JSON.stringify(notice))
+      const seconds = Math.max(0, Math.ceil((notice.expiresAt - Date.now()) / 1000))
+      console.error(detectSystemLocale({ flag: flags.lang }) === 'zh'
+        ? `等待网页确认 · 标签页 ${notice.tabId} · ${notice.action}。请在网页上允许或拒绝，剩余 ${seconds} 秒。`
+        : `Waiting for page approval · tab ${notice.tabId} · ${notice.action}. Allow or deny in the browser within ${seconds}s.`)
+    },
+  }
+  const { clientId, tabId, sessionId } = target
 
   if (cmd === 'clients') {
     const h = await client.health()
+    if (flags.json) {
+      console.log(JSON.stringify({ status: 'observed', primaryClientId: h.primaryClientId ?? null,
+        pinnedClientId: h.pinnedClientId ?? null, clients: h.clients }))
+      return
+    }
     if (!h.clients.length) {
       console.log('(no connected browsers)')
       return
@@ -177,39 +201,7 @@ async function main(): Promise<'keep-alive' | void> {
     return
   }
 
-  if (cmd === 'ask') {
-    const prompt = positional.slice(1).join(' ').trim()
-    if (!prompt) throw new Error('Usage: browserpilot ask "<prompt>" [--agent <id>] [--permission-mode <browser-only|ask|auto>] [--local] [--tab-group <name>]')
-    const rawMode = typeof flags['permission-mode'] === 'string' ? flags['permission-mode'] : undefined
-    const permissionMode =
-      rawMode === 'browser-only' || rawMode === 'ask' || rawMode === 'auto'
-        ? rawMode
-        : flags.local
-          ? 'auto'
-          : 'browser-only'
-    const connection = tabId !== undefined && clientId === undefined ? await client.resolveTarget({ tabId }) : undefined
-    await client.streamAgentChat(
-      {
-        clientId: connection?.clientId ?? clientId,
-        agentId: typeof flags.agent === 'string' ? flags.agent : undefined,
-        prompt,
-        sessionId,
-        activeTab: tabId !== undefined ? { tabId } : undefined,
-        permissionMode,
-        allowLocalTools: permissionMode !== 'browser-only',
-        ...(tabGroup ? { tabGroup } : {}),
-      },
-      (ev) => {
-        if (ev.type === 'delta') process.stdout.write(ev.text)
-        else if (ev.type === 'tool_call') process.stderr.write(`\n[tool] ${ev.name}\n`)
-        else if (ev.type === 'error') {
-          process.stderr.write(`\n[error] ${ev.message}\n`)
-          process.exitCode = 1
-        } else if (ev.type === 'done') process.stdout.write('\n')
-      },
-    )
-    return
-  }
+  if (cmd === 'ask') return runAskCommand(client, positional, flags, target)
 
   await runDirectToolShortcutCommand(client, cmd, positional, flags, target)
 }
@@ -227,6 +219,14 @@ void main()
     })
   })
   .catch((err) => {
-    console.error(err instanceof Error ? err.message : String(err))
-    process.exit(1)
+    const message = err instanceof Error ? err.message : String(err)
+    process.exitCode = 1
+    if (parseFlags(process.argv.slice(2)).flags.json) {
+      const unknown = err instanceof DaemonRequestError ? err.delivery === 'unknown' : /outcome unknown/i.test(message)
+      console.log(JSON.stringify({
+        status: unknown ? 'unknown' : 'rejected', reason: unknown ? 'lost_response' : 'request',
+        next: unknown ? 'inspect' : 'fix_request', error: err instanceof SyntaxError ? 'Invalid JSON input.' : message,
+      }))
+    } else console.error(message)
+    process.stdout.write('', () => process.stderr.write('', () => process.exit(1)))
   })

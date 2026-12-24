@@ -103,6 +103,10 @@ export class AcpAgentClient {
     return !this.closed && Boolean(this.proc && this.proc.exitCode === null && !this.proc.killed)
   }
 
+  get hasActiveTurn(): boolean {
+    return this.activeTurn !== null
+  }
+
   getCapabilities(): AcpInitializeResult['agentCapabilities'] {
     return this.initialized?.agentCapabilities
   }

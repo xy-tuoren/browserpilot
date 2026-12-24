@@ -2,16 +2,6 @@ import type { DemoSession, ExtensionLanguage } from '@browserpilot/protocol'
 import { DaemonHttpError, daemonFetchJson, getActiveTabContext, getDaemonConnection } from './api.js'
 import { previewFlow, type FlowPreview, type FlowTarget } from './flow-model.js'
 
-const key = 'bp_demo_verified_v1'
-
-export function demoVerified(): boolean {
-  try { return localStorage.getItem(key) === '1' } catch { return false }
-}
-
-export function rememberDemo(): void {
-  try { localStorage.setItem(key, '1') } catch { /* Storage can be disabled. */ }
-}
-
 export async function openDemo(language: ExtensionLanguage): Promise<{ flow: FlowPreview; target: FlowTarget }> {
   const [connection, previous] = await Promise.all([getDaemonConnection(), getActiveTabContext()])
   if (!connection?.clientId) throw new DaemonHttpError(503)

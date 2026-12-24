@@ -1,16 +1,21 @@
 import {
   isWorkflowAssertion,
+  type ActivityLogEntry,
   type AgentActiveTabContext,
   type ExtensionLanguage,
   type ShortcutControl,
+  type PageApproval,
+  type TaskSummary,
 } from '@browserpilot/protocol'
 import { MESSAGES } from '../i18n.js'
-import { DaemonHttpError, daemonFetchJson, getActiveTabContext, getDaemonConnection, runPanelShortcut, type PanelRunMode } from './api.js'
-import { demoOpenError, demoVerified, openDemo, rememberDemo } from './demo.js'
+import { DaemonHttpError, daemonFetchJson, getActiveTabContext, getChosenPage, getDaemonConnection, runPanelShortcut, safeSendMessage, type PanelRunMode } from './api.js'
+import { demoOpenError, openDemo } from './demo.js'
+import { askFlowInputs } from './components/FlowInputs.js'
+import type { AgentTask } from './task-model.js'
 import { renderFlows } from './components/FlowView.js'
 import { runMessage, runStatus } from './flow-copy.js'
 import {
-  fetchFlowPreviews, identifyPage, samePage, sameTab,
+  fetchFlowPreviews, identifyPage, samePage, sameTab, saveFlowDisplay, sortFlows, flowOrigins, originOf,
   type FlowPreview, type FlowTarget, type PanelRun,
 } from './flow-model.js'
 
@@ -20,10 +25,22 @@ export class PanelFlows {
   items: FlowPreview[] = []
   recent: PanelRun[] = []
   current?: PanelRun
+  agentTask?: AgentTask
+  agentHistory: AgentTask[] = []
+  activities: ActivityLogEntry[] = []
+  summaries: TaskSummary[] = []
+  approvals: PageApproval[] = []
+  controlledCount = 0
+  approvalTitle?: (tabId: number) => string | undefined
+  showTask?: () => void
+  openChat?: (task: Pick<AgentTask, 'runId' | 'conversationId' | 'replyId'>) => void
+  archivedTitle?: (task: TaskSummary) => string | undefined
+  stopChat?: (task: AgentTask) => void
+  onTaskChange?: () => void
+  private latestActivity?: string
   target?: FlowTarget
   error = ''
   busy = false
-  demoVerified = demoVerified()
   private demoFailure?: number
   get demoError(): string {
     return this.demoFailure === undefined ? '' : demoOpenError(this.demoFailure, this.lang)
@@ -31,9 +48,13 @@ export class PanelFlows {
   openingDemo = false
   confirming = false
   deleting?: string
+  private deleteRevision?: string
+  renaming?: string
+  private renameRevision?: string
   deletePending = false
   pendingControl?: ShortcutControl
   show?: () => void
+  openAgent?: (run?: PanelRun, page?: AgentActiveTabContext) => void
   unread = false
   private visible = false
   onBusyChange?: () => void
@@ -55,6 +76,7 @@ export class PanelFlows {
 
   private render(): void {
     renderFlows(this)
+    this.onTaskChange?.()
   }
 
   get blocked(): string {
@@ -65,10 +87,65 @@ export class PanelFlows {
     return ''
   }
 
-  setAgentRunning(running: boolean): void {
-    if (this.agentRunning === running) return
-    this.agentRunning = running
+  setActivities(entries: ActivityLogEntry[], controlledCount: number, summaries: TaskSummary[] = [], approvals: PageApproval[] = []): void {
+    const latest = entries.at(-1)?.id
+    if (latest === this.latestActivity && this.controlledCount === controlledCount &&
+        JSON.stringify(this.summaries) === JSON.stringify(summaries) && JSON.stringify(this.approvals) === JSON.stringify(approvals)) return
+    this.summaries = summaries
+    this.approvals = approvals
+    this.controlledCount = controlledCount
+    this.latestActivity = latest
+    this.activities = entries
     this.render()
+  }
+
+  updateAgent(task: AgentTask): void {
+    if (!task.finishedAt && this.agentTask !== task) {
+      this.current = undefined
+      this.unread = false
+      this.agentTask = task
+    }
+    if (this.agentTask === task) this.agentRunning = !task.finishedAt
+    if (task.finishedAt) {
+      this.agentHistory = [task, ...this.agentHistory.filter(t => t !== task)].slice(0, 8)
+      const { runId, startedAt, finishedAt, tabId, conversationId, replyId, agent, status } = task
+      if (status !== 'stopping') {
+        const summary: TaskSummary = {
+          runId, source: 'chat', startedAt, finishedAt, tabId, conversationId, replyId, agent,
+          action: 'chat',
+          status: status === 'approval' || status === 'running' ? 'unknown' : status,
+        }
+        void safeSendMessage({ type: 'browserpilot:task-history', task: summary })
+      }
+    }
+    this.render()
+  }
+
+  forgetChat(conversationId: string): void {
+    this.summaries = this.summaries.filter(item => item.conversationId !== conversationId)
+    void safeSendMessage({ type: 'browserpilot:task-history', clear: true, conversationId })
+    this.agentHistory = this.agentHistory.filter(task => task.conversationId !== conversationId)
+    if (this.agentTask?.conversationId === conversationId) {
+      this.agentTask = undefined
+      this.agentRunning = false
+    }
+    this.render()
+  }
+
+  get runningAgent() { return this.agentRunning }
+
+  get hasTask() {
+    return this.busy || this.agentRunning || this.unread || this.agentTask?.status === 'choice' ||
+      this.approvals.length > 0 || this.summaries.some(s => s.status === 'running')
+  }
+
+  reviewAgent(task: AgentTask): void {
+    if (this.busy || this.agentRunning) return
+    this.current = undefined
+    this.agentTask = task
+    this.unread = false
+    this.render()
+    this.showTask?.()
   }
 
   setPaused(paused: boolean): void {
@@ -110,6 +187,20 @@ export class PanelFlows {
     return sameTab(this.current?.target, this.target)
   }
 
+  async diagnose(run: PanelRun) {
+    if (this.busy || this.blocked || this.current !== run || run.status !== 'failed') return
+    const [conn, tab] = await Promise.all([getDaemonConnection(), getActiveTabContext()])
+    const current = await identifyPage(conn, tab)
+    if (this.current !== run || this.busy || this.blocked) return
+    if (!tab?.url || !current?.pageDigest || !samePage(current, run.checkedPage ?? run.target)) {
+      this.error = MESSAGES[this.lang].wfTargetMissing
+      this.render()
+      return
+    }
+    this.error = ''
+    this.openAgent?.(run, { tabId: tab.tabId, title: tab.title, url: tab.url })
+  }
+
   async focusTarget(destination: 'run' | 'previous' = 'run'): Promise<void> {
     const run = this.current
     if (!run) return
@@ -144,6 +235,8 @@ export class PanelFlows {
       ])
       if (id !== this.refreshId) return
       this.items = list
+      if (!list.some(flow => flow.name === this.renaming)) this.renaming = undefined
+      if (!list.some(flow => flow.name === this.deleting)) this.deleting = undefined
       if (targetId === this.targetId) this.target = target
       if (!this.current) this.error = ''
     } catch {
@@ -155,25 +248,63 @@ export class PanelFlows {
     this.render()
   }
 
+  editTitle(flow?: FlowPreview): void {
+    if (this.busy || this.deletePending) return
+    this.renaming = flow?.name
+    this.renameRevision = flow?.revision
+    this.error = ''
+    this.render()
+  }
+
+  updateDisplay(flow: FlowPreview, patch: { title?: string; pinned?: boolean }): void {
+    if (this.busy || this.deletePending || !this.items.includes(flow)) return
+    const zh = this.lang === 'zh'
+    if (patch.title && (flow.revision !== this.renameRevision || flow.name !== this.renaming)) {
+      this.error = zh ? '快捷流已变化，请重新打开后再编辑。' : 'This flow changed. Open it again to edit.'
+    } else if (!saveFlowDisplay(flow, patch)) {
+      this.error = zh ? '浏览器未能保存偏好，请检查存储空间。' : 'Could not save preferences in this browser.'
+    } else {
+      if (patch.title) flow.description = patch.title
+      if (patch.pinned !== undefined) flow.pinned = patch.pinned
+      sortFlows(this.items)
+      this.renaming = undefined
+      this.error = ''
+      this.onChanged?.()
+    }
+    this.render()
+  }
+
   confirmDelete(name?: string): void {
     if (this.busy || this.deletePending) return
     this.deleting = name
+    this.deleteRevision = this.items.find(flow => flow.name === name)?.revision
     this.error = ''
     this.render()
   }
 
   async remove(name: string): Promise<void> {
     if (this.busy || this.deletePending || this.deleting !== name) return
+    const flow = this.items.find(f => f.name === name)
+    if (!flow || flow.revision !== this.deleteRevision) {
+      this.error = this.lang === 'zh' ? '快捷流已变化，请重新确认。' : 'Flow changed. Review it again.'
+      this.deleting = undefined
+      this.render()
+      return
+    }
     this.deletePending = true
     this.onBusyChange?.()
     this.render()
     try {
-      const result = await daemonFetchJson<{ deleted: boolean }>('/api/shortcuts?name=' + encodeURIComponent(name), { method: 'DELETE' })
+      const params = new URLSearchParams({ name })
+      if (flow.revision) params.set('revision', flow.revision)
+      const result = await daemonFetchJson<{ deleted: boolean }>('/api/shortcuts?' + params, { method: 'DELETE' })
       if (!result.deleted) throw new Error('Not deleted')
+      saveFlowDisplay(flow)
       this.deleting = undefined
       this.onChanged?.()
       await this.refresh()
     } catch {
+      this.deleting = undefined
       this.error = this.lang === 'zh' ? '删除失败，请刷新列表后重试。' : 'Delete failed. Refresh the list and try again.'
     } finally {
       this.deletePending = false
@@ -190,18 +321,33 @@ export class PanelFlows {
   }
 
   review(run: PanelRun): void {
-    if (this.busy) return
+    if (this.busy || this.agentRunning) return
+    this.agentTask = undefined
     this.current = run
     this.unread = false
     this.confirming = false
     this.deleting = undefined
     this.error = ''
-    this.show?.()
+    this.showTask?.()
+    this.render()
+  }
+
+  closeTask(): void {
+    if (this.busy || this.agentRunning) return
+    this.agentTask = undefined
+    this.current = undefined
+    this.unread = false
+    this.confirming = false
+    this.error = ''
     this.render()
   }
 
   clearHistory(): void {
+    this.summaries = this.summaries.filter(item => item.status === 'running')
+    void safeSendMessage({ type: 'browserpilot:task-history', clear: true })
     this.recent = []
+    this.agentHistory = []
+    if (!this.agentRunning) this.agentTask = undefined
     this.unread = false
     if (!this.busy && this.current?.finishedAt) {
       this.current = undefined
@@ -216,9 +362,9 @@ export class PanelFlows {
     this.confirming = false
     this.current = undefined
     this.error = ''
-    this.target = undefined
-    this.items = []
-    void this.refresh()
+    this.unread = false
+    this.render()
+    this.show?.()
   }
 
   async control(action: ShortcutControl): Promise<void> {
@@ -255,8 +401,8 @@ export class PanelFlows {
     }
   }
 
-  runFromChat(flow: FlowPreview, tab: AgentActiveTabContext | null): Promise<string> {
-    return this.run(flow, { tab })
+  runFromChat(flow: FlowPreview, tab: AgentActiveTabContext | null, fixed = false): Promise<string> {
+    return this.run(flow, { tab, fixed })
   }
 
   get canRecheck(): boolean {
@@ -275,7 +421,7 @@ export class PanelFlows {
 
   async run(
     requested: FlowPreview | 'demo',
-    expected: FlowTarget | { tab: AgentActiveTabContext | null } | undefined = this.target,
+    expected: FlowTarget | { tab: AgentActiveTabContext | null; fixed?: boolean } | undefined = this.target,
     mode: PanelRunMode = { kind: 'run' },
   ): Promise<string> {
     const t = MESSAGES[this.lang]
@@ -299,10 +445,25 @@ export class PanelFlows {
       } else {
         flow = requested
       }
+      const names = Array.from(new Set(flow.steps.flatMap(step => step.inputName ? [step.inputName] : [])))
+      const chosen = expected && 'tab' in expected && expected.fixed ? expected.tab : undefined
+      const origin = expected && 'tab' in expected ? originOf(expected.tab?.url) : expected?.origin
+      const start = flow.steps[0]?.expectedOrigin
+      if (start && origin !== start) {
+        this.error = this.lang === 'zh' ? '请先打开快捷流的起始网站 ' + start : 'Open the starting site first · ' + start
+        throw new Error(this.error)
+      }
+      const sites = flowOrigins(flow)
+      const crossesSite = mode.kind !== 'recheck' && sites.some(site => site !== origin)
+      const inputs = names.length || crossesSite || chosen
+        ? await askFlowInputs(flow, names, this.lang, mode.kind === 'recheck', crossesSite ? sites : [], chosen ? origin : undefined)
+        : undefined
+      if (inputs === null) throw new DOMException(this.lang === 'zh' ? '已取消，未执行操作。' : 'Cancelled before running.', 'AbortError')
       const [conn, tab] = await Promise.all([getDaemonConnection(), getActiveTabContext()])
-      const target = await identifyPage(conn, tab)
+      const active = await identifyPage(conn, tab)
+      const target = chosen ? await identifyPage(conn, await getChosenPage(chosen)) : active
       const reviewed = expected && 'tab' in expected ? await identifyPage(conn, expected.tab) : expected
-      this.target = target
+      this.target = active
       if (this.blocked) throw new Error(this.blocked)
       if (!target || !conn || !samePage(target, reviewed)) {
         this.error = t.wfTargetMissing
@@ -310,15 +471,22 @@ export class PanelFlows {
       }
       const recheckIndex = mode.kind === 'recheck' ? mode.index : undefined
       const run: PanelRun = { flow, target, recheckIndex, status: 'starting', completed: 0, startedAt: Date.now() }
-      task = this.current = run
-      if (this.openingDemo) {
-        this.openingDemo = false
-        this.show?.()
+      const previous = this.current
+      if (mode.kind === 'recheck' && previous) {
+        run.original = previous.original ?? previous
+        // Reference snapshots only. Retaining previous linked chains here would grow unbounded.
+        run.checks = previous.original
+          ? [...(previous.checks || []), { ...previous, original: undefined, checks: undefined }].slice(-7)
+          : []
       }
+      this.agentTask = undefined
+      task = this.current = run
+      this.openingDemo = false
+      if (!expected || !('tab' in expected)) this.showTask?.()
       this.render()
       const { clientId, tabId, pageDigest } = target
       const result = await runPanelShortcut({
-        clientId, tabId, pageDigest, name: flow.name, revision: flow.revision, mode, demo: !!flow.demo,
+        clientId, tabId, pageDigest, name: flow.name, revision: flow.revision, mode, demo: !!flow.demo, ...(inputs && names.length && { inputs }),
       }, conn, this.lang, (event) => {
         if (event.type === 'start') {
           if (flow.demo && event.actions.join(',') !== flow.steps.map((s) => s.action).join(',')) throw new Error(t.wfUnknown)
@@ -338,7 +506,10 @@ export class PanelFlows {
         run.completed = result.completed
         run.reason = result.reason
         run.diagnostic = result.diagnostic
-        if (result.reason === 'assertion' && this.onRunTab) run.checkedPage = this.target
+        if (result.status === 'failed' && result.pageDigest && /^[0-9a-f]{64}$/.test(result.pageDigest)) {
+          run.checkedPage = this.onRunTab && this.target?.pageDigest === result.pageDigest
+            ? this.target : { ...target, pageDigest: result.pageDigest }
+        }
       } else if (result?.type === 'legacy') {
         run.legacy = true
         if (result.status === 'done') run.completed = flow.steps.length
@@ -347,10 +518,6 @@ export class PanelFlows {
       if (run.status !== 'done') {
         const detail = runMessage(run, this.lang)
         throw new Error(this.error || [runStatus(run, this.lang), detail].filter(Boolean).join(' · '))
-      }
-      if (flow.demo && mode.kind === 'run' && result?.type === 'finish') {
-        this.demoVerified = true
-        rememberDemo()
       }
       return result?.output || t.wfRanOk
     } catch (error) {
@@ -365,7 +532,24 @@ export class PanelFlows {
         this.pendingControl = undefined
         task.finishedAt = Date.now()
         this.unread = !this.visible && !task.legacy
-        this.recent = [task, ...this.recent].slice(0, 8)
+        const root = task.original
+        if (task.runId) {
+          const { runId, flow, startedAt, finishedAt, completed, status } = task
+          const replaceId = root && this.recent.find(item => (item.original ?? item) === root)?.runId
+          if (replaceId) this.summaries = this.summaries.filter(item => item.runId !== replaceId)
+          const summary: TaskSummary = {
+            runId, source: 'flow', startedAt, finishedAt, completed, total: flow.steps.length,
+            tabId: task.target.tabId, action: task.original ? 'recheck' : 'shortcuts',
+            command: flow.demo ? undefined : flow.name,
+            status: status === 'failed' || status === 'done' || status === 'stopped' ? status : 'unknown',
+          }
+          void safeSendMessage({ type: 'browserpilot:task-history', task: summary, replaceId })
+        }
+        if (task.status === 'done' && mode.kind !== 'step' && !task.flow.demo) {
+          void safeSendMessage({ type: 'browserpilot:auto-release-tabs', tabIds: [task.target.tabId] })
+        }
+        const previous = root ? this.recent.filter(entry => (entry.original ?? entry) !== root) : this.recent
+        this.recent = [task, ...previous].slice(0, 8)
       }
       this.busy = false
       this.onBusyChange?.()

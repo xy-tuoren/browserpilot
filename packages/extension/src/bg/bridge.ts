@@ -10,6 +10,7 @@ import {
   type ExtensionHelloMessage,
 } from '@browserpilot/protocol'
 import { bgState, broadcastUiUpdate, logActivity, updateBadge } from './state.js'
+import { interruptTasks } from './task-history.js'
 
 let nativePort: chrome.runtime.Port | null = null
 let ws: WebSocket | null = null
@@ -103,6 +104,7 @@ function startHeartbeat(): void {
 }
 
 export function disconnectTransport(): void {
+  void interruptTasks()
   if (heartbeatTimer) {
     clearInterval(heartbeatTimer)
     heartbeatTimer = null
@@ -156,6 +158,7 @@ function handleTransportDisconnected(source: 'native' | 'websocket', wsOpened = 
     }
   }
   if (bgState.transportMode === source) {
+    void interruptTasks()
     bgState.transportMode = 'disconnected'
     bgState.runtimeDaemon = null
     if (heartbeatTimer) {

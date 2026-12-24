@@ -3,8 +3,9 @@ import path from 'node:path'
 import type { DaemonClient } from '../client.js'
 import { getBrowserPilotHomeDir } from '../config.js'
 import { parseWorkflowPayload } from '../workflow.js'
-import { parseRect, printToolOutput, type CliFlags } from './args.js'
-import { printObservation, runBatchCommand, runWaitCommand } from './control.js'
+import { parseRect, printToolOutput as printText, type CliFlags } from './args.js'
+import { printDirectResult, printObservation } from './output.js'
+import { runBatchCommand, runWaitCommand } from './control.js'
 
 function defaultCapturePath(filename: string): string {
   return path.join(getBrowserPilotHomeDir(), 'shots', filename)
@@ -20,14 +21,24 @@ function parseOpenFallbackMeta(text: string): Record<string, unknown> {
   }
 }
 
+async function readUtf8Stdin(): Promise<string> {
+  const chunks: Buffer[] = []
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk)
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
 export async function runDirectToolShortcutCommand(
   client: DaemonClient,
   cmd: string,
   positional: string[],
   flags: CliFlags,
-  opts: { tabId?: number; sessionId?: string; clientId?: string; tabGroup?: string; tabGroupColor?: string },
+  opts: { tabId?: number; sessionId?: string; clientId?: string; tabGroup?: string; tabGroupColor?: string; noGroup?: boolean },
 ): Promise<void> {
   const { tabId, sessionId, clientId } = opts
+  const printToolOutput = (result: Awaited<ReturnType<DaemonClient['callTool']>>) =>
+    flags.json ? printDirectResult(cmd, positional[1], flags, result) : printText(result)
   // Every shortcut shares the routing envelope; command operands (e.g. close <tabId>) win.
   const callTool = (name: string, args?: Record<string, unknown>) =>
     name === 'browser_status'
@@ -83,6 +94,160 @@ export async function runDirectToolShortcutCommand(
         return
       }
       throw new Error(`Unknown tabs subcommand "${sub}". Use: list, read-all, group, ungroup, organize.`)
+    }
+    case 'bookmark':
+    case 'bookmarks': {
+      const sub = (positional[1] || 'tree').toLowerCase()
+      const emit = (res: Awaited<ReturnType<typeof callTool>>) => {
+        if (flags.json) {
+          if (res.isError) return printToolOutput(res)
+          console.log(JSON.stringify(res.meta ?? { text: res.content.find((c) => c.type === 'text')?.text ?? '' }, null, 2))
+          return
+        }
+        printToolOutput(res)
+      }
+      const folderPath = typeof flags.folder === 'string' ? flags.folder : typeof flags['folder-path'] === 'string' ? flags['folder-path'] : undefined
+      const parentId = typeof flags.parent === 'string' ? flags.parent : typeof flags['parent-id'] === 'string' ? flags['parent-id'] : undefined
+      const index = typeof flags.index === 'string' ? Number(flags.index) : undefined
+      const dedupeScope = typeof flags['dedupe-scope'] === 'string' ? flags['dedupe-scope'] : undefined
+
+      if (sub === 'tree' || sub === 'list' || sub === 'ls') {
+        emit(
+          await callTool('browser_bookmarks', {
+            action: 'tree',
+            parentId,
+            folderPath: folderPath ?? positional[2],
+            maxDepth: typeof flags.depth === 'string' ? Number(flags.depth) : typeof flags['max-depth'] === 'string' ? Number(flags['max-depth']) : undefined,
+            foldersOnly: Boolean(flags['folders-only']),
+            clientId,
+          }),
+        )
+        return
+      }
+      if (sub === 'search' || sub === 'find') {
+        const query = positional.slice(2).join(' ').trim() || (typeof flags.query === 'string' ? flags.query : undefined)
+        const url = typeof flags.url === 'string' ? flags.url : undefined
+        const title = typeof flags.title === 'string' ? flags.title : undefined
+        if (!query && !url && !title) throw new Error('Usage: browserpilot bookmarks search <query> [--url <url>] [--title <title>] [--limit N]')
+        emit(
+          await callTool('browser_bookmarks', {
+            action: 'search',
+            query,
+            url,
+            title,
+            limit: typeof flags.limit === 'string' ? Number(flags.limit) : undefined,
+            clientId,
+          }),
+        )
+        return
+      }
+      if (sub === 'add' || sub === 'create') {
+        const url = typeof flags.url === 'string' ? flags.url : positional[2]
+        const title = typeof flags.title === 'string' ? flags.title : positional[3]
+        if (!url && !title) throw new Error('Usage: browserpilot bookmarks add <url> [--title "<name>"] [--folder <path>] [--ensure-folder] [--skip-duplicates]')
+        emit(
+          await callTool('browser_bookmarks', {
+            action: 'create',
+            title: title ?? url ?? '',
+            ...(url ? { url } : {}),
+            parentId,
+            folderPath,
+            index,
+            ensureFolder: Boolean(flags['ensure-folder']),
+            skipDuplicates: Boolean(flags['skip-duplicates']),
+            dedupeScope,
+            clientId,
+          }),
+        )
+        return
+      }
+      if (sub === 'mkdir' || sub === 'create-folder' || sub === 'create_folder') {
+        const title = typeof flags.title === 'string' ? flags.title : positional.slice(2).join(' ').trim()
+        if (!title) throw new Error('Usage: browserpilot bookmarks mkdir "<folderName>" [--folder <parentPath>] [--parent <id>] [--ensure-folder]')
+        emit(
+          await callTool('browser_bookmarks', {
+            action: 'create_folder',
+            title,
+            parentId,
+            folderPath,
+            index,
+            ensureFolder: Boolean(flags['ensure-folder']),
+            clientId,
+          }),
+        )
+        return
+      }
+      if (sub === 'batch' || sub === 'batch-create' || sub === 'batch_create') {
+        const src = positional[2]
+        if (!src && process.stdin.isTTY) {
+          throw new Error('Usage: browserpilot bookmarks batch <items.json | -> [--folder <path>] [--no-ensure-folder] [--no-skip-duplicates]')
+        }
+        const raw = !src || src === '-' ? await readUtf8Stdin() : await fs.readFile(path.resolve(src), 'utf8')
+        const parsed = JSON.parse(raw) as unknown
+        const items = Array.isArray(parsed)
+          ? parsed
+          : parsed && typeof parsed === 'object' && Array.isArray((parsed as { items?: unknown[] }).items)
+            ? (parsed as { items: unknown[] }).items
+            : null
+        if (!items) throw new Error('Batch bookmark JSON must be an array of { title, url?, folderPath?, parentId? } or { items: [...] }')
+        emit(
+          await callTool('browser_bookmarks', {
+            action: 'batch_create',
+            items,
+            parentId,
+            folderPath,
+            ensureFolder: flags['no-ensure-folder'] ? false : true,
+            skipDuplicates: flags['no-skip-duplicates'] ? false : true,
+            dedupeScope,
+            clientId,
+          }),
+        )
+        return
+      }
+      if (sub === 'update' || sub === 'rename') {
+        const id = positional[2]
+        if (!id) throw new Error('Usage: browserpilot bookmarks update <id> [--title "<name>"] [--url "<url>"]')
+        emit(
+          await callTool('browser_bookmarks', {
+            action: 'update',
+            id,
+            title: typeof flags.title === 'string' ? flags.title : undefined,
+            url: typeof flags.url === 'string' ? flags.url : undefined,
+            clientId,
+          }),
+        )
+        return
+      }
+      if (sub === 'move' || sub === 'mv') {
+        const id = positional[2]
+        if (!id) throw new Error('Usage: browserpilot bookmarks move <id> [--folder <path>] [--parent <id>] [--index N] [--ensure-folder]')
+        emit(
+          await callTool('browser_bookmarks', {
+            action: 'move',
+            id,
+            parentId,
+            folderPath,
+            index,
+            ensureFolder: Boolean(flags['ensure-folder']),
+            clientId,
+          }),
+        )
+        return
+      }
+      if (sub === 'remove' || sub === 'rm' || sub === 'delete') {
+        const id = positional[2]
+        if (!id) throw new Error('Usage: browserpilot bookmarks remove <id> [--recursive]')
+        emit(
+          await callTool('browser_bookmarks', {
+            action: 'remove',
+            id,
+            recursive: Boolean(flags.recursive),
+            clientId,
+          }),
+        )
+        return
+      }
+      throw new Error(`Unknown bookmarks subcommand "${sub}". Use: tree, search, add, mkdir, batch, update, move, remove.`)
     }
     case 'find': {
       const query = positional.slice(1).join(' ').trim()
@@ -146,6 +311,7 @@ export async function runDirectToolShortcutCommand(
         await callTool('browser_shortcuts', {
           action,
           name: positional[2],
+          ...(action === 'run' && typeof flags.inputs === 'string' ? { inputs: JSON.parse(flags.inputs) } : {}),
           tabId,
           sessionId,
           clientId,
@@ -202,12 +368,7 @@ export async function runDirectToolShortcutCommand(
         clientId,
       })
       if (flags.json) {
-        if (res.isError) {
-          const msg = res.content.find((c) => c.type === 'text')?.text ?? 'Failed to open tab'
-          console.log(JSON.stringify({ error: msg }))
-          process.exitCode = 1
-          return
-        }
+        if (res.isError) return printToolOutput(res)
         const payload = res.meta ?? parseOpenFallbackMeta(res.content.find((c) => c.type === 'text')?.text ?? '')
         console.log(JSON.stringify(flags.snapshot
           ? { ...payload, ...res.structuredContent, output: res.content[0]?.text }
@@ -244,12 +405,7 @@ export async function runDirectToolShortcutCommand(
         clientId,
       })
       if (flags.json) {
-        if (res.isError) {
-          const msg = res.content.find((c) => c.type === 'text')?.text ?? 'Failed to activate tab'
-          console.log(JSON.stringify({ error: msg }))
-          process.exitCode = 1
-          return
-        }
+        if (res.isError) return printToolOutput(res)
         console.log(JSON.stringify(res.meta ?? { tabId: targetTabId }))
         return
       }
@@ -565,7 +721,7 @@ export async function runDirectToolShortcutCommand(
         clientId,
       })
       const rec = (res.meta?.info as { recommendedLocator?: string } | undefined)?.recommendedLocator
-      if (rec) console.log(rec)
+      if (rec && !flags.json) console.log(rec)
       else printToolOutput(res)
       return
     }

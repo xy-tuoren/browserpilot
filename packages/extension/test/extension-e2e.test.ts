@@ -290,8 +290,10 @@ describe.skipIf(!chromeBin)('@browserpilot/extension real Chrome MV3 zero-click 
     expect(existing).toBeTruthy()
     expect(existing!.attached).toBe(false)
 
-    // 2. Zero-click auto-attach & snapshot!
+    // 2. Zero-click auto-attach & snapshot (existing ungrouped tab joins the requested task group)
     const tab = await manager.getOrAttachTab(existing!.tabId, { tabGroup: 'e2e', tabGroupColor: 'cyan' })
+    const afterAttach = (await transport.listTabs()).find((t) => t.tabId === existing!.tabId)
+    expect(afterAttach?.groupTitle).toBe('e2e')
     const snap = await tab.snapshots.capture(tab.session)
     expect(snap.text).toContain('Already Open Tab')
 
@@ -421,12 +423,40 @@ describe.skipIf(!chromeBin)('@browserpilot/extension real Chrome MV3 zero-click 
     expect(secState.config.domainRules.trustedDomains).toContain('127.0.0.1')
 
     // 10b. Chrome Tab Group management: tabs.group / tabs.ungroup / tabs.organize by domain
-    const extraTab = (await transport.rpc('tabs.create', { url: `${baseUrl}/existing`, active: false })) as { tabId: number }
-    const orgRes = await transport.organizeTabs({ strategy: 'domain', minGroupSize: 2 })
+    const extraTab = (await transport.rpc('tabs.create', { url: `${baseUrl}/existing`, active: false, noGroup: true })) as { tabId: number }
+    const orgRes = await transport.organizeTabs({ tabIds: [existing!.tabId, extraTab.tabId], strategy: 'domain', minGroupSize: 2 })
     expect(orgRes.groups.length).toBeGreaterThanOrEqual(1)
     expect(orgRes.groups[0].title).toBe('Localhost')
     await transport.ungroupTabs([existing!.tabId, extraTab.tabId])
     await transport.closeTab(extraTab.tabId)
+
+    // 10c. Native Chrome Bookmarks management: tree, batchCreate (with folder creation & dedupe), search, update, remove
+    const bmBatch = (await transport.rpc('bookmarks.batchCreate', {
+      folderPath: 'BrowserPilot E2E/Design',
+      ensureFolder: true,
+      skipDuplicates: true,
+      items: [
+        { title: 'Example One', url: 'https://example.com/one' },
+        { title: 'Example Dup', url: 'https://example.com/one/' },
+        { title: 'Example Two', url: 'https://example.com/two' },
+      ],
+    })) as {
+      created: Array<{ id: string; title: string }>
+      skipped: Array<{ title: string }>
+      createdFolders: Array<{ id: string; title: string }>
+    }
+    expect(bmBatch.created.map((b) => b.title)).toEqual(['Example One', 'Example Two'])
+    expect(bmBatch.skipped).toHaveLength(1)
+    expect(bmBatch.createdFolders.map((f) => f.title)).toEqual(['BrowserPilot E2E', 'Design'])
+
+    const bmSearch = (await transport.rpc('bookmarks.search', { query: 'Example Two' })) as {
+      matches: Array<{ id: string; path?: string }>
+      total: number
+    }
+    expect(bmSearch.total).toBeGreaterThanOrEqual(1)
+    expect(bmSearch.matches[0].path).toContain('BrowserPilot E2E/Design/Example Two')
+
+    await transport.rpc('bookmarks.remove', { id: bmBatch.createdFolders[0].id, recursive: true })
 
     // Open real Side Panel extension HTML page and verify Chat + Workflows + Security UI mount with ZERO console errors
     const panelUrl = `chrome-extension://${String(helloPayload?.extensionId)}/sidepanel.html`
@@ -465,14 +495,14 @@ describe.skipIf(!chromeBin)('@browserpilot/extension real Chrome MV3 zero-click 
       domainRules: { blockedDomains: [], allowedDomains: [], trustedDomains: [] },
     })
 
-    // 11. Detaching a managed tab automatically ungroups it so Chrome doesn't leave Saved Tab Groups behind
+    // 11. Detaching an existing page ungroups it cleanly from the managed group.
     await transport.detachTab(existing!.tabId)
     const afterDetach = await transport.listTabs()
     const detachedTab = afterDetach.find((t) => t.tabId === existing!.tabId)
     expect(detachedTab?.attached).toBe(false)
     expect(detachedTab?.groupId).toBeUndefined()
 
-    // 11b. Plan A: attaching an existing ungrouped tab WITHOUT explicit tabGroup still groups it into "browserpilot" when groupTabs=true, and ungroups cleanly on detach
+    // 11b. Re-attaching groups into the default managed group (and honors noGroup: true).
     const reattached = await transport.attachTab(existing!.tabId)
     expect(reattached.attached).toBe(true)
     expect(reattached.groupTitle).toBe('browserpilot')
@@ -480,6 +510,11 @@ describe.skipIf(!chromeBin)('@browserpilot/extension real Chrome MV3 zero-click 
     const afterSecondDetach = (await transport.listTabs()).find((t) => t.tabId === existing!.tabId)
     expect(afterSecondDetach?.attached).toBe(false)
     expect(afterSecondDetach?.groupId).toBeUndefined()
+
+    const silentAttach = await transport.attachTab(existing!.tabId, { noGroup: true })
+    expect(silentAttach.attached).toBe(true)
+    expect(silentAttach.groupId).toBeUndefined()
+    await transport.detachTab(existing!.tabId)
 
     // 12. Verify Chrome's real chrome://extensions Error Console recorded ZERO errors or warnings across run + live reload
     const finalErrCheck = await queryDeveloperPrivateErrors(true)

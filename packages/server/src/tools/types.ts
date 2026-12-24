@@ -45,7 +45,7 @@ export type AgentReceipt = {
   failedStep?: number
   failedAction?: string
   reason?: string
-  next?: 'verify' | 'recheck' | 'observe' | 'inspect' | 'fix_request' | 'poll'
+  next?: 'verify' | 'recheck' | 'observe' | 'inspect' | 'fix_request' | 'poll' | 'connect_browser' | 'select_browser'
   snapshotUnavailable?: boolean
   totalRefs?: number
   isDiff?: boolean
@@ -56,20 +56,39 @@ export type AgentReceipt = {
   attempts?: number
 }
 
+export interface ApprovalNotice {
+  status: 'waiting_for_approval'
+  tabId: number
+  action: string
+  expiresAt: number
+}
+
+/** Transport-owned state, never taken from a browser tool's arguments. */
+export interface ToolCallOptions {
+  taskId?: string
+  source?: 'cli' | 'mcp'
+  signal?: AbortSignal
+  deadline?: number
+  onApproval?: (notice: ApprovalNotice) => void
+}
+
 export interface ToolRuntimeContext {
+  call?: ToolCallOptions
+  /** Present only during a panel chat on its own MCP connection. */
+  shortcutCapture?: import('../agent/shortcut-capture.js').ShortcutCapture
   /** Internal delivery correlation for daemon calls. Never a routing or authorization token. */
   batchAttempt?: string
   /** The claimed operation authorizes a nested step only on its original live attachment. */
   parentBatch?: Pick<BatchRun, 'beforeStep' | 'signal'>
   /** Only provided by the authenticated side panel route, never from tool arguments. */
-  shortcutRun?: Pick<ShortcutRun, 'prepare' | 'start' | 'step' | 'action' | 'delaySignal' | 'noteAssertion' | 'noteActionFailure' | 'example'>
+  shortcutRun?: Pick<ShortcutRun, 'prepare' | 'start' | 'step' | 'action' | 'delaySignal' | 'noteAssertion' | 'noteActionFailure' | 'example' | 'runId'>
   /** Enforced by the daemon, never selected from tool arguments. */
   accessPolicy?: 'full' | 'browser-only'
   /** Set when one browser is connected or the user has selected a default. */
   defaultClientId?: string
   /** Resolve an alias once so the receipt identifies the exact connection used for the action. */
   resolveClientId?(selector: string): string
-  /** Optional task-derived Chrome Tab Group name used when the tool call omits `tabGroup`. */
+  /** Optional explicit Chrome group for newly created tabs. */
   defaultTabGroup?: string
   getManager(clientId?: string): SessionManager
   listClients(): BrowserClientInfo[]
@@ -77,6 +96,9 @@ export interface ToolRuntimeContext {
 }
 
 export interface ToolDispatchContext {
+  call?: ToolCallOptions
+  clientId?: string
+  shortcutCapture?: ToolRuntimeContext['shortcutCapture']
   /** Captured immediately before reading the page. Checked again after access-policy verification. */
   observation?: { tab: BrowserPilotTab; view: symbol; session?: symbol }
   batchRun?: BatchRun

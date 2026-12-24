@@ -188,7 +188,7 @@ export class ShortcutRun {
     this.release = undefined
   }
 
-  finish(result: ToolExecutionResult): void {
+  async finish(result: ToolExecutionResult): Promise<void> {
     const runId = this.runId
     this.updateBanner('finished')
     if (this.stopped || (this.status === 'stopping' && this.delaySignal.aborted && this.action === 'wait')) {
@@ -207,7 +207,11 @@ export class ShortcutRun {
       // A raw tool error may contain a URL, a selector or user input.
       const reason = this.lostTarget ? 'target' : this.preflightFailure ?? this.actionFailure ?? this.failure(text)
       const diagnostic = reason === 'assertion' ? this.diagnostic : undefined
-      this.emit({ type: 'finish', runId, status: 'failed', completed: this.completed, reason, diagnostic })
+      // The active tab may have changed while the flow was running. Bind follow-up
+      // checks to the actual failed page without exposing its URL to task history.
+      const pageDigest = this.tab && !this.lostTarget && this.actions.length && reason !== 'blocked'
+        ? await this.verifyPage().catch(() => undefined) : undefined
+      this.emit({ type: 'finish', runId, status: 'failed', completed: this.completed, reason, diagnostic, pageDigest })
       return
     }
     this.emit({
@@ -218,7 +222,7 @@ export class ShortcutRun {
 
   private failure(message: string): ShortcutFailure {
     if (/approval|blocked|denied|not allowed|permission/i.test(message)) return 'blocked'
-    if (/no such tab|tab .*not found|no browser|disconnected|cannot attach/i.test(message)) return 'target'
+    if (/no such tab|tab .*not found|no browser|disconnected|cannot attach|does not match the site recorded/i.test(message)) return 'target'
     if (!this.actions.length) return 'invalid'
     if (isWorkflowAssertion(this.action)) return 'assertion'
     if (/timeout|timed out/i.test(message)) return 'timeout'

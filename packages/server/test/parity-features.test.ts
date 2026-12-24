@@ -49,14 +49,16 @@ describe('@browserpilot/server parity features: shortcuts, scheduler, local site
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
       res.end(`<!doctype html><html><head><title>Server Parity</title></head><body>
         <input id="q" placeholder="Search items" />
+        <button id="search-btn">Search</button>
         <button id="delete-btn">Delete Item</button>
         <div id="out">idle</div>
         <script>
           let n = 0;
-          document.getElementById('delete-btn').onclick = () => {
+          document.getElementById('search-btn').onclick = () => {
             n++;
-            document.getElementById('out').textContent = 'deleted:' + n + ':' + document.getElementById('q').value;
+            document.getElementById('out').textContent = 'searched:' + n + ':' + document.getElementById('q').value;
           };
+          document.getElementById('delete-btn').onclick = () => { document.getElementById('out').textContent = 'Deleted' };
         </script>
       </body></html>`)
     })
@@ -168,7 +170,7 @@ describe('@browserpilot/server parity features: shortcuts, scheduler, local site
       description: 'Fill query and trigger button',
       steps: [
         { action: 'fill', target: '#q', value: 'from-shortcut' },
-        { action: 'click', target: '#delete-btn' },
+        { action: 'click', target: '#search-btn' },
       ],
     })
     expect(saveSc.isError).toBeUndefined()
@@ -178,7 +180,7 @@ describe('@browserpilot/server parity features: shortcuts, scheduler, local site
       tabId: tab.tabId,
     })
     expect(runSc.isError).toBeUndefined()
-    expect(await tab.page.evaluate<string>('document.getElementById("out").textContent')).toBe('deleted:1:from-shortcut')
+    expect(await tab.page.evaluate<string>('document.getElementById("out").textContent')).toBe('searched:1:from-shortcut')
 
     // 2. Schedule recurring task (linked to saved shortcut!) & run_now in headless Chrome via Daemon HTTP API
     const dPort = await getFreePort()
@@ -193,8 +195,8 @@ describe('@browserpilot/server parity features: shortcuts, scheduler, local site
           steps: [
             { action: 'navigate', url: baseUrl },
             { action: 'fill', target: '#q', value: 'cron-ok' },
-            { action: 'click', target: '#delete-btn' },
-            { action: 'assert_text', target: '#out', value: 'deleted:1:cron-ok' },
+            { action: 'click', target: '#search-btn' },
+            { action: 'assert_text', target: '#out', value: 'searched:1:cron-ok' },
           ],
         }),
       )
@@ -233,7 +235,7 @@ describe('@browserpilot/server parity features: shortcuts, scheduler, local site
     // 3. Per-site Trust-This-Site approval persistence under strict mode:
     //    First click prompts -> user clicks "Trust This Site" -> second click executes with ZERO prompt!
     process.env.BROWSERPILOT_APPROVAL_MODE = 'strict'
-    const firstClickPromise = executeTool(runtimeCtx, 'browser_click', { target: '#delete-btn', tabId: tab.tabId })
+    const firstClickPromise = executeTool(runtimeCtx, 'browser_click', { target: '#search-btn', tabId: tab.tabId })
     const approvalDeadline = Date.now() + 10_000
     while (Date.now() < approvalDeadline) {
       const ready = await tab.page.evaluate<boolean>(`typeof globalThis.__browserpilotApprovalDecision === 'function'`)
@@ -245,9 +247,15 @@ describe('@browserpilot/server parity features: shortcuts, scheduler, local site
     expect(firstRes.isError).toBeUndefined()
 
     // Second click on same domain MUST succeed immediately without blocking on approval!
-    const secondRes = await executeTool(runtimeCtx, 'browser_click', { target: '#delete-btn', tabId: tab.tabId })
+    const secondRes = await executeTool(runtimeCtx, 'browser_click', { target: '#search-btn', tabId: tab.tabId })
     expect(secondRes.isError).toBeUndefined()
-    expect(await tab.page.evaluate<string>('document.getElementById("out").textContent')).toContain('deleted:3:')
+    expect(await tab.page.evaluate<string>('document.getElementById("out").textContent')).toContain('searched:3:')
+    // Trusting search must never permanently approve a deletion on the same site.
+    const deletion = executeTool(runtimeCtx, 'browser_click', { target: '#delete-btn', tabId: tab.tabId })
+    await expect.poll(() => tab.page.evaluate<boolean>(`!!document.getElementById('__browserpilot_approval_host')`)).toBe(true)
+    await tab.page.evaluate(`globalThis.__browserpilotApprovalDecision?.('deny')`)
+    expect((await deletion).isError).toBe(true)
+    expect(await tab.page.evaluate<string>('document.getElementById("out").textContent')).toContain('searched:3:')
     delete process.env.BROWSERPILOT_APPROVAL_MODE
 
     // 4. MCP browser_find + browser_gif + browser_tabs_context

@@ -7,10 +7,11 @@ export interface PermissionMenuProps {
   lang: ExtensionLanguage
   open: boolean
   currentMode: AgentPermissionMode
+  persistence: 'agent' | 'temporary' | 'failed'
   onSelect: (mode: AgentPermissionMode) => void
 }
 
-function PermissionMenu({ lang, open, currentMode, onSelect }: PermissionMenuProps) {
+function PermissionMenu({ lang, open, currentMode, persistence, onSelect }: PermissionMenuProps) {
   if (!open) return null
   const t = MESSAGES[lang]
   const options: Array<{ mode: AgentPermissionMode; tone: string; title: string; badge: string; desc: string }> = [
@@ -42,6 +43,11 @@ function PermissionMenu({ lang, open, currentMode, onSelect }: PermissionMenuPro
       <div class="perm-menu-head">
         <span>{t.chatPermMenuHeading}</span>
         <kbd class="perm-menu-kbd">ESC</kbd>
+      </div>
+      <div class="perm-menu-scope" role={persistence === 'failed' ? 'alert' : 'note'}>
+        {persistence === 'failed' ? t.chatPermSaveFailed :
+          persistence === 'temporary' ? t.chatPermTemporary : t.chatPermScope}
+        {' '}{lang === 'zh' ? '网页操作确认在设置中单独管理。' : 'Web actions use separate confirmation settings.'}
       </div>
       <div class="perm-menu-list">
         {options.map((opt) => {

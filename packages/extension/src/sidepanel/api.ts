@@ -8,7 +8,7 @@ import type {
   ResolvedBrowserTarget,
   ShortcutStreamEvent,
 } from '@browserpilot/protocol'
-import { readAgentEventStream, readShortcutEventStream } from '@browserpilot/protocol'
+import { isRestrictedUrl, readAgentEventStream, readShortcutEventStream } from '@browserpilot/protocol'
 import { MESSAGES } from '../i18n.js'
 
 export interface DaemonConnectionInfo {
@@ -34,6 +34,14 @@ export async function getDaemonConnection(): Promise<DaemonConnectionInfo | null
 
 export async function getActiveTabContext(): Promise<AgentActiveTabContext | null> {
   return await safeSendMessage<AgentActiveTabContext>({ type: 'browserpilot:get-active-tab-context' })
+}
+
+/** A closed or navigated selection must never fall back to another active tab. */
+export async function getChosenPage(selected: AgentActiveTabContext | null): Promise<AgentActiveTabContext | null> {
+  if (selected?.tabId === undefined || !selected.url) return null
+  const tab = await chrome.tabs.get(selected.tabId).catch(() => null)
+  if (!tab || tab.id !== selected.tabId || tab.url !== selected.url || tab.pendingUrl || isRestrictedUrl(tab.url)) return null
+  return { tabId: tab.id, url: tab.url, title: tab.title }
 }
 
 export class DaemonHttpError extends Error {
@@ -71,7 +79,7 @@ export type PanelRunMode = { kind: 'run' | 'step' } | { kind: 'recheck'; index: 
 
 /** Never resend this request, including when a daemon returns the older JSON response. */
 export async function runPanelShortcut(
-  request: ResolvedBrowserTarget & { name: string; revision?: string; pageDigest?: string; mode: PanelRunMode; demo?: boolean },
+  request: ResolvedBrowserTarget & { name: string; revision?: string; pageDigest?: string; mode: PanelRunMode; demo?: boolean; inputs?: Record<string, string> },
   connection: DaemonConnectionInfo,
   lang: ExtensionLanguage,
   onProgress: (event: Exclude<ShortcutStreamEvent, { type: 'finish' }>) => void,
@@ -115,8 +123,11 @@ export async function fetchDetectedAgents(): Promise<DetectedAgentInfo[]> {
   return res.agents ?? []
 }
 
-export async function cancelAgentRun(runId: string, keepalive = false): Promise<void> {
-  await daemonFetchJson('/api/agent/cancel', { method: 'POST', body: { runId }, keepalive }).catch(() => {})
+export async function cancelAgentRun(runId: string, keepalive = false): Promise<boolean> {
+  const reply = await daemonFetchJson<{ cancelled: boolean }>('/api/agent/cancel', {
+    method: 'POST', body: { runId }, keepalive, signal: AbortSignal.timeout(5000),
+  }).catch(() => null)
+  return reply?.cancelled === true
 }
 
 export async function submitAgentPermission(decision: AgentPermissionDecision): Promise<boolean> {
@@ -136,9 +147,12 @@ export async function streamDaemonChat(
 ): Promise<void> {
   const conn = await getDaemonConnection()
   const t = MESSAGES[lang]
-  if (!conn?.clientId || req.activeTab?.tabId === undefined) throw new Error(t.wfTargetMissing)
+  if (!conn?.clientId || req.activeTab?.tabId === undefined ||
+      (req.clientId && req.clientId !== conn.clientId)) throw new Error(t.wfTargetMissing)
 
-  const res = await fetch(`${conn.httpUrl}/api/agent/chat`, {
+  // Older daemons must reject diagnosis instead of falling back to an unrestricted chat.
+  const endpoint = req.inspectPageDigest ? 'inspect' : 'chat'
+  const res = await fetch(`${conn.httpUrl}/api/agent/${endpoint}`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${conn.token}`,
@@ -151,6 +165,9 @@ export async function streamDaemonChat(
     throw new Error(t.wfUnknown, { cause: err })
   })
   if (!res.ok || !res.body) {
+    if (req.inspectPageDigest && res.status === 404) {
+      throw new Error(lang === 'zh' ? '请先更新本地服务，再使用只读排查。' : 'Update the local service to inspect a page.')
+    }
     let errText = `HTTP ${res.status}`
     try {
       const data = (await res.json()) as { error?: string }

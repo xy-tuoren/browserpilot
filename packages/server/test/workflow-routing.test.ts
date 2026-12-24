@@ -10,10 +10,12 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { launchManagedBrowser, type LaunchedBrowserHandle } from '../src/cli/launch.js'
-import { saveCustomAgentAdapter } from '../src/agent/index.js'
+import { AgentRunner, saveCustomAgentAdapter } from '../src/agent/index.js'
+import { ShortcutCapture } from '../src/agent/shortcut-capture.js'
 import { BrowserPilotDaemon } from '../src/daemon.js'
 import { DaemonClient } from '../src/client.js'
-import { saveShortcut } from '../src/shortcuts-memory.js'
+import { getShortcut, saveShortcut } from '../src/shortcuts-memory.js'
+import { shortcutRevision } from '../src/shortcut-run.js'
 import { addSchedule, executeScheduledTask } from '../src/scheduler.js'
 import { runCli } from './helpers/cli.js'
 
@@ -81,6 +83,53 @@ describe.skipIf(!findTestChrome())('workflows on browsers with overlapping tab I
     })
     return await response.json() as { ok: boolean }
   }
+
+  it('validates a replacement on the selected page without replaying or overwriting the saved flow', async () => {
+    const { host, port, token } = client.config
+    const { clientId, tabId } = targets[0]
+    const tab = await daemon.getManager(clientId).getOrAttachTab(tabId)
+    const { url } = await tab.page.getUrlAndTitle()
+    const pageDigest = createHash('sha256').update(url).digest('hex')
+    const original = await saveShortcut({ name: 'original', steps: [
+      { action: 'navigate', url }, { action: 'fill', target: '#name', value: 'private' },
+      { action: 'assert_visible', target: '#removed' },
+    ] })
+    const copy = (patch = {}) => fetch(`http://${host}:${port}/api/shortcuts/copy`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'original', revision: shortcutRevision(original), newName: 'updated',
+        description: 'Updated', askForValues: true, fromCurrentPage: true,
+        repair: { index: 2, selector: '#name', clientId, tabId, pageDigest, ...patch } }),
+    })
+    expect((await copy({ clientId: targets[1].clientId })).ok).toBe(false)
+    expect((await copy({ selector: '#missing' })).ok).toBe(false)
+    expect((await copy({ selector: 'e1' })).ok).toBe(false)
+    expect(await getShortcut('updated')).toBeNull()
+    const result = await copy()
+    expect(result.status).toBe(200)
+    expect(await result.text()).not.toContain('private')
+    expect((await copy()).status).toBe(409)
+    expect((await getShortcut('updated'))?.steps).toEqual([
+      { action: 'fill', target: '#name', inputName: 'name', expectedOrigin: new URL(url).origin },
+      { action: 'assert_visible', target: '#name', expectedOrigin: new URL(url).origin },
+    ])
+    expect(await getShortcut('original')).toEqual(original)
+    expect(await inputValues()).toEqual(['', ''])
+  })
+
+  it('requires every input before executing a shortcut and binds CLI inputs only on the requested tab', async () => {
+    await saveShortcut({ name: 'ask', steps: [
+      { action: 'fill', target: '#name', value: 'never run on missing input' },
+      { action: 'fill', target: '#name', inputName: 'value' },
+      { action: 'assert_value', target: '#name', inputName: 'value' },
+    ] })
+    expect(await runPanelShortcut({ name: 'ask', ...targets[0] })).toMatchObject({ ok: false })
+    expect(await inputValues()).toEqual(['', ''])
+    const result = await runCli(home, ['shortcut', 'run', 'ask', '--client', targets[0].clientId,
+      '--tab', String(targets[0].tabId), '--inputs', JSON.stringify({ value: 'changed once' })])
+    expect(result.code, result.stderr).toBe(0)
+    expect(await inputValues()).toEqual(['changed once', ''])
+    expect(await fs.readFile(path.join(home, 'shortcuts/ask.json'), 'utf8')).not.toContain('changed once')
+  })
 
   it('edits only the originating browser and leaves the pinned default alone', async () => {
     expect(await runPanelShortcut(targets[0])).toMatchObject({ ok: true })
@@ -383,6 +432,10 @@ describe.skipIf(!findTestChrome())('workflows on browsers with overlapping tab I
     const { host, port, token } = client.config
     const daemonUrl = `http://${host}:${port}`
     const url = new URL(`${daemonUrl}/mcp?clientId=${clientId}&tabId=${tabId}`)
+    const capture = new ShortcutCapture(clientId)
+    const lookup = vi.spyOn(AgentRunner.prototype, 'getShortcutCapture')
+      .mockImplementation(key => key === 'this-turn' ? capture : undefined)
+    url.searchParams.set('capture', 'this-turn')
     try {
       await active.page.navigate((await (await manager.getOrAttachTab(tabId)).page.getUrlAndTitle()).url, { waitUntil: 'load' })
       const transport = mode === 'http'
@@ -395,11 +448,17 @@ describe.skipIf(!findTestChrome())('workflows on browsers with overlapping tab I
       const args = { target: '#name', value: 'bound' }
       const result = await mcp.callTool({ name: 'browser_fill', arguments: args })
       expect(result.isError, JSON.stringify(result.content)).not.toBe(true)
+      // A concurrent caller on the same tab must not contribute to the draft.
+      await client.callTool('browser_wait', { clientId, tabId, selector: '#name', expectedValue: 'bound' })
+      const draft = capture.finish()
+      expect(draft).toMatchObject({ steps: [{ action: 'fill', target: '#name', inputName: 'name' }], checked: false })
+      expect(JSON.stringify(draft)).not.toContain('bound')
       const conflict = mcp.callTool({ name: 'browser_fill', arguments: { ...args, clientId: targets[1].clientId } })
       await expect(conflict).rejects.toThrow(/another browser/)
       expect(await inputValues()).toEqual(['bound', ''])
       expect(await active.locator('#name').inputValue()).toBe('')
     } finally {
+      lookup.mockRestore()
       await mcp.close()
       await manager.closeTab(active.tabId)
     }

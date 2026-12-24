@@ -1,9 +1,13 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { AgentStreamEvent } from '@browserpilot/protocol'
+import { runCli } from './helpers/cli.js'
+import { writeDaemonRuntimeInfo } from '../src/config.js'
 import {
+  AcpAgentClient,
+  AgentRunner,
   BUILTIN_AGENT_ADAPTERS,
   buildContextualPrompt,
   buildJsonlSpawnArgs,
@@ -14,6 +18,7 @@ import {
   resolveExecutable,
   saveCustomAgentAdapter,
 } from '../src/agent/index.js'
+import { resolveTaskTabGroup } from '../src/agent/spawn-args.js'
 import { BrowserPilotDaemon } from '../src/daemon.js'
 import { isAllowedCorsOrigin } from '../src/http-utils.js'
 import { startMcpHttpServer } from '../src/mcp.js'
@@ -332,6 +337,38 @@ process.stdout.write(prompt.includes('remembered_selector') ? 'HAS_MEMORY' : 'NO
     expect(body).toContain('browserpilot')
   })
 
+  it('retires idle ACP processes with reused IDs and preserves a live pending turn', async () => {
+    const runner = new AgentRunner(() => ({
+      daemonHttpUrl: baseUrl, mcpHttpUrl: baseUrl + '/mcp', daemonToken: token,
+    }))
+    const started = vi.spyOn(AcpAgentClient.prototype, 'start')
+    const clients = () => started.mock.contexts.filter((item): item is AcpAgentClient => item instanceof AcpAgentClient)
+    const ask = (prompt: string, runId?: string) => runner.runChat({
+      prompt, runId, agentId: 'test-acp', permissionMode: 'ask', includePageContext: false,
+    }, () => {})
+    try {
+      expect((await ask('First')).ok).toBe(true)
+      expect((await ask('Next')).ok).toBe(true)
+      expect(clients()[0].isAlive).toBe(false)
+      let ready!: () => void
+      const waiting = new Promise<void>(resolve => { ready = resolve })
+      const original = runner.runChat({
+        prompt: 'NEED_PERM', runId: 'keep-me', agentId: 'test-acp', permissionMode: 'ask',
+        sessionId: 'acp_sess_1', includePageContext: false,
+      }, ev => { if (ev.type === 'permission') ready() })
+      await waiting
+      expect(await ask('Conflicting session')).toMatchObject({ ok: false, error: expect.stringContaining('already running') })
+      expect(clients()[1].isAlive).toBe(true)
+      expect(clients()[2].isAlive).toBe(false)
+      expect(runner.cancelRun('keep-me')).toBe(true)
+      expect((await original).ok).toBe(false)
+    } finally {
+      await runner.dispose()
+      await Promise.all(clients().map(client => client.close()))
+      started.mockRestore()
+    }
+  })
+
   it('lists detected agents, streams ACP turns with live session reuse, MCP injection, and interactive permission approval', async () => {
     const agents = await listDetectedAgents()
     expect(agents.some((a) => a.id === 'test-acp' && a.available)).toBe(true)
@@ -418,6 +455,25 @@ process.stdout.write(prompt.includes('remembered_selector') ? 'HAS_MEMORY' : 'NO
     const evs4 = await collectSseEvents(res4)
     const delta4 = evs4.filter((e) => e.type === 'delta').map((e) => e.text).join('')
     expect(delta4).toContain('LOADED=persisted_acp_99')
+  })
+
+  it('reports and denies an unattended CLI permission immediately, even if stdin contains an answer', async () => {
+    await writeDaemonRuntimeInfo(daemon.getConfig())
+    const result = await runCli(tempHome, ['ask', 'NEED_PERM', '--agent', 'test-acp',
+      '--permission-mode', 'ask', '--json', '--lang', 'en'], 3500, undefined, '1\n')
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      status: 'rejected', reason: 'permission_required', next: 'interactive', text: 'PERM:reject_once',
+    })
+    expect(result.stderr).toMatch(/permission.*interactive/i)
+    expect(result.stderr).not.toContain('/tmp/a.txt')
+  })
+
+  it('does not turn a task prompt into a tab group name', () => {
+    const req = { prompt: '查看最近的订单并核对金额', activeTab: { tabId: 9, title: 'Dashboard' } }
+    expect(resolveTaskTabGroup(req)).toBeUndefined()
+    expect(resolveTaskTabGroup({ ...req, tabGroup: '  ' })).toBeUndefined()
+    expect(resolveTaskTabGroup({ ...req, tabGroup: '  Orders  ' })).toBe('Orders')
   })
 
   it('injects active tab context & local Site Memory into Stdio agents and supports scheduled agentPrompt runs', async () => {

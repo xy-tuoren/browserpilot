@@ -2,8 +2,9 @@ import { createRequire } from 'node:module'
 import util from 'node:util'
 import vm from 'node:vm'
 import {
-  DEFAULT_TAB_GROUP_TITLE,
-  type SessionInfo,
+  type BookmarkBatchItemInput,
+  type BookmarkBatchResult,
+  type BookmarkNode,
   type TabGroupColor,
   type TabInfo,
 } from '@browserpilot/protocol'
@@ -171,7 +172,6 @@ export interface SessionExecOptions {
 export interface SessionSandboxHost {
   readonly transport: CDPTransport
   getOrCreateSession(id: string): SandboxSessionRecord
-  updateSession(id: string, options: { tabGroup?: string; tabGroupColor?: TabGroupColor }): SessionInfo
   resolveActiveTab(options?: { tabId?: number; sessionId?: string; tabGroup?: string; tabGroupColor?: TabGroupColor }): Promise<BrowserPilotTab>
   getTrackedTab(tabId: number): BrowserPilotTab | undefined
   listTabs(): Promise<TabInfo[]>
@@ -206,12 +206,6 @@ export async function executeInSessionSandbox(
     const sandboxMode: ExecSandboxMode =
       options.sandboxMode ?? (process.env.BROWSERPILOT_SANDBOX_MODE === 'restricted' ? 'restricted' : 'standard')
     const sess = host.getOrCreateSession(sessionId)
-    if (options.tabGroup?.trim() && options.tabGroup.trim() !== DEFAULT_TAB_GROUP_TITLE) {
-      host.updateSession(sessionId, {
-        tabGroup: options.tabGroup,
-        tabGroupColor: options.tabGroupColor,
-      })
-    }
 
     const logs: string[] = []
     const captureLog = (...args: unknown[]) => {
@@ -240,7 +234,10 @@ export async function executeInSessionSandbox(
     const getTab = async (tabOrId?: BrowserPilotTab | number): Promise<BrowserPilotTab> => {
       if (tabOrId instanceof BrowserPilotTab) return await trackTab(tabOrId)
       controlFor(tabOrId)?.throwIfAborted()
-      return await trackTab(await host.resolveActiveTab({ tabId: tabOrId ?? options.tabId, sessionId }))
+      return await trackTab(await host.resolveActiveTab({
+        tabId: tabOrId ?? options.tabId, sessionId,
+        tabGroup: options.tabGroup, tabGroupColor: options.tabGroupColor,
+      }))
     }
 
     // Track initial error cursor on current tab (if any)
@@ -285,8 +282,8 @@ export async function executeInSessionSandbox(
             url: url ?? 'about:blank',
             active,
             noGroup,
-            tabGroup: noGroup ? undefined : (opts?.tabGroup ?? sess.tabGroup),
-            tabGroupColor: noGroup ? undefined : (opts?.tabGroupColor ?? sess.tabGroupColor),
+            tabGroup: noGroup ? undefined : (opts?.tabGroup ?? options.tabGroup),
+            tabGroupColor: noGroup ? undefined : (opts?.tabGroupColor ?? (opts?.tabGroup ? undefined : options.tabGroupColor)),
             sessionId,
           })
           sess.activeTabId = t.tabId
@@ -730,6 +727,51 @@ export async function executeInSessionSandbox(
           (await getTab(opts?.tab)).trace.stop(opts),
         status: async (tab?: BrowserPilotTab) => (await getTab(tab)).trace.getStatus(),
       },
+      bookmarks: (() => {
+        const rpc = async <T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> => {
+          const transport = host.transport as { rpc?: (m: string, p?: Record<string, unknown>) => Promise<T> }
+          if (typeof transport.rpc !== 'function') {
+            throw new Error(
+              'Chrome bookmarks require the BrowserPilot Chrome extension (not available in standalone Direct CDP mode).',
+            )
+          }
+          return await transport.rpc(method, params)
+        }
+        return {
+          tree: (opts?: { parentId?: string; folderPath?: string; maxDepth?: number; foldersOnly?: boolean }) =>
+            rpc<{ roots: BookmarkNode[]; totalFolders: number; totalBookmarks: number }>('bookmarks.tree', opts ?? {}),
+          search: (queryOrOpts: string | { query?: string; url?: string; title?: string; limit?: number }) =>
+            rpc<{ matches: BookmarkNode[]; total: number }>(
+              'bookmarks.search',
+              typeof queryOrOpts === 'string' ? { query: queryOrOpts } : queryOrOpts,
+            ),
+          create: (opts: {
+            title: string
+            url?: string
+            parentId?: string
+            folderPath?: string
+            index?: number
+            ensureFolder?: boolean
+            skipDuplicates?: boolean
+            dedupeScope?: 'global' | 'folder'
+          }) => rpc<{ node?: BookmarkNode; created?: boolean; skipped?: boolean; existingId?: string; existingPath?: string; createdFolders: BookmarkNode[] }>('bookmarks.create', opts),
+          createFolder: (title: string, opts?: { parentId?: string; folderPath?: string; index?: number; ensureFolder?: boolean }) =>
+            rpc<{ node: BookmarkNode; created: boolean; createdFolders: BookmarkNode[] }>('bookmarks.create', {
+              ...(opts ?? {}),
+              title,
+            }),
+          batchCreate: (
+            items: BookmarkBatchItemInput[],
+            opts?: { parentId?: string; folderPath?: string; ensureFolder?: boolean; skipDuplicates?: boolean; dedupeScope?: 'global' | 'folder' },
+          ) => rpc<BookmarkBatchResult>('bookmarks.batchCreate', { ...(opts ?? {}), items }),
+          update: (id: string, changes: { title?: string; url?: string }) =>
+            rpc<{ node: BookmarkNode }>('bookmarks.update', { id, ...changes }),
+          move: (id: string, destination: { parentId?: string; folderPath?: string; index?: number; ensureFolder?: boolean }) =>
+            rpc<{ node: BookmarkNode; createdFolders: BookmarkNode[] }>('bookmarks.move', { id, ...destination }),
+          remove: (id: string, opts?: { recursive?: boolean }) =>
+            rpc<{ removed: boolean; id: string; recursive: boolean }>('bookmarks.remove', { id, ...(opts ?? {}) }),
+        }
+      })(),
       createDemoVideo,
     }
 

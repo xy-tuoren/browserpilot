@@ -22,6 +22,7 @@ import {
   type TabGroupColor,
 } from '@browserpilot/protocol'
 import { AgentRunner } from './agent/index.js'
+import { openInspection } from './agent/inspection.js'
 import { loadOrCreateDaemonConfig, writeDaemonRuntimeInfo, type DaemonConfigFile } from './config.js'
 import { handleExtendedDaemonRoutes } from './daemon-routes.js'
 import { DemoSessions } from './demo-sessions.js'
@@ -79,6 +80,7 @@ export class BrowserPilotDaemon {
   private mcpHandler: MountedMcpHttpHandler | null = null
   private browserOnlyMcpHandler: MountedMcpHttpHandler | null = null
   private browserOnlyToken = ''
+  private inspections = new Map<string, Awaited<ReturnType<typeof openInspection>>>()
   private browserOnlyManagers = new Map<SessionManager, { manager: SessionManager; unsubscribe: () => void }>()
 
   async start(options: DaemonOptions = {}): Promise<DaemonConfigFile> {
@@ -149,12 +151,12 @@ export class BrowserPilotDaemon {
     this.httpServer = server
     this.wss = wss
     this.mcpHandler = createMountedMcpHttpHandler({
-      callTool: (name, args, meta) => executeTool(this.createToolContext('full', meta?.defaultTabGroup), name, args),
+      callTool: (name, args, meta) => executeTool({ ...this.createToolContext('full', meta?.defaultTabGroup, meta?.captureId), call: meta }, name, args),
       maxBodyBytes: this.maxBodyBytes,
     })
     this.browserOnlyMcpHandler = createMountedMcpHttpHandler({
       advertisedTools: resolveMcpToolDefinitions({}, 'browser-only'),
-      callTool: (name, args, meta) => executeTool(this.createToolContext('browser-only', meta?.defaultTabGroup), name, args),
+      callTool: (name, args, meta) => executeTool({ ...this.createToolContext('browser-only', meta?.defaultTabGroup, meta?.captureId), call: meta }, name, args),
       maxBodyBytes: this.maxBodyBytes,
     })
     this.agentRunner = new AgentRunner((allowLocalTools = false) => {
@@ -165,6 +167,14 @@ export class BrowserPilotDaemon {
         daemonToken: allowLocalTools ? c.token : this.browserOnlyToken,
         mcpHttpUrl: `${base}/mcp`,
       }
+    }, async req => {
+      const inspection = await openInspection(req, this.createToolContext('browser-only'), this.maxBodyBytes)
+      const { token } = inspection
+      this.inspections.set(token, inspection)
+      return { token, close: async () => {
+        this.inspections.delete(token)
+        await inspection.close()
+      } }
     })
 
     if (options.persistRuntime !== false) {
@@ -565,8 +575,10 @@ export class BrowserPilotDaemon {
   createToolContext(
     accessPolicy: ToolRuntimeContext['accessPolicy'] = 'full',
     defaultTabGroup?: string,
+    captureId?: string,
   ): ToolRuntimeContext {
     return {
+      shortcutCapture: this.agentRunner?.getShortcutCapture(captureId),
       accessPolicy,
       defaultClientId: this.primaryClientId ?? undefined,
       resolveClientId: (selector) => this.resolveBackend(selector).info.clientId,
@@ -618,10 +630,20 @@ export class BrowserPilotDaemon {
 
     const auth = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim()
     const queryToken = url.searchParams.get('token')?.trim() || ''
+    const inspection = this.inspections.get(auth) ?? this.inspections.get(queryToken)
+    if (inspection) {
+      if (url.pathname === '/mcp') return inspection.mcp.handleRequest(req, res)
+      if (method === 'GET' && url.pathname === '/api/health') {
+        return this.sendJson(res, 200, { ok: true, version: BROWSERPILOT_VERSION })
+      }
+      if (method !== 'POST' || url.pathname !== '/api/tool') {
+        return this.sendJson(res, 403, { error: 'Only page inspection is available during diagnosis.' })
+      }
+    }
     const fullAccess = !cfg.token || auth === cfg.token || queryToken === cfg.token
     const browserOnly = !fullAccess && Boolean(this.browserOnlyToken) &&
       (auth === this.browserOnlyToken || queryToken === this.browserOnlyToken)
-    if (!fullAccess && !browserOnly) {
+    if (!inspection && !fullAccess && !browserOnly) {
       this.sendJson(res, 401, { error: 'Unauthorized' })
       return
     }
@@ -641,6 +663,11 @@ export class BrowserPilotDaemon {
     }
 
     try {
+      if (inspection) {
+        const body = await this.readJsonBody(req)
+        const args = body.args && typeof body.args === 'object' ? body.args as Record<string, unknown> : {}
+        return this.sendJson(res, 200, await inspection.callTool(String(body.name), args))
+      }
       if (method === 'GET' && url.pathname === '/api/health') {
         this.sendJson(res, 200, {
           ok: true,
@@ -722,7 +749,8 @@ export class BrowserPilotDaemon {
 
       if (method === 'POST' && (url.pathname === '/api/tool' || url.pathname === '/api/tool/batch')) {
         const body = await this.readJsonBody(req)
-        const ctx = this.createToolContext(browserOnly ? 'browser-only' : 'full')
+        const ctx = this.createToolContext(browserOnly ? 'browser-only' : 'full', undefined,
+          typeof body.captureId === 'string' ? body.captureId : undefined)
         if (url.pathname === '/api/tool/batch') {
           if (body.name !== 'browser_batch') throw new HttpRequestError(400, 'Expected a browser_batch request.')
           if (typeof (body.args as { operationId?: unknown })?.operationId !== 'string') {
@@ -734,12 +762,27 @@ export class BrowserPilotDaemon {
           }
           if (typeof body.batchAttempt === 'string' && /^[a-f0-9-]{36}$/.test(body.batchAttempt)) ctx.batchAttempt = body.batchAttempt
         }
+        const request = new AbortController()
+        res.once('close', () => { if (!res.writableEnded) request.abort() })
+        if (res.destroyed) request.abort()
+        ctx.call = {
+          signal: request.signal,
+          source: body.source === 'cli' || body.source === 'mcp' ? body.source : undefined,
+          deadline: typeof body.deadline === 'number' && Number.isSafeInteger(body.deadline) ? body.deadline : undefined,
+          onApproval: body.progress === true ? notice => {
+            if (res.destroyed || res.writableEnded) return
+            if (!res.headersSent) res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' })
+            res.write(JSON.stringify(notice) + '\n')
+          } : undefined,
+        }
         const result = await executeTool(
           ctx,
           String(body.name),
           (body.args as Record<string, unknown>) ?? {},
         )
-        this.sendJson(res, 200, result)
+        if (res.destroyed) return
+        if (res.headersSent) res.end(JSON.stringify(result))
+        else this.sendJson(res, 200, result)
         return
       }
 
@@ -821,6 +864,7 @@ export class BrowserPilotDaemon {
 
       this.sendJson(res, 404, { error: `Unknown endpoint ${method} ${url.pathname}` })
     } catch (err) {
+      if (res.headersSent || res.destroyed) { res.destroy(); return }
       const status = err instanceof HttpRequestError ? err.statusCode : 500
       this.sendJson(res, status, { error: err instanceof Error ? err.message : String(err) })
     }
@@ -857,6 +901,8 @@ export class BrowserPilotDaemon {
       this.browserOnlyMcpHandler = null
     }
     this.browserOnlyToken = ''
+    await Promise.allSettled([...this.inspections.values()].map(session => session.close()))
+    this.inspections.clear()
     for (const source of this.browserOnlyManagers.keys()) this.disposeBrowserOnlyManager(source)
     for (const b of this.backends.values()) {
       b.manager.dispose()

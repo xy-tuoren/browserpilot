@@ -25,13 +25,13 @@ describe('checking a saved flow from the side panel', () => {
     if (event.type === 'finish') sink.close()
   }
   const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!
-  const content = () => document.getElementById('wf-shortcuts-list')!.textContent
+  const content = () => document.getElementById('task-current')!.textContent || document.getElementById('wf-shortcuts-list')!.textContent
 
   beforeEach(async () => {
     win = new Window()
     vi.stubGlobal('window', win)
     vi.stubGlobal('document', win.document)
-    document.body.innerHTML = '<div id="wf-shortcuts-list"></div><div id="wf-run-strip"></div><div id="wf-history"></div>'
+    document.body.innerHTML = '<div id="wf-shortcuts-list"></div><div id="wf-run-strip"></div><div id="task-current"></div><div id="wf-history"></div>'
     starts.length = controls.length = 0
     connection = { httpUrl: 'http://127.0.0.1:1234', token: 'test', clientId: 'ext_a' }
     tab = { tabId: 7, url: 'https://orders.example.test/list?token=private-query', title: '订单后台' }
@@ -45,6 +45,14 @@ describe('checking a saved flow from the side panel', () => {
       if (url.endsWith('/api/shortcuts/control')) {
         controls.push(body)
         return Response.json({ ok: true })
+      }
+      if (url.endsWith('/api/shortcuts/recheck')) {
+        starts.push(body)
+        return new Response(new ReadableStream({ start(c) {
+          sink = c
+          send({ type: 'start', runId: 'checked', actions: ['assert_text'] })
+          send({ type: 'finish', runId: 'checked', status: 'done', completed: 1 })
+        } }), { headers: { 'Content-Type': 'text/event-stream' } })
       }
       if (!url.endsWith('/api/shortcuts/run')) throw new Error('Unexpected request ' + url)
       starts.push(body)
@@ -85,6 +93,8 @@ describe('checking a saved flow from the side panel', () => {
     expect(document.body.innerHTML).not.toMatch(/private-/)
     await panel.refreshShortcuts()
     expect(content()).toContain('第 3 步')
+    expect(document.querySelectorAll('#wf-history .flow-history-row')).toHaveLength(0)
+    button('.task-back').click()
     expect(document.getElementById('wf-history')?.textContent).toContain('核对待处理订单')
   })
 
@@ -123,13 +133,13 @@ describe('checking a saved flow from the side panel', () => {
     expect(starts).toHaveLength(1)
     tab = { ...tab, url: tab.url + '2' }
     button('.flow-confirm-run').click()
-    await vi.waitFor(() => expect(content()).toContain('目标页面'))
+    await vi.waitFor(() => expect(document.querySelector('.flow-task .flow-note.is-error')?.textContent).toContain('目标页面'))
     expect(starts).toHaveLength(1)
     tab = { ...tab, url: tab.url.slice(0, -1) }
     connection = { ...connection, clientId: 'ext_b' }
     button('.flow-retry').click()
     button('.flow-confirm-run').click()
-    await vi.waitFor(() => expect(content()).toContain('目标页面'))
+    await vi.waitFor(() => expect(document.querySelector('.flow-task .flow-note.is-error')?.textContent).toContain('目标页面'))
     expect(starts).toHaveLength(1)
     connection = { ...connection, clientId: 'ext_a' }
     button('.flow-retry').click()
@@ -178,6 +188,22 @@ describe('checking a saved flow from the side panel', () => {
     expect(content()).toContain('核对待处理订单')
   })
 
+  it('groups a recheck with its original task even if an older worker update arrives late', async () => {
+    button('.wf-run-sc').click()
+    await vi.waitFor(() => expect(content()).toContain('1 / 3'))
+    send({ type: 'finish', status: 'failed', reason: 'assertion', completed: 2 })
+    await vi.waitFor(() => expect(button('.flow-recheck')).toBeTruthy())
+    button('.flow-recheck').click()
+    await vi.waitFor(() => expect(content()).toContain('仅复查第 3 步'))
+    panel.flows.setActivities([], 1, [{
+      source: 'flow', runId: 'r', status: 'failed', action: 'shortcuts', startedAt: 123, finishedAt: 125,
+    }])
+    button('.task-back').click()
+    expect(document.querySelectorAll('.flow-history-row')).toHaveLength(1)
+    expect(button('.flow-history-row.is-done')).toBeTruthy()
+    expect(starts).toHaveLength(2)
+  })
+
   it('opens earlier results from Activity without replaying them and supports clearing them', async () => {
     button('.wf-run-sc').click()
     await vi.waitFor(() => expect(content()).toContain('1 / 3'))
@@ -188,8 +214,9 @@ describe('checking a saved flow from the side panel', () => {
     button('#wf-history .flow-history-row').click()
     expect(content()).toContain('第 2 步')
     expect(starts).toHaveLength(1)
+    button('.task-back').click()
     button('#wf-history .flow-clear-history').click()
-    expect(document.getElementById('wf-history')?.textContent).toBe('')
+    expect(document.getElementById('wf-history')?.textContent).toContain('还没有任务')
     expect(content()).not.toContain('第 2 步')
   })
 
@@ -284,14 +311,15 @@ describe('checking a saved flow from the side panel', () => {
 
   it('keeps the final result reachable after leaving Flows and clears it when opened', async () => {
     const show = vi.fn()
-    panel.flows.show = show
+    panel.flows.showTask = show
     button('.wf-run-sc').click()
     await vi.waitFor(() => expect(content()).toContain('1 / 3'))
     send({ type: 'finish', status: 'failed', completed: 1, reason: 'timeout' })
     await vi.waitFor(() => expect(content()).toContain('等待超时'))
     expect(document.getElementById('wf-run-strip')?.textContent).toContain('未通过')
-    button('#wf-run-strip button').click()
     expect(show).toHaveBeenCalledOnce()
+    button('#wf-run-strip button').click()
+    expect(show).toHaveBeenCalledTimes(2)
     expect(document.getElementById('wf-run-strip')?.textContent).toBe('')
     expect(starts).toHaveLength(1)
   })
@@ -357,7 +385,7 @@ describe('checking a saved flow from the side panel', () => {
     expect(content()).not.toContain('待处理 4 笔')
   })
 
-  it('runs a local example from an empty chat without an agent and remembers only a verified full pass', async () => {
+  it('keeps the local example in Flows only, including without an agent and after a verified full pass', async () => {
     vi.stubGlobal('localStorage', win.localStorage)
     document.body.insertAdjacentHTML('beforeend', '<div id="chat-messages"></div><div id="chat-banner"></div><button id="chat-send"></button>')
     const chat = new SidePanelChatController(panel.flows)
@@ -365,7 +393,7 @@ describe('checking a saved flow from the side panel', () => {
     chat.onStateChanged('zh', true)
     await chat.loadAgentsAndShortcuts(true)
     const show = vi.fn()
-    panel.flows.show = show
+    panel.flows.showTask = show
     const fetchOther = globalThis.fetch
     const requests: string[] = []
     const demoTab = { tabId: 8, title: '示例', url: 'http://127.0.0.1:7074/orders/private-path' }
@@ -393,14 +421,15 @@ describe('checking a saved flow from the side panel', () => {
         },
       }), { headers: { 'Content-Type': 'text/event-stream' } })
     })
-    expect(button('.chat-open-demo')?.textContent).toContain('运行本地示例')
+    expect(button('.wf-open-demo')?.textContent).toContain('运行本地示例')
+    expect(document.querySelector('#chat-messages')?.textContent).not.toMatch(/松屿商店|运行本地示例|虚构订单/)
     expect(document.querySelector('.quick-chip')).toBeNull()
-    expect(document.querySelector('#chat-messages')?.textContent).toContain('无需 Agent')
+    expect(document.querySelector('#chat-messages')?.textContent).toContain('未检测到本地 Agent')
     panel.flows.setPaused(true)
-    expect(button('.chat-open-demo').disabled).toBe(true)
+    expect(button('.wf-open-demo').disabled).toBe(true)
     panel.flows.setPaused(false)
-    button('.chat-open-demo').click()
-    button('.chat-open-demo').click()
+    button('.wf-open-demo').click()
+    button('.wf-open-demo').click()
     await vi.waitFor(() => expect(content()).toContain('1 / 3'))
     expect(button('#chat-send').disabled).toBe(true)
     expect(requests).toEqual(['/api/demo/open', '/api/demo/run'])
@@ -412,7 +441,7 @@ describe('checking a saved flow from the side panel', () => {
     send({ type: 'finish', status: 'done', completed: 3 })
     await vi.waitFor(() => expect(content()).toContain('模拟角标出错'))
     expect(button('#chat-send').disabled).toBe(false)
-    expect(localStorage.getItem('bp_demo_verified_v1')).toBe('1')
+    expect(localStorage.getItem('bp_demo_verified_v1')).toBeNull()
     expect(document.body.innerHTML).not.toContain('private-path')
     expect(document.querySelector('.chat-open-demo')).toBeNull()
     expect(document.querySelector('#chat-messages')?.textContent).toContain('录制')
@@ -446,15 +475,17 @@ describe('checking a saved flow from the side panel', () => {
     await vi.waitFor(() => expect(seen.filter((v) => v.endsWith(':reconnect'))).toHaveLength(1))
     chat.onStateChanged('zh', true)
     expect(button('.welcome-reconnect')).toBeNull()
-    button('.chat-open-demo').click()
-    await vi.waitFor(() => expect(document.querySelector('.chat-welcome')?.textContent).toContain('更新 BrowserPilot'))
+    button('.wf-open-demo').click()
+    await vi.waitFor(() => expect(content()).toContain('更新 BrowserPilot'))
+    expect(document.querySelector('.chat-welcome')?.textContent).not.toContain('更新 BrowserPilot')
     expect(requests).toHaveLength(1)
     expect(starts).toEqual([])
     expect(panel.flows.busy).toBe(false)
-    expect(button('.chat-open-demo').disabled).toBe(false)
+    expect(button('.wf-open-demo').disabled).toBe(false)
     chat.onStateChanged('en', true)
-    expect(document.querySelector('.chat-welcome')?.textContent).toContain('Update BrowserPilot')
-    expect(document.querySelector('.chat-welcome')?.textContent).not.toContain('请更新')
+    expect(content()).toContain('Update BrowserPilot')
+    expect(content()).not.toContain('请更新')
+    expect(document.querySelector('.chat-welcome')?.textContent).not.toContain('Update BrowserPilot')
   })
 
   it('refuses an unverified local demo tab, and never treats a JSON response as proof of a pass', async () => {
@@ -534,7 +565,15 @@ describe('checking a saved flow from the side panel', () => {
     expect(input.value).toBe('帮我检查订单')
     expect(document.querySelector('#chat-banner')?.textContent).toBe('')
     expect(document.querySelectorAll('.quick-chip')).toHaveLength(3)
+    expect(document.querySelector('.chat-welcome h2')?.textContent).toBe('想在这个网页做什么？')
+    expect(document.querySelector('.chat-welcome')?.textContent).not.toMatch(/松屿商店|运行本地示例|虚构订单/)
     expect(agentCalls).toEqual([])
+    input.value = '/missing-flow'
+    button('#chat-send').click()
+    await vi.waitFor(() => expect(document.querySelector('#chat-banner')?.textContent).toContain('未找到这条快捷流'))
+    expect(input.value).toBe('/missing-flow')
+    expect(agentCalls).toEqual([])
+    input.value = '帮我检查订单'
     button('#chat-send').click()
     await vi.waitFor(() => expect(agentCalls).toEqual(['帮我检查订单']))
     expect(input.value).toBe('')
@@ -568,7 +607,7 @@ describe('checking a saved flow from the side panel', () => {
     resolveOld(Response.json({ agents: [{ id: 'old', name: 'Old', available: true, protocol: 'acp' }] }))
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(document.querySelector('.quick-chip')).toBeNull()
-    expect(button('.chat-open-demo').disabled).toBe(false)
+    expect(button('.wf-open-demo').disabled).toBe(false)
     chat.sendPromptText('/orders')
     await vi.waitFor(() => expect(content()).toContain('1 / 3'))
     send({ type: 'finish', status: 'done', completed: 3 })

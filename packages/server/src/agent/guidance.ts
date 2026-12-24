@@ -6,5 +6,6 @@ export const BROWSER_ONLY_GUIDANCE = [
   '[BrowserPilot browser-only access]',
   'Use browser_snapshot or browser_find and pin the returned clientId and tabId. For a new page request returnSnapshot:true on browser_open_tab or browser_navigate.',
   BATCH_GUIDANCE,
+  'When the user asks to save a reusable shortcut/flow, call browser_shortcuts(action: "save", name, description) after completing the steps (omit steps to save this turn’s captured steps, or pass explicit declarative steps).',
   'Arbitrary host JavaScript (browser_exec), raw CDP, local file access and saved workflow execution are unavailable.',
 ].join('\n')

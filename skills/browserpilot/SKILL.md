@@ -39,17 +39,22 @@ JSON
 
 ### Tool details
 
-1. **Discover the intended tab and frame**
+1. **Discover the intended tab, bookmarks, and frame**
    ```bash
    browserpilot tabs
    browserpilot tabs read-all --mode summary
+   browserpilot bookmarks tree --folders-only
+   browserpilot bookmarks batch - --folder "设计与内容/动效" --json <<'JSON'
+   [{"title":"Codrops","url":"https://tympanus.net/codrops/"}]
+   JSON
    browserpilot frames --tab <id>
-   browserpilot open https://example.com --tab-group "Checkout QA"
+   browserpilot open https://example.com
    browserpilot open https://example.com --background --no-group --snapshot --json
    browserpilot activate <tabId>   # or: browserpilot activate --url github.com
    ```
    - Always pass `--tab <id>` (or `tabId` in MCP) when multiple tabs are open so you never act on the wrong tab.
-   - **Silent background queries vs visible task groups**: for read-only lookups where you don't want to steal focus or flash Chrome Tab Groups, pass `--background --no-group` (MCP: `background: true, noGroup: true`) and `--json` for strict machine-readable output (`{"tabId", "url", "title"}`). When the user should watch or take over (`handoff`), pass a short task label via `--tab-group "<简短任务名>"` (4–10 Chinese chars or 2–4 English words, e.g. `"调试8787看板"`, `"Login Debug"`) on your first command (`snapshot`, `open`, `exec`, `find`, or `session new`), or `tabGroup` in MCP.
+   - **Native Chrome Bookmarks**: use `browser_bookmarks` (CLI: `browserpilot bookmarks tree|search|add|mkdir|batch|update|move|remove`, sandbox: `bookmarks.*`) to inspect folders, search, and batch-save bookmarks directly into Chrome's live synced Bookmarks (with duplicate skipping and `ensureFolder` auto-folder creation) — never try to attach to `chrome://bookmarks` or edit `AccountBookmarks` files directly.
+   - **Tab groups**. Reuse an existing tab when appropriate. Leave `tabGroup` unset by default. BrowserPilot groups new tabs together per window and preserves existing groups. Use `--tab-group "<name>"` on `open` or `session new` only when the user requests a separate group. Only organize existing tabs on request. For silent lookups use `--background --no-group --json` (MCP `background: true, noGroup: true`).
    - Use `browserpilot activate <tabId>` (alias `focus`) or `tabs.activate(tabOrId)` in `exec` to bring a background tab to the foreground when needed, and `browser_tabs_context` (`tabs read-all`) / `tabs organize` to synthesize or organize multiple tabs.
 2. **Perceive the page before acting**:
    ```bash
@@ -60,7 +65,7 @@ JSON
    browserpilot labeled-screenshot ./som.png --tab <id>
    ```
    - `browser_find` / `browserpilot find "<query>"` locates elements by English or Chinese natural-language description across DOM, open Shadow DOM, and iframes, returning live clickable `[eN]` refs without pulling a full snapshot.
-   - `snapshot -i` (`interactiveOnly: true`) returns **only interactive controls** (`[e1]`, `[e2]`...) and their enclosing landmarks (~70% fewer tokens); add `--viewport` (`viewportOnly: true`) on massive 10k-DOM admin tables or long articles to cut snapshot tokens by **87%–98.7%**.
+   - `snapshot -i` (`interactiveOnly: true`) keeps interactive controls and their enclosing landmarks. Use `--viewport` (`viewportOnly: true`) to reduce context on large pages. On the local 11,000-node table this returned about 242 tokens compared with 20,517 for the full snapshot.
    - `browser_snapshot` enforces a soft `maxChars` budget (`32000` by default; `0` disables) so huge pages never blow up context windows; `scope` pierces open Shadow DOM, falls back to ARIA landmarks (`main`/`nav`/`dialog`), and prints an actionable hint (`--scope "[role=dialog]"`) if a scoped snapshot is empty while a visible Portal dialog/modal is open outside the scope.
    - `snapshot` (without `-i`) includes headings and static text; repeated calls return concise diffs by default (pass `--full` / `showDiffSinceLastCall: false` to force full output).
    - Use `labeled-screenshot` (Set-of-Mark overlays) when spatial layout or icon-only buttons matter.
@@ -107,7 +112,7 @@ JSON
 > **Important:** BrowserPilot is **100% pure CDP** — use the built-in sandbox helpers (`locator()`, `frameLocator()`, `route()`, `waitForFileChooser()`, `trace`, `t.page.*`, `mouse`, `keyboard`, `onResponse`) rather than importing Playwright.
 
 ```bash
-SID=$(browserpilot session new --tab-group work)
+SID=$(browserpilot session new)
 browserpilot exec -s "$SID" --trace ./run-trace.html - <<'JS'
   const t = await tabs.open("http://localhost:3000", { background: true, noGroup: true });
   state.tab = t;
@@ -125,9 +130,12 @@ JS
 - **Clean stdout**: on successful `exec`, noisy page console/CSP errors are deduplicated and collapsed into a single summary line by default; pass `--verbose-errors` (or `--console`, MCP `verboseErrors: true`) to print the deduplicated error list (each truncated to ≤ 240 chars with `(×N)` counts).
 - **Direct JS functions**: `evaluate(fnOrExpr, ...args)` and `tab.page.evaluate(fnOrExpr, ...args)` accept direct functions as well as string expressions — no multi-layer quote escaping required. `tabs.close(tabOrId)` and `tabs.activate(tabOrId)` accept either a tab object from `tabs.open()` or a numeric `tabId`.
 
-Available sandbox globals: `state`, `tabs` (`list`, `open`, `use`, `activate`, `current`, `close`, `readAll`, `group`, `ungroup`, `organize`), `navigate`, `locator`, `frameLocator`, `find`, `click`, `dblclick`, `rightClick`, `hover`, `fill`, `type`, `pressKey`, `check`, `uncheck`, `selectOption`, `uploadFiles`, `waitForFileChooser`, `route`, `unroute`, `scroll`, `scrollUntil`, `drag`, `tap`, `swipe`, `touch`, `mouseStroke`, `mouse`, `keyboard`, `fillForm`, `handoff`, `evaluate`, `getLocatorString`, `listFrames`, `snapshot`, `screenshot` (`grid`, `zoom`), `pdf`, `screenshotWithLabels`, `cleanHTML`, `markdown`, `inspect`, `clipboard`, `addInitScript`, `removeInitScript`, `grantPermissions`, `emulate`, `getLatestLogs`, `getNetwork`, `onRequest`, `onResponse`, `getStyles`, `getReactInfo`, `waitForPageLoad`, `waitForSelector` (`state`), `waitForText` (`gone`), `waitForUrl`, `waitForResponse`, `waitForFunction`, `waitForPopup`, `getDebugger`, `getLiveEditor`, `getRecorder`, `gif`, `getPerformance`, `downloads`, `actionRecorder`, `trace`, `cdp`, `sleep`, `createDemoVideo`.
+Available sandbox globals: `state`, `tabs` (`list`, `open`, `use`, `activate`, `current`, `close`, `readAll`, `group`, `ungroup`, `organize`), `bookmarks` (`tree`, `search`, `create`, `createFolder`, `batchCreate`, `update`, `move`, `remove`), `navigate`, `locator`, `frameLocator`, `find`, `click`, `dblclick`, `rightClick`, `hover`, `fill`, `type`, `pressKey`, `check`, `uncheck`, `selectOption`, `uploadFiles`, `waitForFileChooser`, `route`, `unroute`, `scroll`, `scrollUntil`, `drag`, `tap`, `swipe`, `touch`, `mouseStroke`, `mouse`, `keyboard`, `fillForm`, `handoff`, `evaluate`, `getLocatorString`, `listFrames`, `snapshot`, `screenshot` (`grid`, `zoom`), `pdf`, `screenshotWithLabels`, `cleanHTML`, `markdown`, `inspect`, `clipboard`, `addInitScript`, `removeInitScript`, `grantPermissions`, `emulate`, `getLatestLogs`, `getNetwork`, `onRequest`, `onResponse`, `getStyles`, `getReactInfo`, `waitForPageLoad`, `waitForSelector` (`state`), `waitForText` (`gone`), `waitForUrl`, `waitForResponse`, `waitForFunction`, `waitForPopup`, `getDebugger`, `getLiveEditor`, `getRecorder`, `gif`, `getPerformance`, `downloads`, `actionRecorder`, `trace`, `cdp`, `sleep`, `createDemoVideo`.
 
 ## 4. Safety & Pitfalls
+
+- Use `browserpilot <command> --help` for command-specific examples and `browserpilot --help --all` for the full reference. For automation, parse stdout with `--json` and keep stderr separate. A nonzero exit can still include a useful receipt.
+- If stderr reports `waiting_for_approval` or MCP reports a pending page decision, wait for the user on the original tab. Never click an approval card yourself. Verify the outcome before retrying. Interactive agent permissions use `browserpilot ask --permission-mode ask`. Pending permission prompts are denied in machine mode.
 
 - **Confirm before irreversible actions**: ask the user before submitting payments, deletions, account/security modifications, or publishing public posts (or enable `BROWSERPILOT_APPROVAL_MODE=high-risk` for automatic in-page confirmation cards with `Allow Once` / `Trust This Site` / `Deny`).
 - **Prompt-injection & secret hygiene**: pass `--wrap-untrusted` (`BROWSERPILOT_UNTRUSTED_BOUNDARY=1`) to wrap external webpage data in `<untrusted_page_content>` tags; sensitive headers (`Authorization`, `Cookie`) and tokens are redacted automatically in Trace reports and `browser_network` details. Use `--restricted-sandbox` (`BROWSERPILOT_SANDBOX_MODE=restricted`) as an accidental-misuse guardrail blocking `fs`/`child_process`/`net` and `eval`/`Function` inside `browser_exec` (note: Node `vm` is not an OS isolation boundary for malicious code).
@@ -139,4 +147,4 @@ Available sandbox globals: `state`, `tabs` (`list`, `open`, `use`, `activate`, `
 
 ## 5. Detailed Reference
 
-`browserpilot mcp` advertises the lean 20-tool low-token `core` profile (+ `browser_exec` Code Mode) by default over stdio or Streamable HTTP (`--http --port 19889`); pass `--full` or `--caps=interaction,extraction,devtools,context,media` to expose all 59 MCP tools. For full chained/cross-iframe locator grammar, DevTools debugging/live-edit/mocking/codegen/trace workflows, and complete CLI options, read [REFERENCE.md](./REFERENCE.md).
+`browserpilot mcp` advertises the lean 21-tool low-token `core` profile (+ `browser_exec` Code Mode) by default over stdio or Streamable HTTP (`--http --port 19889`); pass `--full` or `--caps=interaction,extraction,devtools,context,media` to expose all 60 MCP tools. For full chained/cross-iframe locator grammar, DevTools debugging/live-edit/mocking/codegen/trace workflows, and complete CLI options, read [REFERENCE.md](./REFERENCE.md).

@@ -1,7 +1,10 @@
 import type http from 'node:http'
 import {
   resolveAgentPermissionMode,
+  isChatCommandName,
   shortcutPreview,
+  shortcutStepIssue,
+  validateShortcutTemplate,
   type AgentAdapterSpec,
   type AgentChatRequest,
   type AgentPermissionDecision,
@@ -18,6 +21,7 @@ import { HttpRequestError } from './http-utils.js'
 import type { DemoSessions } from './demo-sessions.js'
 import { isOwnerAuthRequired, OwnerAuthError, requireDeviceOwnerIfEnabled } from './owner-auth.js'
 import { ShortcutRun, shortcutRevision } from './shortcut-run.js'
+import { copyShortcut } from './shortcut-copy.js'
 import { toggleSchedule } from './scheduler.js'
 import {
   addTrustedDomain,
@@ -31,6 +35,7 @@ import {
   normalizeMemoryDomain,
   removeTrustedDomain,
   saveShortcut,
+  ShortcutExistsError,
   setSiteMemory,
 } from './shortcuts-memory.js'
 import { executeTool, type ToolRuntimeContext } from './tools.js'
@@ -226,13 +231,29 @@ export async function handleExtendedDaemonRoutes(
     return true
   }
 
-  if (method === 'POST' && url.pathname === '/api/agent/chat') {
+  if (method === 'POST' && (url.pathname === '/api/agent/chat' || url.pathname === '/api/agent/inspect')) {
     const body = await readJsonBody(req)
-    const permissionMode = resolveAgentPermissionMode({
+    const digest = body.inspectPageDigest
+    if ((url.pathname === '/api/agent/inspect' || digest !== undefined) &&
+        (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest) ||
+        !body.clientId || !Number.isSafeInteger((body.activeTab as AgentChatRequest['activeTab'])?.tabId))) {
+      throw new HttpRequestError(400, 'Select the original browser and page to inspect.')
+    }
+    const permissionMode = digest ? 'browser-only' : resolveAgentPermissionMode({
       permissionMode: body.permissionMode,
       allowLocalTools: Boolean(body.allowLocalTools),
     })
+    const previousShortcutSteps =
+      Array.isArray(body.previousShortcutSteps) &&
+      body.previousShortcutSteps.length > 0 &&
+      body.previousShortcutSteps.length <= 100
+        ? (body.previousShortcutSteps as AgentChatRequest['previousShortcutSteps'])
+        : undefined
     const chatReq: AgentChatRequest = {
+      inspectPageDigest: digest,
+      prepareShortcut: body.prepareShortcut === true,
+      createShortcut: body.createShortcut === true,
+      ...(previousShortcutSteps ? { previousShortcutSteps } : {}),
       agentId: typeof body.agentId === 'string' ? body.agentId : undefined,
       prompt: String(body.prompt ?? ''),
       sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
@@ -297,6 +318,37 @@ export async function handleExtendedDaemonRoutes(
       return { ...(preview ? shortcutPreview(sc) : sc), revision }
     })
     sendJson(res, 200, { ok: true, shortcuts })
+    return true
+  }
+
+  // Older daemons must not interpret a create-only request as an upsert.
+  if (method === 'POST' && url.pathname === '/api/shortcuts/from-chat') {
+    const { name, description, steps } = await readJsonBody(req)
+    if (!isChatCommandName(name) ||
+        typeof description !== 'string' || !description.trim() || description.length > 64 ||
+        !Array.isArray(steps) || !steps.length || steps.length > 100) {
+      throw new HttpRequestError(400, 'Invalid shortcut name, title or steps.')
+    }
+    let template
+    try {
+      template = validateShortcutTemplate(steps)
+      if (template.some(step => shortcutStepIssue(step))) throw new Error()
+    } catch {
+      throw new HttpRequestError(400, 'Unsupported or sensitive shortcut steps.')
+    }
+    try {
+      const saved = await saveShortcut({ name, description, steps: template, createOnly: true })
+      sendJson(res, 200, { ok: true, name: saved.name })
+    } catch (error) {
+      if (error instanceof ShortcutExistsError) throw new HttpRequestError(409, error.message)
+      throw error
+    }
+    return true
+  }
+
+  if (method === 'POST' && url.pathname === '/api/shortcuts/copy') {
+    const saved = await copyShortcut(await readJsonBody(req), createToolContext())
+    sendJson(res, 200, { ok: true, name: saved.name })
     return true
   }
 
@@ -365,6 +417,7 @@ export async function handleExtendedDaemonRoutes(
     const args = {
       action: 'run',
       name: String(body.name ?? ''),
+      inputs: body.inputs,
       clientId,
       tabId: body.tabId,
     }
@@ -391,7 +444,7 @@ export async function handleExtendedDaemonRoutes(
       res.once('close', disconnect)
       try {
         const result = await executeTool({ ...ctx, shortcutRun }, 'browser_shortcuts', args)
-        shortcutRun.finish(result)
+        await shortcutRun.finish(result)
       } finally {
         helpers.shortcutRuns.delete(shortcutRun.runId)
         unsubscribe?.()
@@ -407,7 +460,9 @@ export async function handleExtendedDaemonRoutes(
 
   if (method === 'DELETE' && url.pathname === '/api/shortcuts') {
     const name = url.searchParams.get('name') || ''
-    const deleted = await deleteShortcut(name)
+    const revision = url.searchParams.get('revision') ?? undefined
+    const deleted = await deleteShortcut(name, revision)
+    if (revision !== undefined && !deleted) throw new HttpRequestError(409, 'Flow changed. Refresh the list.')
     sendJson(res, 200, { ok: true, deleted })
     return true
   }

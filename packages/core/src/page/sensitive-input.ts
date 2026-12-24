@@ -21,8 +21,8 @@ const READ_SENSITIVE_INPUT = `function(focused) {
   if (!el || el.nodeType !== 1) return true;
   // Closed shadow hosts and labels can forward focus to inputs we cannot inspect.
   if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !el.isContentEditable) return true;
-  const attributes = ['type', 'id', 'name', 'autocomplete', 'aria-label'];
-  return attributes.some(name => /password|passwd|pwd|secret|token|one-time-code/i.test(el.getAttribute(name) || ''));
+  const attributes = ['type', 'id', 'name', 'autocomplete', 'aria-label', 'placeholder'];
+  return attributes.some(name => /password|passwd|pwd|secret|token|one-time-code|otp|api.?key|cc-number|cc-csc|cvv|cvc|验证码|密码|口令|银行卡|信用卡|密钥/i.test(el.getAttribute(name) || ''));
 }`
 
 /** Fail closed if a recording cannot determine whether the active input is sensitive. */

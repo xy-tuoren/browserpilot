@@ -106,6 +106,14 @@ export interface AgentActiveTabContext {
 }
 
 export interface AgentChatRequest {
+  /** A fresh, read-only failure diagnosis confined to this tab and URL digest. */
+  inspectPageDigest?: string
+  /** Ask the daemon to return reusable browser steps from this turn. */
+  prepareShortcut?: boolean
+  /** Prefer deterministic, single-tab actions for an explicit create-flow request. */
+  createShortcut?: boolean
+  /** Latest captured replayable steps from an earlier turn in this conversation (for follow-up direct save). */
+  previousShortcutSteps?: import('./workflow.js').ReplayFlowStep[]
   /** Browser connection for this turn. The daemon resolves selectors to a stable connection ID. */
   clientId?: string
   /** Adapter ID from GET /api/agents (defaults to highest-priority available agent) */
@@ -136,7 +144,7 @@ export interface AgentChatRequest {
   allowLocalTools?: boolean
   /** Optional model override if supported by the adapter */
   model?: string
-  /** Optional concise Chrome Tab Group title for tabs controlled during this task */
+  /** Optional group explicitly requested for new tabs. Existing tabs keep their groups. */
   tabGroup?: string
 }
 
@@ -202,6 +210,9 @@ export type AgentStreamEvent =
     }
   | {
       type: 'done'
+      shortcut?: import('./chat-shortcut.js').ChatShortcut
+      savedShortcut?: string
+      touchedTabIds?: number[]
       runId: string
       sessionId?: string
       text?: string

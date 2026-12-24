@@ -1,8 +1,9 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { matchesDomainPattern, validateWorkflowSteps, type ReplayFlowStep } from '@browserpilot/protocol'
+import { matchesDomainPattern, validateShortcutTemplate, type ReplayFlowStep } from '@browserpilot/protocol'
 import { ensureBrowserPilotHome, getBrowserPilotHomeDir } from './config.js'
 import { withFileLock, writeFileAtomic } from './file-store.js'
+import { shortcutRevision } from './shortcut-run.js'
 
 // ============================================================================
 // Saved Workflow Shortcuts (~/.browserpilot/shortcuts/*.json)
@@ -63,8 +64,11 @@ export async function getShortcut(name: string): Promise<SavedShortcut | null> {
   }
 }
 
+export class ShortcutExistsError extends Error {}
+
 export async function saveShortcut(input: {
   name: string
+  createOnly?: boolean
   description?: string
   steps?: ReplayFlowStep[]
   code?: string
@@ -73,12 +77,19 @@ export async function saveShortcut(input: {
   if ((!input.steps || !input.steps.length) && !input.code?.trim()) {
     throw new Error('Shortcut must include either a non-empty "steps" workflow array or a "code" script.')
   }
-  const steps = input.steps?.length ? validateWorkflowSteps(input.steps) : undefined
+  const steps = input.steps?.length ? validateShortcutTemplate(input.steps) : undefined
   await ensureBrowserPilotHome()
   const dir = getShortcutsDir()
   await fs.mkdir(dir, { recursive: true, mode: 0o700 })
   const filePath = path.join(dir, `${slug}.json`)
   return await withFileLock(filePath, async () => {
+    if (input.createOnly) {
+      const found = await fs.lstat(filePath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error
+        return null
+      })
+      if (found) throw new ShortcutExistsError('This shortcut name is already in use.')
+    }
     const existing = await getShortcut(slug)
     const now = Date.now()
     const entry: SavedShortcut = {
@@ -94,10 +105,14 @@ export async function saveShortcut(input: {
   })
 }
 
-export async function deleteShortcut(name: string): Promise<boolean> {
+export async function deleteShortcut(name: string, expectedRevision?: string): Promise<boolean> {
   const slug = sanitizeShortcutName(name)
   const filePath = path.join(getShortcutsDir(), `${slug}.json`)
   return await withFileLock(filePath, async () => {
+    if (expectedRevision !== undefined) {
+      const current = await getShortcut(slug)
+      if (!current || shortcutRevision(current) !== expectedRevision) return false
+    }
     try {
       await fs.unlink(filePath)
       return true

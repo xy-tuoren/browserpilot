@@ -43,7 +43,7 @@ import {
   waitForPageFileChooser,
   type PageFormsDeps,
 } from './page/forms.js'
-import { requestActionApproval, requestHumanHandoff, type ActionApprovalResult } from './page/handoff.js'
+import { requestActionApproval, requestHumanHandoff, type ActionApprovalOptions, type ActionApprovalResult } from './page/handoff.js'
 import { modifierBitmask, PageInputDriver } from './page/input.js'
 import { READ_ASSERTION_TEXT, textMismatch } from './page/assertion.js'
 import { isSensitiveInput } from './page/sensitive-input.js'
@@ -403,8 +403,8 @@ export class PageController {
     return await findElementsByQuery(this.actionabilityDeps, query, options)
   }
 
-  async readElementProperty<T = unknown>(target: string, functionDeclaration: string, timeoutMs = 8_000): Promise<T> {
-    const el = await this.resolveElement(target, timeoutMs, { allowHidden: true })
+  async readElementProperty<T = unknown>(target: string | ResolvedElement, functionDeclaration: string, timeoutMs = 8_000): Promise<T> {
+    const el = typeof target === 'string' ? await this.resolveElement(target, timeoutMs, { allowHidden: true }) : target
     try {
       const res = await this.session.send<{
         result?: { value?: T }
@@ -424,12 +424,54 @@ export class PageController {
       }
       return res.result?.value as T
     } finally {
-      releaseResolvedElement(this.session, el)
+      if (typeof target === 'string') releaseResolvedElement(this.session, el)
     }
   }
 
   async getLocatorString(target: string, timeoutMs = 8_000): Promise<string> {
     return await this.readElementProperty<string>(target, STABLE_LOCATOR_FUNCTION, timeoutMs)
+  }
+
+  /** Resolve snapshot refs before activation. A local selector from a child frame
+   * must round-trip to the exact same DOM node, including its CDP session. */
+  async getReplayLocator(ref: string): Promise<string | undefined> {
+    const options = { allowHidden: true, strict: true, needBackendNodeId: true }
+    const original = await this.resolveElement(ref, 250, options)
+    try {
+      let selector = await this.readElementProperty<string>(original, STABLE_LOCATOR_FUNCTION)
+      // The DOM selector already ascends same-origin frames. At an out-of-process
+      // boundary only the parent CDP session can resolve the frame owner.
+      let childId = original.sessionId
+      const seen = new Set<string>()
+      while (childId) {
+        const child = this.session.getChildSessions().find(item => item.sessionId === childId)
+        if (!child?.targetId || seen.has(childId)) return
+        seen.add(childId)
+        childId = child.parentSessionId
+        const route = { sessionId: childId }
+        const { backendNodeId } = await this.session.send<{ backendNodeId: number }>(
+          'DOM.getFrameOwner', { frameId: child.targetId }, route)
+        const { object } = await this.session.send<{ object: { objectId: string } }>('DOM.resolveNode', { backendNodeId }, route)
+        try {
+          const { result } = await this.session.send<{ result: { value?: string } }>('Runtime.callFunctionOn', {
+            objectId: object.objectId, functionDeclaration: STABLE_LOCATOR_FUNCTION, returnByValue: true,
+          }, route)
+          if (!result.value) return
+          selector = result.value + ' >> ' + selector
+        } finally {
+          void this.session.send('Runtime.releaseObject', { objectId: object.objectId }, route).catch(() => {})
+        }
+      }
+      if (!selector || !original.backendNodeId || />>\s*nth=/.test(selector)) return
+      const check = await this.resolveElement(selector, 250, options)
+      try {
+        if (check.sessionId === original.sessionId && check.backendNodeId === original.backendNodeId) return selector
+      } finally {
+        releaseResolvedElement(this.session, check)
+      }
+    } finally {
+      releaseResolvedElement(this.session, original)
+    }
   }
 
   async click(targetOrCoords: string | { x: number; y: number }, options: ClickOptions = {}): Promise<void> {
@@ -459,7 +501,11 @@ export class PageController {
             strict: options.strict,
           })
           const el = checked.el
-          releaseResolvedElement(this.session, el)
+          try {
+            await options.beforeActivate?.(el)
+          } finally {
+            releaseResolvedElement(this.session, el)
+          }
           underOwnPill = checked.underOwnPill
           x = el.center.x
           y = el.center.y
@@ -468,6 +514,7 @@ export class PageController {
         } else {
           x = targetOrCoords.x
           y = targetOrCoords.y
+          await options.beforeActivate?.()
           await markReady({ point: { x, y } })
           this.session.showActivity(actionName, { point: { x, y } })
         }
@@ -667,7 +714,7 @@ export class PageController {
     }
   }
 
-  async tap(targetOrCoords: string | { x: number; y: number }, timeoutMs?: number): Promise<void> {
+  async tap(targetOrCoords: string | { x: number; y: number }, timeoutMs?: number, beforeActivate?: ClickOptions['beforeActivate']): Promise<void> {
     const label =
       typeof targetOrCoords === 'string'
         ? targetOrCoords
@@ -681,11 +728,16 @@ export class PageController {
       async (markReady) => {
         if (typeof targetOrCoords === 'string') {
           const el = await this.resolveElement(targetOrCoords, timeoutMs)
-          releaseResolvedElement(this.session, el)
+          try {
+            await beforeActivate?.(el)
+          } finally {
+            releaseResolvedElement(this.session, el)
+          }
           await markReady({ box: el.box, point: el.center })
           this.session.showActivity('tap', { point: el.center, box: el.box })
           await this.input.touchTap(el.center.x, el.center.y)
         } else {
+          await beforeActivate?.()
           await markReady({ point: targetOrCoords })
           this.session.showActivity('tap', { point: targetOrCoords })
           await this.input.touchTap(targetOrCoords.x, targetOrCoords.y)
@@ -898,13 +950,7 @@ export class PageController {
     )
   }
 
-  requestActionApproval(options: {
-    action: string
-    detail: string
-    reason?: string
-    timeoutMs?: number
-    language?: 'zh' | 'en'
-  }): Promise<ActionApprovalResult> {
+  requestActionApproval(options: ActionApprovalOptions): Promise<ActionApprovalResult> {
     return requestActionApproval(
       {
         session: this.session,

@@ -103,7 +103,14 @@ describe('review: agent permissions and process lifecycle', () => {
       expect(listed.result.tools?.some((tool) => tool.name === 'browser_snapshot')).toBe(true)
       const tools = listed.result.tools!.map((t) => t.name)
       expect(tools).toContain('browser_batch')
-      expect(new Set(tools).size).toBe(20)
+      expect(tools).toContain('browser_bookmarks')
+      expect(tools).toContain('browser_shortcuts')
+      expect(new Set(tools).size).toBe(22)
+      const shortcutDef = listed.result.tools!.find((t) => t.name === 'browser_shortcuts') as {
+        inputSchema?: { properties?: Record<string, { enum?: string[] }> }
+      }
+      expect(shortcutDef?.inputSchema?.properties?.action?.enum).toEqual(['list', 'get', 'save'])
+      expect(shortcutDef?.inputSchema?.properties?.code).toBeUndefined()
       const init = await mcp(restricted.token, 'initialize', {
         protocolVersion: '2025-03-26', clientInfo: { name: 'controls', version: '1' }, capabilities: {},
       })
@@ -128,6 +135,7 @@ describe('review: agent permissions and process lifecycle', () => {
       for (const [name, args] of [
         ['browser_exec', execArgs],
         ['browser_shortcuts', { action: 'run', name: 'local-script' }],
+        ['browser_shortcuts', { action: 'delete', name: 'local-script' }],
         ['browser_shortcuts', { action: 'save', name: 'local-script', code: execArgs.code }],
         ['browser_schedule', { action: 'add', name: 'local-script', code: execArgs.code }],
         ['browser_schedule', { action: 'run_now', name: 'local-script' }],
@@ -141,6 +149,70 @@ describe('review: agent permissions and process lifecycle', () => {
         expect(body.isError, name).toBe(true)
         expect(body.content[0].text, name).toContain('requires Allow Local Tools')
       }
+      // Browser-only mode allows saving validated declarative steps, while rejecting file://, sensitive fields, transient refs, and overwriting code shortcuts.
+      const okSave = await mcp(restricted.token, 'tools/call', {
+        name: 'browser_shortcuts',
+        arguments: {
+          action: 'save',
+          name: 'open-home',
+          description: '打开首页',
+          steps: [{ action: 'navigate', url: 'https://example.com' }],
+        },
+      })
+      expect(okSave.result.isError).not.toBe(true)
+      const badFileSave = await mcp(restricted.token, 'tools/call', {
+        name: 'browser_shortcuts',
+        arguments: {
+          action: 'save',
+          name: 'bad-file',
+          steps: [{ action: 'navigate', url: 'file:///etc/passwd' }],
+        },
+      })
+      expect(badFileSave.result.isError).toBe(true)
+      const badRefSave = await mcp(restricted.token, 'tools/call', {
+        name: 'browser_shortcuts',
+        arguments: {
+          action: 'save',
+          name: 'bad-ref',
+          steps: [{ action: 'click', target: 'e12' }],
+        },
+      })
+      expect(badRefSave.result.isError).toBe(true)
+      const badSensitiveSave = await mcp(restricted.token, 'tools/call', {
+        name: 'browser_shortcuts',
+        arguments: {
+          action: 'save',
+          name: 'bad-secret',
+          steps: [{ action: 'fill', target: '#password', value: 'hunter2' }],
+        },
+      })
+      expect(badSensitiveSave.result.isError).toBe(true)
+      const badChineseName = await mcp(restricted.token, 'tools/call', {
+        name: 'browser_shortcuts',
+        arguments: {
+          action: 'save',
+          name: '每日巡检',
+          steps: [{ action: 'navigate', url: 'https://example.com' }],
+        },
+      })
+      expect(badChineseName.result.isError).toBe(true)
+      expect(badChineseName.result.content?.[0]?.text).toContain('ASCII')
+      // Full mode saves a script shortcut; browser-only mode must not overwrite it.
+      const fullScript = await mcp(full.token, 'tools/call', {
+        name: 'browser_shortcuts',
+        arguments: { action: 'save', name: 'protected-script', code: 'return 1' },
+      })
+      expect(fullScript.result.isError).not.toBe(true)
+      const blockedOverwrite = await mcp(restricted.token, 'tools/call', {
+        name: 'browser_shortcuts',
+        arguments: {
+          action: 'save',
+          name: 'protected-script',
+          steps: [{ action: 'navigate', url: 'https://example.com' }],
+        },
+      })
+      expect(blockedOverwrite.result.isError).toBe(true)
+      expect(blockedOverwrite.result.content?.[0]?.text).toContain('requires Allow Local Tools')
       for (const endpoint of ['/api/agent/chat', '/api/agents', '/api/schedules', '/api/connect-cdp', '/api/shutdown']) {
         expect((await request(endpoint, restricted.token, { allowLocalTools: true })).status, endpoint).toBe(403)
       }

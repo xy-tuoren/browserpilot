@@ -1,5 +1,6 @@
 import { mountActivity, type ActivityCue } from './activity.js'
-import { mountControlBar, type ControlBanner } from './control-bar.js'
+import { mountControlBar, type ControlBanner, type ControlPreferences } from './control-bar.js'
+import { resolveTheme, systemTheme } from '../theme.js'
 
 /**
  * Closed Shadow Root visual overlay for BrowserPilot Content Script:
@@ -16,7 +17,17 @@ let cursorAllowed = true
 let modeEl: HTMLDivElement | null = null
 let isPicking = false
 let recording: 'record' | 'assert' | null = null
-let currentTheme: 'dark' | 'light' = 'dark'
+let currentTheme: ControlPreferences['theme'] = 'dark'
+let animationsEnabled = true
+const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')
+
+function applyAppearance(): void {
+  if (!hostEl) return
+  hostEl.dataset.theme = resolveTheme(currentTheme)
+  hostEl.toggleAttribute('data-no-motion', !animationsEnabled || !!reducedMotion?.matches)
+}
+systemTheme?.addEventListener('change', applyAppearance)
+reducedMotion?.addEventListener('change', applyAppearance)
 
 let toastEl: HTMLDivElement | null = null
 let toastTimer: ReturnType<typeof setTimeout> | null = null
@@ -31,14 +42,17 @@ export function getContentLanguage(): 'zh' | 'en' {
   return currentLanguage
 }
 
-export function setOverlayPreferences(opts: { language?: 'en' | 'zh'; theme?: 'light' | 'dark' }): void {
+export function setOverlayPreferences(opts: ControlPreferences): void {
   if (opts.language && currentLanguage !== opts.language) {
     currentLanguage = opts.language
     renderMode()
   }
-  if (opts.theme && currentTheme !== opts.theme) {
-    currentTheme = opts.theme
-    if (hostEl) hostEl.dataset.theme = currentTheme
+  const theme = opts.theme ?? currentTheme
+  const animations = opts.showAnimations ?? animationsEnabled
+  if (theme !== currentTheme || animations !== animationsEnabled) {
+    currentTheme = theme
+    animationsEnabled = animations
+    applyAppearance()
   }
 }
 
@@ -105,7 +119,7 @@ export function ensureOverlay(): ShadowRoot {
   hostEl.id = '__browserpilot_ui_host'
   hostEl.translate = false
   hostEl.style.cssText = 'all:initial;'
-  hostEl.dataset.theme = currentTheme
+  applyAppearance()
   shadowRoot = hostEl.attachShadow({ mode: 'closed' })
 
   const style = document.createElement('style')
@@ -300,7 +314,10 @@ export function ensureOverlay(): ShadowRoot {
     .bp-pill {
       width: 396px;
       max-width: 100%;
+      transition: opacity 200ms ease, transform 200ms ease;
     }
+    .bp-pill.idle { opacity: .84; }
+    .bp-pill.idle:hover, .bp-pill.idle:focus-within { opacity: 1; }
     .bp-pill:lang(en) { width: 462px; }
     .bp-notice {
       pointer-events: none;
@@ -556,11 +573,11 @@ export function ensureOverlay(): ShadowRoot {
       border-style: dashed;
       display: none;
     }
-    @media (prefers-reduced-motion: reduce) {
-      *, *::before, *::after { transition: none !important; animation: none !important; }
-      .dp-ripple { display: none; }
-      .dp-cursor.clicking svg { transform: none; }
+    :host([data-no-motion]) *, :host([data-no-motion]) *::before, :host([data-no-motion]) *::after {
+      transition: none !important; animation: none !important;
     }
+    :host([data-no-motion]) .dp-ripple { display: none; }
+    :host([data-no-motion]) .dp-cursor.clicking svg { transform: none; }
   `
   shadowRoot.appendChild(style)
 

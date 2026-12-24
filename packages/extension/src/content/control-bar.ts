@@ -1,13 +1,13 @@
-import { CONTROL_BAR_LABEL } from '@browserpilot/protocol'
+import { CONTROL_BAR_LABEL, type ExtensionConfig } from '@browserpilot/protocol'
 
-export interface ControlBanner {
+export type ControlPreferences = Partial<Pick<ExtensionConfig,
+  'theme' | 'language' | 'showGhostCursor' | 'showHighlights' | 'showActionCaptions' | 'showEdgeGlow' | 'showAnimations'>>
+
+export interface ControlBanner extends ControlPreferences {
   active: boolean
   attached?: boolean
   status?: string
   paused?: boolean
-  showGhostCursor?: boolean
-  theme?: 'dark' | 'light'
-  language?: 'zh' | 'en'
   mode?: 'working' | 'handoff'
 }
 
@@ -96,6 +96,7 @@ export function mountControlBar(stack: HTMLElement, border: HTMLElement, send: S
   let currentStatus = ''
   let activity = ''
   let flow = false
+  let showActionCaptions = true
   let pending: { action: ControlAction; timer: ReturnType<typeof setTimeout> } | undefined
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
   let resumeTimer: ReturnType<typeof setTimeout> | undefined
@@ -121,7 +122,7 @@ export function mountControlBar(stack: HTMLElement, border: HTMLElement, send: S
     if (paused) return en ? 'All paused' : '已全部暂停'
     if (resumeTimer) return en ? 'Resumed' : '已恢复控制'
     // The current step number stays visible while the pointer explains the action.
-    return flow ? currentStatus : activity || currentStatus
+    return flow || !showActionCaptions ? currentStatus : activity || currentStatus
   }
 
   function render(): void {
@@ -134,11 +135,12 @@ export function mountControlBar(stack: HTMLElement, border: HTMLElement, send: S
     bar.classList.toggle('paused', paused)
     const working = !!activity && !paused && !pending
     bar.classList.toggle('working', working)
+    bar.classList.toggle('idle', !working && !paused && !pending && !flow && !resumeTimer)
     // Keep ownership visible next to changing activity without repeating it
     // in the live region on every step.
     const controlLabel = en ? 'AI in control' : 'AI 控制中'
     if (owner.textContent !== controlLabel) owner.textContent = controlLabel
-    owner.hidden = paused || !!pending || !!resumeTimer || (!working && !flow)
+    owner.hidden = paused || !!pending || !!resumeTimer || (!flow && (!working || !showActionCaptions))
     border.className = 'bp-border ' + (paused ? 'paused' : 'active')
     border.toggleAttribute('data-working', working)
     pause.ariaDisabled = take.ariaDisabled = String(!!pending)
@@ -234,6 +236,8 @@ export function mountControlBar(stack: HTMLElement, border: HTMLElement, send: S
     }
     if (bar.hidden) clearNotice()
     bar.hidden = false
+    border.hidden = state.showEdgeGlow === false
+    showActionCaptions = state.showActionCaptions !== false
     currentStatus = label
     flow = !!state.status?.startsWith('Flow ')
     paused = !!state.paused

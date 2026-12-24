@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { observePage } from './observation.js'
-import type { BrowserPilotTab } from '@browserpilot/core'
-import { classifyActionRisk, matchesDomainPattern, type ApprovalMode, type ExtensionConfig } from '@browserpilot/protocol'
+import type { ToolDispatchContext } from './types.js'
+import type { BrowserPilotTab, ResolvedElement } from '@browserpilot/core'
+import { canCommitAction, classifyActionRisk, matchesDomainPattern, type ApprovalMode, type ExtensionConfig } from '@browserpilot/protocol'
 import { addTrustedDomain, isUrlTrustedForApproval, normalizeMemoryDomain } from '../shortcuts-memory.js'
 
 async function readExtensionConfig(tab: BrowserPilotTab): Promise<ExtensionConfig | null> {
@@ -50,90 +52,169 @@ export async function resolveApprovalMode(
   return resolveModeFromConfig(cfg, explicit)
 }
 
-export async function enforceActionApproval(
-  tab: BrowserPilotTab,
-  input: {
-    action: string
-    target?: string
-    detail?: string
-    explicitMode?: ApprovalMode
-  },
-): Promise<void> {
-  const hasExplicitOrEnv =
-    input.explicitMode === 'off' ||
-    input.explicitMode === 'high-risk' ||
-    input.explicitMode === 'strict' ||
-    ['off', 'high-risk', 'strict'].includes((process.env.BROWSERPILOT_APPROVAL_MODE || '').trim().toLowerCase())
+interface ApprovalInput {
+  action: string
+  target?: string
+  element?: ResolvedElement
+  point?: { x: number; y: number }
+  activationKey?: 'Enter' | 'Space'
+  detail?: string
+  explicitMode?: ApprovalMode
+}
 
-  let extCfg: ExtensionConfig | null = hasExplicitOrEnv ? null : await readExtensionConfig(tab)
-  const mode = resolveModeFromConfig(extCfg, input.explicitMode)
-  if (mode === 'off') return
+// Read the action's label, never user-entered values or the contents of a form.
+// readElementProperty uses the same frame, shadow and locator resolution as clicks.
+interface ControlEvidence { label: string; inFrame?: boolean; controlId?: string }
+const CONTROL_LABEL = `function(enter) {
+  let el = this;
+  if (!el?.closest || el.matches('body,html')) return '';
+  if (enter && el.matches('input') && el.form) {
+    el = el.form.querySelector('button:not([type]), button[type="submit"], input[type="submit"]') || el;
+  }
+  el = el.closest('button,a[href],[role="button"],[role="menuitem"],input,select,textarea,[contenteditable]') || el;
+  const label = el.getAttribute('aria-label') || el.getAttribute('title') || '';
+  if (el.isContentEditable || el.matches('input:not([type="submit"]):not([type="button"]):not([type="reset"]),textarea,select,[role="textbox"]')) {
+    return label.slice(0, 120);
+  }
+  const text = el.matches('input') ? el.value : el.innerText || el.textContent || '';
+  return {
+    label: [label, text.trim() === label || text.length > 160 ? '' : text].join(' ').trim().slice(0, 200),
+    inFrame: el.ownerDocument.defaultView !== el.ownerDocument.defaultView.top,
+    controlId: [el.id, el.getAttribute('data-testid'), el.getAttribute('name')].filter(Boolean).join(' ').slice(0, 300),
+  };
+}`
 
-  const [meta, loadedCfg] = await Promise.all([
+async function readActionEvidence(tab: BrowserPilotTab, input: ApprovalInput): Promise<ControlEvidence> {
+  const normalize = (result: string | ControlEvidence, fallback = ''): ControlEvidence => {
+    if (typeof result === 'string') return { label: result || fallback }
+    return { ...result, label: result.label || fallback }
+  }
+  if (input.point || input.activationKey) {
+    const start = input.point
+      ? `document.elementFromPoint(${input.point.x}, ${input.point.y})`
+      : 'document.activeElement'
+    const child = input.point
+      ? `el.shadowRoot?.elementFromPoint(${input.point.x}, ${input.point.y})`
+      : 'el.shadowRoot?.activeElement || el.contentDocument?.activeElement'
+    return normalize(await tab.page.evaluate<string | ControlEvidence>(`(() => {
+      let el = ${start};
+      while (el) {
+        const inner = ${child};
+        if (!inner || inner === el) break;
+        el = inner;
+      }
+      return el ? (${CONTROL_LABEL}).call(el, ${input.activationKey === 'Enter'}) : '';
+    })()`).catch(() => ''))
+  }
+  if (!input.target) return { label: '' }
+  const ref = tab.snapshots.getRef(tab.tabId, input.target)
+  if (input.element) {
+    return normalize(await tab.page.readElementProperty<string | ControlEvidence>(input.element, CONTROL_LABEL), ref?.name)
+  }
+  if (ref?.name) return { label: ref.name }
+  return normalize(await tab.page.readElementProperty<string | ControlEvidence>(input.target, CONTROL_LABEL, 250).catch(() => ''))
+}
+
+async function stillMatchesApproval(
+  tab: BrowserPilotTab, input: ApprovalInput, url: string, evidence: ControlEvidence,
+): Promise<boolean> {
+  if (url && (await tab.page.getUrlAndTitle()).url !== url) return false
+  if (input.element) {
+    // Keep the resolved node alive through the prompt. Reusing a selector could
+    // approve an unrelated replacement control at the exact same coordinates.
+    const { center, frameOffset } = input.element
+    const x = center.x - (frameOffset?.x ?? 0)
+    const y = center.y - (frameOffset?.y ?? 0)
+    const hit = await tab.page.readElementProperty<boolean>(input.element, `function() {
+      if (!this.isConnected || this.matches(':disabled,[aria-disabled="true"]')) return false;
+      const node = this.getRootNode().elementFromPoint(${x}, ${y});
+      return node && (this.contains(node) || (node.matches('button,a[href],[role="button"]') && node.contains(this)) ||
+        Array.from(this.labels || []).some(label => label.contains(node)));
+    }`)
+    if (!hit) return false
+  }
+  if (input.element || input.point || input.activationKey) {
+    const current = await readActionEvidence(tab, input)
+    return current.label === evidence.label && current.controlId === evidence.controlId && current.inFrame === evidence.inFrame
+  }
+  return true
+}
+
+export class ApprovalError extends Error {
+  constructor(readonly reason: 'approval_denied' | 'approval_expired' | 'approval_cancelled' | 'approval_changed', message: string) {
+    super(message)
+  }
+}
+
+export async function enforceActionApproval(tab: BrowserPilotTab, input: ApprovalInput, ctx?: ToolDispatchContext): Promise<void> {
+  const signals = [ctx?.call?.signal, ctx?.batchSignal, ctx?.shortcutRun?.delaySignal].filter((s): s is AbortSignal => !!s)
+  const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0]
+  const checkCancelled = () => {
+    if (signal?.aborted) throw new ApprovalError('approval_cancelled', 'Approval was cancelled before the action.')
+  }
+  checkCancelled()
+  const mode = await resolveApprovalMode(tab, input.explicitMode)
+  checkCancelled()
+  // Even in automatic mode, check the label of an action that can commit a change.
+  if (mode === 'off' && !canCommitAction(input.action)) return
+  const [meta, evidence] = await Promise.all([
     tab.page.getUrlAndTitle().catch(() => ({ url: '', title: '' })),
-    extCfg ? Promise.resolve(extCfg) : readExtensionConfig(tab),
+    readActionEvidence(tab, input),
   ])
-  extCfg = loadedCfg
-
-  // Each extension profile owns its trust decisions. Local trust is only used for
-  // direct CDP connections, so revocation in one profile cannot be undone by disk state.
-  const transport = tab.session.transport as {
-    getExtensionConfig?: unknown
-    rpc?: unknown
-  }
-  const usesExtensionConfig = typeof transport.getExtensionConfig === 'function' || typeof transport.rpc === 'function'
-  const trusted = usesExtensionConfig
-    ? (extCfg?.domainRules?.trustedDomains ?? []).some((domain) => matchesDomainPattern(meta.url, domain))
-    : await isUrlTrustedForApproval(meta.url)
-  if (trusted) {
-    return
-  }
-
-  let targetText: string | undefined
-  if (input.target) {
-    const refEntry = tab.snapshots.getRef(tab.tabId, input.target)
-    if (refEntry?.name) {
-      targetText = refEntry.name
-    } else if (/^[#.[a-zA-Z]/.test(input.target) && !input.target.includes('=')) {
-      targetText = await tab.page
-        .evaluate<string>(
-          `(() => {
-            try {
-              const el = document.querySelector(${JSON.stringify(input.target)});
-              return el ? ((el.innerText || el.textContent || el.getAttribute?.('aria-label') || el.value || '').trim().slice(0, 120)) : '';
-            } catch { return ''; }
-          })()`,
-        )
-        .catch(() => '')
-    }
-  }
-
+  const { label: targetText, inFrame, controlId } = evidence
   const assessment = classifyActionRisk({
     mode,
     action: input.action,
     target: input.target,
-    targetText,
+    targetText, inFrame, controlId,
     url: meta.url,
   })
+  checkCancelled()
   if (assessment.risk !== 'high') return
 
+  // Each extension profile owns its trust decisions. Never let persisted trust
+  // suppress a one-time decision or restore revoked trust from a different profile.
+  const transport = tab.session.transport
+  const usesExtensionConfig = typeof transport.getExtensionConfig === 'function' || 'rpc' in transport
+  const allowSiteTrust = !assessment.requiresOneTimeApproval
+  const extCfg = allowSiteTrust && usesExtensionConfig ? await readExtensionConfig(tab) : null
+  if (allowSiteTrust) {
+    const trusted = usesExtensionConfig
+      ? (extCfg?.domainRules?.trustedDomains ?? []).some(domain => matchesDomainPattern(meta.url, domain))
+      : await isUrlTrustedForApproval(meta.url)
+    checkCancelled()
+    if (trusted) return
+  }
   const detail =
     input.detail ||
     `${input.action}${input.target ? ` ${input.target}` : ''}${targetText ? ` ("${targetText.slice(0, 60)}")` : ''}`
-  const res = await tab.page.requestActionApproval({
-    action: input.action,
-    detail,
-    reason: assessment.reason,
-  })
-  if (!res.approved) {
-    throw new Error(
-      res.timedOut
-        ? `High-risk action "${detail}" timed out waiting for user confirmation.`
-        : `High-risk action "${detail}" was denied by user.`,
-    )
+  // Allow time for the final receipt and cleanup before the caller times out.
+  const expiresAt = Math.min(Date.now() + 45_000, (ctx?.call?.deadline ?? Infinity) - 3_000)
+  const timeoutMs = expiresAt - Date.now()
+  if (timeoutMs <= 0) throw new ApprovalError('approval_expired', 'No time left for page approval. Action not sent.')
+  ctx?.call?.onApproval?.({ status: 'waiting_for_approval', action: input.action, tabId: tab.tabId, expiresAt })
+  const id = randomUUID()
+  const source = ctx?.shortcutRun ? 'flow' : ctx?.shortcutCapture ? 'chat' : ctx?.call?.source ?? 'mcp'
+  const bridge = tab.session.transport as { rpc?: (method: string, params: Record<string, unknown>) => Promise<unknown> }
+  const notify = (closed: boolean) => {
+    void bridge.rpc?.('extension.pageApproval', { id, runId: ctx?.call?.taskId, source, action: input.action, tabId: tab.tabId, expiresAt, closed })
+      .catch(() => {})
   }
+  checkCancelled()
+  notify(false)
+  const res = await tab.page.requestActionApproval({
+    signal, timeoutMs, action: input.action, detail, reason: assessment.reason, allowSiteTrust,
+  }).finally(() => notify(true))
+  checkCancelled()
+  if (res.timedOut || Date.now() >= expiresAt) throw new ApprovalError('approval_expired', 'Page approval timed out. Action not sent.')
+  if (!res.approved) throw new ApprovalError('approval_denied', 'Page approval denied. Action not sent.')
 
-  if (res.trustSite && (res.hostname || meta.url)) {
+  if (!await stillMatchesApproval(tab, input, meta.url, evidence)) {
+    throw new ApprovalError('approval_changed', 'The page or target changed during approval. Inspect the page again before retrying.')
+  }
+  checkCancelled()
+
+  if (allowSiteTrust && res.trustSite && (res.hostname || meta.url)) {
     const host = res.hostname || meta.url
     // Keep extension trust profile-scoped; importing the shared local list here
     // would restore previously revoked sites whenever any other site is trusted.
@@ -156,6 +237,11 @@ export async function enforceActionApproval(
     } else if (!usesExtensionConfig) {
       await addTrustedDomain(host).catch(() => [])
     }
+    checkCancelled()
+    if (!await stillMatchesApproval(tab, input, meta.url, evidence)) {
+      throw new ApprovalError('approval_changed', 'The page or target changed while saving the site preference.')
+    }
+    checkCancelled()
   }
 }
 

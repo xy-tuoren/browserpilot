@@ -16,7 +16,7 @@ export interface CustomSelectOptionItem {
 }
 
 export interface CustomSelectOptions {
-  variant?: 'agent' | 'ghost' | 'form'
+  variant?: 'agent' | 'ghost' | 'form' | 'history'
   align?: 'left' | 'right'
   minMenuWidth?: number
 }
@@ -308,6 +308,7 @@ function CustomSelectWidget({ select, opts, revision, sourceId, registerClose }:
         aria-haspopup="listbox"
         aria-expanded={open ? 'true' : 'false'}
         aria-label={ariaLabel}
+        title={variant === 'history' ? ariaLabel : undefined}
         data-for-select={select.id || undefined}
         onClick={(ev) => {
           ev.stopPropagation()
@@ -315,14 +316,18 @@ function CustomSelectWidget({ select, opts, revision, sourceId, registerClose }:
         }}
         onKeyDown={handleTriggerKeyDown}
       >
-        <span class="bp-select-value-wrap">
+        {variant === 'history'
+          ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 4v6h6M3 10a9 9 0 1 1 1.5 7M12 7v5l3 2" />
+            </svg>
+          : <><span class="bp-select-value-wrap">
           {selectedItem?.icon === 'plus' ? (
             <span class="bp-select-inline-icon" dangerouslySetInnerHTML={{ __html: PLUS_SVG }} />
           ) : null}
           <span class="bp-select-value">{selectedItem?.triggerLabel ?? ''}</span>
           {selectedItem?.badge ? <span class="bp-select-trigger-badge">{selectedItem.badge}</span> : null}
         </span>
-        <span class="bp-select-chevron" dangerouslySetInnerHTML={{ __html: CHEVRON_SVG }} />
+        <span class="bp-select-chevron" dangerouslySetInnerHTML={{ __html: CHEVRON_SVG }} /></>}
       </button>
 
       {open ? (

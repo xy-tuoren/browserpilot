@@ -74,6 +74,26 @@ function fixture(options: { embedLeaf?: boolean; hiddenOuter?: boolean; leafCont
 }
 
 describe('snapshot frame routing', () => {
+  it('keeps the refs returned from a large frame usable after truncation, search, and subsequent finds', async () => {
+    const leafControls = Array.from({ length: 6_250 }, (_, i): [number, string] => [1000 + i, 'Control ' + i])
+    const { session, engine } = fixture({ leafControls })
+    const options = { frame: 'leaf', maxChars: 375, interactiveOnly: true }
+    const first = await engine.capture(session, options)
+    expect(first.text).toContain('Control 0"')
+    expect(first.truncated).toBe(true)
+    expect(engine.getRef(1, 'e1')).toMatchObject({ name: 'Control 0', sessionId: 'oopif-a' })
+    const search = await engine.capture(session, { ...options, search: 'Control 739"' })
+    const match = search.text.match(/\[(e\d+)\] button "Control 739"/)![1]
+    const node = { backendDOMNodeId: 1739, role: 'button', name: 'Control 739', sessionId: 'oopif-a' }
+    expect(engine.getRef(1, match)).toMatchObject(node)
+    expect(engine.registerRef(1, node)).toBe(match)
+    expect(engine.registerRef(1, { ...node, sessionId: 'oopif-b' })).not.toBe(match)
+    expect(Object.keys(engine.getAllRefs(1)).length).toBeLessThanOrEqual(5_000)
+    engine.documentChanged(1)
+    expect(engine.getRef(1, match)).toBeUndefined()
+    expect(engine.registerRef(1, node)).not.toBe(match)
+  })
+
   it('inherits a document frameId for controls that omit it, including scoped roots', () => {
     const nodes = tree('leaf', 20, [[21, 'Leaf action']])
     const result = formatAXTree(nodes, { sessionId: 'oopif-a', scopeBackendNodeId: 21 })

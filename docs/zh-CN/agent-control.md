@@ -6,9 +6,26 @@ BrowserPilot 提供幂等的批次执行与回执机制，让 AI Agent 能够以
 
 ---
 
+## 从终端确认连接和权限
+
+1. 运行 `browserpilot doctor --check --json`。先看 `stage` 和 `nextStep`，多浏览器时加 `--client <id>`。用 `doctor --smoke` 验证临时页面读取。`localAgentAvailable` 单独表示本机是否检测到 Agent。
+2. `browserpilot click --help` 查看单个命令，`browserpilot --help --all` 展开完整帮助。脚本可用 `clients`、`tabs`、`snapshot`、`fill`、`click` 和 `wait` 的 `--json` 输出。已执行的动作仍需检查目标结果。
+3. 网页确认期间，终端会在标准错误流提示原标签页。确认最多等 45 秒，请求剩余时间不足时会提前结束。MCP 客户端可通过进度令牌接收提示。拒绝或超时均不会自动重发操作。
+4. `browserpilot ask "..." --permission-mode ask` 在交互终端列出 Agent 的授权选项。直接回车、无效选项、非交互输入以及 `--json` 模式都会拒绝待确认的权限请求。网页确认独立生效。
+
+## 标签页分组
+
+「自动分组 AI 新开的标签页」默认开启。AI 在窗口中新开第一个标签页时会创建 `browserpilot` 组，后续新页和并行任务共用这个组。读取、选择或操作已有标签页会保留原分组。遇到同名的用户组时，新页保持未分组。
+
+- 只有用户要求单独分组时，才在 `browserpilot open` 或 `session new` 中指定 `--tab-group "组名"`。单次命令的组名不会修改会话默认值。
+- 临时查资料可以用 `browserpilot open <网址> --background --no-group`。切换自动分组只影响后续新页。
+- 手动移动页面、更改组名或组色后，断开控制会保留这些调整。使用 `tabs organize` 批量整理时，默认跳过已分组的标签页。
+
+如果在 Chrome 中启用了自动固定新组，直接关闭带组的窗口可能会在书签栏留下入口。先在 BrowserPilot 断开这些标签页，扩展会取消自己创建且未经用户修改的分组，网页仍会保留。[了解 Chrome 如何保存和取消分组](https://support.google.com/chrome/answer/2391819?co=GENIE.Platform%3DDesktop&hl=zh-Hans)。
+
 ## 观察、执行与核对
 
-BrowserPilot 内置 Agent 默认运行在**仅浏览器（browser-only）**权限模式，其 20 个工具中已包含 `browser_batch`。外部 MCP 客户端可在默认 `core` 配置上追加 `--caps=interaction` 开启批处理。工具分组控制工具发现，实际权限由连接凭证决定。
+侧栏 Agent 的默认 **仅浏览器** 模式提供 21 个工具，其中包括 `browser_batch`。外部 MCP 的默认 `core` 也有 21 个工具，包含 `browser_exec`。外部客户端可追加 `--caps=interaction` 开启批处理。工具分组决定列表，连接凭证决定权限。
 
 1. 打开或跳转页面时，给 `browser_open_tab` 或 `browser_navigate` 传入 `returnSnapshot: true`，一次获取页面快照与元素引用；已有页面可用 `browser_snapshot` 或 `browser_find`。保留返回的 `clientId`、`tabId` 和 `operationId`（命令行可用 `browserpilot snapshot --json` 获取）。
 2. 将已知步骤放进一次 `browser_batch`，并在末尾加上结果断言：
@@ -55,7 +72,9 @@ browserpilot ask "总结当前页面并检查控制台报错" --tab 1
 browserpilot ask "排查登录接口失败原因" --agent claude-code --local
 ```
 
-Agent 对话默认使用**仅浏览器凭据**：守护进程放行网页上的单步工具，拒绝任意 `browser_exec`、原始 CDP、本地文件路径与已存工作流执行；内置 Codex 对话还会禁用原生本机工具和继承的第三方 MCP。需要本机能力时使用 `--local` 或在侧边栏切换 **允许本地工具**。自定义 CLI 适配器属于受信任的本机程序，受限 MCP 凭据不会对适配器进程本身实施操作系统级沙箱。
+Agent 对话默认使用**仅浏览器凭据**。守护进程放行网页上的单步工具，拒绝任意 `browser_exec`、原始 CDP、本地文件路径与已存工作流执行。内置 Codex 对话还会禁用原生本机工具和继承的第三方 MCP。命令行需要本机能力时使用 `--local`。自定义 CLI 适配器属于受信任的本机程序，受限 MCP 凭据不会对适配器进程本身实施操作系统级沙箱。
+
+侧边栏的「Agent 执行权限」按当前浏览器配置和 Agent 分别保存，新建对话、重开侧栏或重启浏览器后仍会沿用。「本地工具」会请求确认，「完全放行」会自动批准本地工具请求。选择「仅浏览器」即可撤销此前保存的授权。网页操作确认由「设置 → 安全与权限」单独管理。
 
 ---
 

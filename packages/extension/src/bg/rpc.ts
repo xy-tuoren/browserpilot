@@ -1,6 +1,6 @@
+import { saveTask, setPageApproval } from './task-history.js'
 import {
   compressRecordedSteps,
-  DEFAULT_TAB_GROUP_TITLE,
   isBlockedProfileWideCommand,
   isRestrictedUrl,
   TAB_GROUP_COLORS,
@@ -15,9 +15,12 @@ import {
   listAllTabs,
   logActivity,
   pushControlBanner,
+  controlPreferences,
   saveConfig,
 } from './state.js'
-import { assertCurrentAttachment, assertUrlAllowed, detachTab, ensureAttached, ungroupTabIfManaged } from './tabs.js'
+import { assertCurrentAttachment, assertUrlAllowed, detachTab, ensureAttached } from './tabs.js'
+import { forgetManagedTab, groupNewTab, ungroupTabIfManaged } from './tab-groups.js'
+import { executeBookmarkRpc } from './bookmarks.js'
 
 /** Only commit UI state after the content script confirms that it is listening. */
 export async function sendTabMessageEnsureInjected(tabId: number, payload: Record<string, unknown>): Promise<void> {
@@ -39,18 +42,15 @@ export async function executeBridgeMethod(method: string, params: Record<string,
       const url = typeof params.url === 'string' && params.url ? params.url : 'about:blank'
       const active = params.active !== false
       const noGroup = Boolean(params.noGroup)
-      const tabGroup = noGroup
-        ? undefined
-        : typeof params.tabGroup === 'string' && params.tabGroup.trim()
-          ? params.tabGroup
-          : bgState.config.groupTabs
-            ? DEFAULT_TAB_GROUP_TITLE
-            : undefined
-      const tabGroupColor = noGroup ? undefined : (params.tabGroupColor as TabGroupColor | undefined)
       const tab = await chrome.tabs.create({ url, active })
       if (tab.id === undefined) throw new Error('Failed to create tab')
-      if (bgState.config.autoAttach && !isRestrictedUrl(url)) {
-        await ensureAttached(tab.id, { tabGroup, tabGroupColor, noGroup })
+      if (!isRestrictedUrl(url)) {
+        const attachment = bgState.config.autoAttach ? await ensureAttached(tab.id, { noGroup }) : undefined
+        if (!noGroup) await groupNewTab(tab.id, {
+          title: typeof params.tabGroup === 'string' ? params.tabGroup : undefined,
+          color: params.tabGroupColor as TabGroupColor | undefined,
+          attachment,
+        })
       }
       return (
         (await getSingleTabInfo(tab.id)) ?? {
@@ -87,11 +87,15 @@ export async function executeBridgeMethod(method: string, params: Record<string,
     case 'tabs.attach': {
       const tabId = Number(params.tabId)
       const noGroup = Boolean(params.noGroup)
-      const record = await ensureAttached(tabId, {
-        tabGroup: noGroup ? undefined : (params.tabGroup as string | undefined),
-        tabGroupColor: noGroup ? undefined : (params.tabGroupColor as TabGroupColor | undefined),
-        noGroup,
-      })
+      const record = await ensureAttached(tabId, noGroup ? { noGroup: true } : undefined)
+      if (!noGroup && !record.noGroup) {
+        await groupNewTab(tabId, {
+          title: typeof params.tabGroup === 'string' ? params.tabGroup : undefined,
+          color: params.tabGroupColor as TabGroupColor | undefined,
+          attachment: record,
+          restoreIndex: true,
+        })
+      }
       const tab = await getSingleTabInfo(tabId)
       assertCurrentAttachment(record)
       return { ...tab, tabId, childTargets: [...record.childSessions.values()] }
@@ -109,6 +113,7 @@ export async function executeBridgeMethod(method: string, params: Record<string,
       const color = (typeof params.color === 'string' ? params.color : undefined) as chrome.tabGroups.ColorEnum | undefined
       const collapsed = typeof params.collapsed === 'boolean' ? params.collapsed : undefined
       const groupId = await chrome.tabs.group({ tabIds: rawIds as [number, ...number[]] })
+      rawIds.forEach(forgetManagedTab)
       if (chrome.tabGroups?.update && (title !== undefined || color !== undefined || collapsed !== undefined)) {
         await chrome.tabGroups.update(groupId, {
           ...(title !== undefined ? { title } : {}),
@@ -124,6 +129,7 @@ export async function executeBridgeMethod(method: string, params: Record<string,
       const rawIds = Array.isArray(params.tabIds) ? (params.tabIds as unknown[]).map(Number).filter(Number.isFinite) : []
       if (!rawIds.length) return { ungrouped: [] }
       await chrome.tabs.ungroup(rawIds as [number, ...number[]])
+      rawIds.forEach(forgetManagedTab)
       broadcastUiUpdate()
       return { ungrouped: rawIds }
     }
@@ -143,6 +149,7 @@ export async function executeBridgeMethod(method: string, params: Record<string,
       const candidates = allTabs.filter((t) => {
         if (t.id === undefined || t.pinned) return false
         if (explicitIds) return explicitIds.has(t.id)
+        if (t.groupId >= 0) return false
         if (targetWindowId !== undefined && t.windowId !== targetWindowId) return false
         const u = t.url || t.pendingUrl || ''
         return !isRestrictedUrl(u) && u !== 'about:blank' && u.length > 0
@@ -202,6 +209,7 @@ export async function executeBridgeMethod(method: string, params: Record<string,
         if (!ids.length) continue
         const color = TAB_GROUP_COLORS[colorIdx++ % TAB_GROUP_COLORS.length]
         const groupId = await chrome.tabs.group({ tabIds: ids as [number, ...number[]] })
+        ids.forEach(forgetManagedTab)
         const hasActive = groupTabs.some((t) => t.active)
         if (chrome.tabGroups?.update) {
           await chrome.tabGroups.update(groupId, {
@@ -246,7 +254,20 @@ export async function executeBridgeMethod(method: string, params: Record<string,
       assertCurrentAttachment(record)
 
       const target: chrome.debugger.DebuggerSession = sessionId ? { tabId, sessionId } : { tabId }
-      const result = await chrome.debugger.sendCommand(target, cdpMethod, cdpParams)
+      if ((cdpMethod === 'Input.dispatchMouseEvent' && cdpParams?.type === 'mouseReleased') ||
+          (cdpMethod === 'Input.dispatchKeyEvent' && ['keyDown', 'rawKeyDown'].includes(String(cdpParams?.type))) ||
+          (cdpMethod === 'Input.dispatchTouchEvent' && cdpParams?.type === 'touchEnd')) {
+        record.lastInputAt = Date.now()
+      }
+      record.activeCommands = (record.activeCommands ?? 0) + 1
+      record.lastCommandAt = Date.now()
+      let result: unknown
+      try {
+        result = await chrome.debugger.sendCommand(target, cdpMethod, cdpParams)
+      } finally {
+        record.activeCommands = Math.max(0, (record.activeCommands ?? 1) - 1)
+        record.lastCommandAt = Date.now()
+      }
       // Avoid flooding Side Panel IPC on low-level Runtime.evaluate / Input.dispatchMouseEvent calls;
       // high-level tool steps stream cleanly via extension.logActivity.
       if (cdpMethod === 'Page.navigate') {
@@ -267,6 +288,15 @@ export async function executeBridgeMethod(method: string, params: Record<string,
       return await saveConfig(params as Partial<ExtensionConfig>)
     }
 
+    case 'extension.pageApproval':
+      setPageApproval(params, broadcastUiUpdate)
+      return { ok: true }
+    case 'extension.taskStatus':
+      if (params.source === 'cli' || params.source === 'mcp') {
+        await saveTask({ ...params, source: params.source })
+        broadcastUiUpdate()
+      }
+      return { ok: true }
     case 'extension.logActivity': {
       const action = typeof params.action === 'string' && params.action ? params.action : 'tool'
       const status = params.status === 'error' ? 'error' : params.status === 'info' ? 'info' : 'ok'
@@ -275,7 +305,8 @@ export async function executeBridgeMethod(method: string, params: Record<string,
       const durationMs = typeof params.durationMs === 'number' ? params.durationMs : undefined
       const step =
         params.step && typeof params.step === 'object' ? (params.step as Record<string, unknown>) : undefined
-      logActivity(action, status, detail, tabId, durationMs, step)
+      const runId = typeof params.runId === 'string' ? params.runId : undefined
+      logActivity(action, status, detail, tabId, durationMs, step, runId)
       return { ok: true }
     }
 
@@ -295,7 +326,8 @@ export async function executeBridgeMethod(method: string, params: Record<string,
     case 'extension.highlight': {
       const tabId = Number(params.tabId)
       const attachment = bgState.attachedTabs.get(tabId)
-      if (!attachment || attachment.detaching || bgState.config.paused || !bgState.config.showHighlights) return { ok: true }
+      if (!attachment || attachment.detaching || bgState.config.paused) return { ok: true }
+      attachment.lastCommandAt = Date.now()
       const payload = {
         type: 'browserpilot:highlight',
         action: params.action,
@@ -305,13 +337,11 @@ export async function executeBridgeMethod(method: string, params: Record<string,
         point: params.point,
         box: params.box,
         label: params.label,
-        showGhostCursor: bgState.config.showGhostCursor,
-        theme: bgState.config.theme,
-        language: bgState.config.language === 'en' ? 'en' : 'zh',
+        ...controlPreferences(),
       }
       await chrome.tabs.sendMessage(tabId, payload).catch(async () => {
         await chrome.scripting.executeScript({ target: { tabId }, files: ['content-script.js'] }).catch(() => {})
-        if (bgState.attachedTabs.get(tabId) !== attachment || attachment.detaching || bgState.config.paused || !bgState.config.showHighlights) return
+        if (bgState.attachedTabs.get(tabId) !== attachment || attachment.detaching || bgState.config.paused) return
         await chrome.tabs.sendMessage(tabId, payload).catch(() => {})
       })
       return { ok: true }
@@ -345,6 +375,12 @@ export async function executeBridgeMethod(method: string, params: Record<string,
 
     case 'extension.setControlBanner': {
       const tabId = Number(params.tabId)
+      const rec = bgState.attachedTabs.get(tabId)
+      const isHandoff = Boolean(params.active) && params.mode === 'handoff'
+      if (rec) {
+        rec.handoffActive = isHandoff
+        rec.lastCommandAt = Date.now()
+      }
       pushControlBanner(tabId, {
         active: Boolean(params.active),
         status: typeof params.status === 'string' ? params.status : undefined,
@@ -431,6 +467,29 @@ export async function executeBridgeMethod(method: string, params: Record<string,
         completedAt: d.endTime ? Date.parse(d.endTime) : undefined,
       }))
       return { downloads }
+    }
+
+    case 'bookmarks.tree':
+    case 'bookmarks.search':
+    case 'bookmarks.create':
+    case 'bookmarks.batchCreate':
+    case 'bookmarks.update':
+    case 'bookmarks.move':
+    case 'bookmarks.remove': {
+      const result = await executeBookmarkRpc(method, params)
+      if (method !== 'bookmarks.tree' && method !== 'bookmarks.search') {
+        const detail =
+          method === 'bookmarks.batchCreate'
+            ? `${Array.isArray(params.items) ? params.items.length : 0} items`
+            : typeof params.title === 'string' && params.title
+              ? params.title
+              : typeof params.id === 'string'
+                ? `#${params.id}`
+                : undefined
+        logActivity(method, 'ok', detail)
+        broadcastUiUpdate()
+      }
+      return result
     }
 
     default:

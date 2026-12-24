@@ -114,8 +114,8 @@ describe('LCU-Inspired Enhancements: Strict MCP Schemas, Host Stop Hooks & macOS
     await fs.rm(tempHome, { recursive: true, force: true })
   })
 
-  it('guarantees all 59 MCP tool schemas satisfy strict multi-host constraints and emits MCP initialize.instructions', async () => {
-    expect(TOOL_DEFINITIONS.length).toBe(59)
+  it('guarantees all 60 MCP tool schemas satisfy strict multi-host constraints and emits MCP initialize.instructions', async () => {
+    expect(TOOL_DEFINITIONS.length).toBe(60)
     const allIssues = TOOL_DEFINITIONS.flatMap((t) => validateStrictMcpToolSchema(t))
     expect(allIssues).toEqual([])
 

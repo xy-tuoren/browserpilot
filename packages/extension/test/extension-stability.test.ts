@@ -203,6 +203,25 @@ describe.skipIf(!chromeBin)('@browserpilot/extension long-stability: multi-tab c
     if (tempExtDir) await fs.rm(tempExtDir, { recursive: true, force: true }).catch(() => {})
   })
 
+  it('keeps session defaults separate from transient labels on attach, open and exec', async () => {
+    if (!transport || !manager) throw new Error('Browser fixture failed to initialize')
+    const { id: sessionId } = manager.createSession({ tabGroup: 'Saved', tabGroupColor: 'blue' })
+    const first = await manager.openTab({ sessionId, active: false, url: baseUrl })
+    await manager.resolveActiveTab({ tabId: first.tabId, sessionId, tabGroup: 'Read' })
+    const result = await manager.exec(sessionId, 'return (await tabs.open("about:blank", { background: true })).tabId', {
+      tabGroup: 'One-off',
+    })
+    expect(result.error).toBeUndefined()
+    const second = await manager.openTab({ sessionId, active: false, url: baseUrl })
+    const tabs = await transport.listTabs()
+    const saved = tabs.find(t => t.tabId === first.tabId)
+    expect(saved?.groupTitle).toBe('Saved')
+    expect(tabs.find(t => t.tabId === result.returnValue)?.groupTitle).toBe('One-off')
+    expect(tabs.find(t => t.tabId === second.tabId)?.groupId).toBe(saved?.groupId)
+    expect(manager.getOrCreateSession(sessionId).tabGroup).toBe('Saved')
+    for (const id of [first.tabId, Number(result.returnValue), second.tabId]) await manager.closeTab(id)
+  })
+
   it('controls 3 concurrent tabs across 2 separate Tab Groups with zero leakage and clean auto-ungrouping', async () => {
     if (!transport || !manager) throw new Error('Browser fixture failed to initialize')
 

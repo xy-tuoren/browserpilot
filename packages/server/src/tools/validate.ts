@@ -15,6 +15,7 @@ const IMPLICIT_ROUTING_PROPERTIES: Record<string, JsonSchemaProperty> = {
   clientId: { type: 'string' },
   tabGroup: { type: 'string' },
   tabGroupColor: { type: 'string', enum: [...TAB_GROUP_COLORS] },
+  noGroup: { type: 'boolean' },
 }
 
 function coerceAndValidateValue(value: unknown, schema: JsonSchemaProperty, fieldPath: string): unknown {

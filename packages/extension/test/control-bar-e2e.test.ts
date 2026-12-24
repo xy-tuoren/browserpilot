@@ -34,6 +34,7 @@ async function watchPage(browser: BrowserCDP, url: string) {
     try {
       const { result } = await send<{ result: { value: {
         caption: string; cursor: boolean; top: number; working: boolean; passthrough: boolean; motion: string; drifting: boolean
+        glow: boolean; highlight: boolean; theme: string
       } } }>('Runtime.callFunctionOn', {
         objectId: object.objectId, returnByValue: true,
         functionDeclaration: `function() {
@@ -44,6 +45,9 @@ async function watchPage(browser: BrowserCDP, url: string) {
           return {
             caption: caption.classList.contains('visible') ? caption.textContent : '',
             cursor: !!root.querySelector('.dp-cursor.visible'),
+            glow: getComputedStyle(border).display !== 'none',
+            highlight: !!root.querySelector('.dp-highlight.visible'),
+            theme: root.host.dataset.theme,
             top: this.getBoundingClientRect().top,
             working: border.hasAttribute('data-working'),
             passthrough: getComputedStyle(caption).pointerEvents === 'none' && getComputedStyle(border).pointerEvents === 'none',
@@ -269,10 +273,32 @@ it.skipIf(!chromeAvailable)('shows live cues without intercepting the target, le
     await expect.poll(view.activity).toMatchObject({ caption: '', cursor: false, working: false })
     expect(await view.text()).not.toContain('AI in control')
     await view.click('Resume all')
-    await transport.rpc('extension.setConfig', { showHighlights: false })
-    await expect.poll(view.activity).toBeNull()
+    await view.send('Emulation.setEmulatedMedia', { features: [
+      { name: 'prefers-reduced-motion', value: 'no-preference' },
+      { name: 'prefers-color-scheme', value: 'light' },
+    ] })
+    await transport.rpc('extension.setConfig', { theme: 'system', showHighlights: false, showAnimations: false })
     await tab.page.hover('#secret')
-    expect(await view.activity()).toBeNull()
+    await expect.poll(view.activity).toMatchObject({
+      glow: true, highlight: false, caption: 'Hovering', cursor: false, motion: '0s', drifting: false, theme: 'light',
+    })
+    await view.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] })
+    await expect.poll(view.activity).toMatchObject({ theme: 'dark' })
+    await transport.rpc('extension.setConfig', {
+      showHighlights: true, showEdgeGlow: false, showActionCaptions: false, showGhostCursor: true,
+    })
+    await tab.page.hover('#secret')
+    await expect.poll(view.activity).toMatchObject({ glow: false, highlight: true, caption: '', cursor: true })
+    await transport.rpc('extension.setConfig', { showHighlights: false, showGhostCursor: false })
+    await tab.page.hover('#secret')
+    await expect.poll(view.activity).toMatchObject({ glow: false, highlight: false, caption: '', cursor: false })
+    expect(await view.text()).not.toContain('Hovering')
+    await view.click('Pause all')
+    await expect.poll(view.text).toContain('All paused')
+    await view.click('Resume all')
+    await expect.poll(view.text).toContain('Resumed')
+    await view.click('Take over tab')
+    await expect.poll(view.activity).toBeNull()
   } finally {
     await harness.close()
     server.closeAllConnections()

@@ -1,5 +1,6 @@
 import type { ExtensionLanguage, ExtensionState } from '@browserpilot/protocol'
 import { MESSAGES, resolveLang } from './i18n.js'
+import { resolveTheme, systemTheme } from './theme.js'
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 
@@ -82,11 +83,15 @@ function applyLabels(lang: ExtensionLanguage, isDark: boolean): void {
   }
 }
 
+systemTheme?.addEventListener('change', () => {
+  if (currentState?.config.theme === 'system') render(currentState)
+})
+
 function render(state: ExtensionState): void {
   currentState = state
   const lang = resolveLang(state.config.language)
   const t = MESSAGES[lang]
-  const isDark = state.config.theme !== 'light'
+  const isDark = resolveTheme(state.config.theme) === 'dark'
   document.documentElement.dataset.theme = isDark ? 'dark' : 'light'
   applyLabels(lang, isDark)
 
@@ -186,7 +191,7 @@ $('btn-lang').addEventListener('click', () => {
 })
 
 $('btn-theme').addEventListener('click', () => {
-  const isDark = (currentState?.config.theme ?? 'dark') !== 'light'
+  const isDark = resolveTheme(currentState?.config.theme) === 'dark'
   const nextTheme = isDark ? 'light' : 'dark'
   document.documentElement.dataset.theme = nextTheme
   updateConfig({ theme: nextTheme })

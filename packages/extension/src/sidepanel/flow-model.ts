@@ -14,6 +14,7 @@ import { daemonFetchJson, type DaemonConnectionInfo } from './api.js'
 
 export interface FlowTarget extends ResolvedBrowserTarget {
   pageDigest?: string
+  origin?: string
   title: string
   host: string
   browser?: string
@@ -21,10 +22,14 @@ export interface FlowTarget extends ResolvedBrowserTarget {
 
 export interface StepPreview {
   action: ShortcutAction
+  destination?: string
   detail?: string
+  inputName?: string
+  expectedOrigin?: string
 }
 
 export interface FlowPreview extends Pick<ShortcutListEntry, 'name' | 'revision' | 'description'> {
+  pinned?: boolean
   /** Only a verified /api/demo/open response may opt into the demo routes. */
   demo?: { language: ExtensionLanguage; returnTabId?: number }
   steps: StepPreview[]
@@ -43,17 +48,66 @@ export interface PanelRun {
   legacy?: boolean
   recheckIndex?: number
   checkedPage?: FlowTarget
+  /** Only a recheck explicitly requested from this task may join its history. */
+  original?: PanelRun
+  checks?: PanelRun[]
 }
 
-function hostOf(url?: string): string {
+export function hostOf(url?: string): string {
   try { return new URL(url || '').host } catch { return '' }
+}
+
+export function originOf(url?: string): string {
+  try { return new URL(url || '').origin } catch { return '' }
+}
+
+export function flowOrigins(flow: FlowPreview): string[] {
+  return [...new Set(flow.steps.flatMap(s => [s.expectedOrigin || '', s.destination || '']).filter(Boolean))]
+}
+
+export function flowSites(flow: FlowPreview): string[] {
+  return [...new Set(flowOrigins(flow).map(hostOf).filter(Boolean))]
+}
+
+/** Display-only profile preferences, keyed by exact saved revision. A reused
+ * command must never inherit the title or pin of a different workflow. */
+function preferenceKey(flow: FlowPreview) {
+  return 'bp_flow_display_v1:' + flow.name + ':' + (flow.revision || '')
+}
+
+export function saveFlowDisplay(flow: FlowPreview, patch?: { title?: string; pinned?: boolean }): boolean {
+  try {
+    const key = preferenceKey(flow)
+    if (!patch) localStorage.removeItem(key)
+    else {
+      const saved = JSON.parse(localStorage.getItem(key) || '{}')
+      localStorage.setItem(key, JSON.stringify({ ...saved, ...patch }))
+    }
+    return true
+  } catch { return false }
+}
+
+function withDisplay(flow: FlowPreview): FlowPreview {
+  try {
+    const saved = JSON.parse(localStorage.getItem(preferenceKey(flow)) || '{}')
+    if (typeof saved.title === 'string' && saved.title.trim()) flow.description = saved.title.trim().slice(0, 64)
+    if (saved.pinned === true) flow.pinned = true
+  } catch { /* Profile storage may be disabled. The real command stays usable. */ }
+  return flow
+}
+
+export function sortFlows(list: FlowPreview[]) {
+  return list.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || a.name.localeCompare(b.name))
 }
 
 // Keep a display-only summary in panel memory. No values, script source, URL query or auth token.
 export function previewFlow(input: ShortcutListEntry): FlowPreview {
   const sc = shortcutPreview(input)
-  const steps: StepPreview[] = (sc.steps ?? []).map(({ action, ms, target, url }) => ({
+  const steps: StepPreview[] = (sc.steps ?? []).map(({ action, ms, target, url, inputName, expectedOrigin }) => ({
     action,
+    ...(inputName && { inputName }),
+    ...(expectedOrigin && { expectedOrigin }),
+    ...(url && (action === 'navigate' || action === 'goto') && { destination: originOf(url) }),
     detail: ms !== undefined ? ms + ' ms' : url ? hostOf(url) : target,
   }))
   if (!steps.length) steps.push({ action: 'script' })
@@ -64,7 +118,7 @@ export function previewFlow(input: ShortcutListEntry): FlowPreview {
 
 export async function fetchFlowPreviews(connection?: DaemonConnectionInfo): Promise<FlowPreview[]> {
   const list = await daemonFetchJson<{ shortcuts?: ShortcutListEntry[] }>('/api/shortcuts?view=preview', { connection })
-  return (list.shortcuts ?? []).map(previewFlow)
+  return sortFlows((list.shortcuts ?? []).map(item => withDisplay(previewFlow(item))))
 }
 
 export async function identifyPage(connection: DaemonConnectionInfo | null, tab?: AgentActiveTabContext | null): Promise<FlowTarget | undefined> {
@@ -78,7 +132,7 @@ export async function identifyPage(connection: DaemonConnectionInfo | null, tab?
   const host = hostOf(tab.url)
   const title = tab.title === tab.url ? host : displayLabel(tab.title) || host
   const browser = [connection.browser, connection.profile?.trim()].filter(Boolean).join(' / ')
-  return { clientId, tabId: tab.tabId, pageDigest, host, title, browser }
+  return { clientId, tabId: tab.tabId, pageDigest, origin: originOf(tab.url), host, title, browser }
 }
 
 export function sameTab(a?: FlowTarget, b?: FlowTarget): boolean {

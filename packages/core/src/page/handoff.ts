@@ -9,16 +9,23 @@ export interface HandoffDeps {
 
 async function cardPreferences(deps: HandoffDeps, language?: 'zh' | 'en') {
   const config = await deps.session.transport.getExtensionConfig?.().catch(() => null)
-  return { en: (language ?? config?.language) === 'en', theme: config?.theme }
+  return { en: (language ?? config?.language) === 'en', theme: config?.theme === 'system' ? undefined : config?.theme }
 }
 
 const approvalActions: Record<string, [string, string]> = {
   click: ['点击', 'Click'], fill: ['填写', 'Fill'], submit: ['提交', 'Submit'],
+  type: ['输入文字', 'Type text'], press_key: ['按键', 'Press key'], check: ['更改勾选状态', 'Change checkbox'],
+  select_option: ['选择选项', 'Select option'], upload_file: ['上传文件', 'Upload files'],
+  drag: ['拖拽', 'Drag'], tap: ['点按', 'Tap'], swipe: ['滑动', 'Swipe'],
   evaluate: ['执行脚本', 'Run script'], cdp: ['执行 CDP 命令', 'Run CDP command'],
   cookies: ['访问 Cookie', 'Access cookies'], storage: ['访问网页存储', 'Access web storage'],
 }
 
 function approvalReason(reason: string, en: boolean): string {
+  if (reason.startsWith('One-time confirmation required')) {
+    return en ? 'This action needs approval every time, even on trusted sites.'
+      : '此操作每次都需要单独确认，已信任的网站也不例外。'
+  }
   if (en) return reason
   const keyword = /^Matched high-risk action keyword "(.+)"$/.exec(reason)
   if (keyword) return `匹配高风险操作关键词「${keyword[1]}」`
@@ -32,7 +39,7 @@ type CardOptions = {
   en: boolean
   theme?: 'dark' | 'light'
   message: string
-  approval?: { action: string; hostname: string; reason?: string }
+  approval?: { action: string; hostname: string; reason?: string; singleUseId?: string }
 }
 
 // Both decisions use the same non-modal, closed shadow surface. Keep page and
@@ -46,8 +53,8 @@ function cardExpression({ en, theme, message, approval }: CardOptions): string {
     primary: approval ? (en ? 'Allow Once' : '允许本次') : (en ? 'Done, Continue AI' : '我已完成，继续执行'),
     disclosure: en ? 'Long-term access' : '长期授权',
     notice: en
-      ? 'Trusting this site also skips future in-page confirmations for this domain.'
-      : '信任后，此域名下的后续网页操作将免去页面内确认。',
+      ? 'Skip routine prompts on this site. Payments, deletions and other critical actions still require approval.'
+      : '信任后，此网站的普通操作将免确认。识别到付款、删除等重要操作时仍会单独询问。',
     trust: en ? 'Trust This Site and Allow' : '信任本站并允许本次',
   }
   return `(() => {
@@ -59,6 +66,15 @@ function cardExpression({ en, theme, message, approval }: CardOptions): string {
     host.id = hostId;
     host.style.cssText = 'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
     const shadow = host.attachShadow({mode: 'closed'});
+    // Pointer approval must not blur the field about to receive a key. Keyboard
+    // users can still tab into the card and return to the original focus target.
+    let returnFocus = approval && document.activeElement;
+    while (returnFocus?.shadowRoot?.activeElement) returnFocus = returnFocus.shadowRoot.activeElement;
+    if (approval) {
+      shadow.addEventListener('mousedown', event => {
+        if (event.target.closest('button,summary')) event.preventDefault();
+      });
+    }
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(\`
       * { box-sizing: border-box; }
@@ -160,8 +176,13 @@ function cardExpression({ en, theme, message, approval }: CardOptions): string {
     const button = (decision, label) => {
       const btn = make('button', decision, label);
       btn.type = 'button';
-      btn.onclick = () => {
-        globalThis.${approval ? '__browserpilotApprovalDecision' : '__browserpilotHandoffDone'}?.(decision);
+      btn.onclick = event => {
+        if (approval?.singleUseId && !event.isTrusted) return;
+        if (document.activeElement === host && returnFocus?.isConnected) {
+          returnFocus.focus?.({ preventScroll: true });
+        }
+        const reply = approval?.singleUseId && decision === 'allow' ? approval.singleUseId : decision;
+        globalThis.${approval ? '__browserpilotApprovalDecision' : '__browserpilotHandoffDone'}?.(reply);
         host.remove();
       };
       return btn;
@@ -177,7 +198,7 @@ function cardExpression({ en, theme, message, approval }: CardOptions): string {
     if (target) card.append(make('div', 'domain', target));
     card.append(make('div', 'msg', ${JSON.stringify(message)}));
     if (approval?.reason) card.append(make('div', 'reason', approval.reason));
-    if (approval && domain) {
+    if (approval && domain && !approval.singleUseId) {
       const access = make('details', 'access');
       access.append(make('summary', 'more', labels.disclosure), make('div', 'notice', labels.notice), button('trust', labels.trust));
       card.append(access);
@@ -263,25 +284,37 @@ export interface ActionApprovalResult {
   elapsedMs: number
 }
 
-/**
- * Displays an in-page high-risk action confirmation card inside the browser tab and pauses
- * until the user explicitly clicks "允许本次" ("Allow Once"), "信任本站" ("Trust This Site"),
- * or "拒绝" ("Deny").
- */
-export async function requestActionApproval(
-  deps: HandoffDeps,
-  options: {
-    action: string
-    detail: string
-    reason?: string
-    timeoutMs?: number
-    language?: 'zh' | 'en'
-  },
-): Promise<ActionApprovalResult> {
+export interface ActionApprovalOptions {
+  signal?: AbortSignal
+  action: string
+  detail: string
+  reason?: string
+  allowSiteTrust?: boolean
+  timeoutMs?: number
+  language?: 'zh' | 'en'
+}
+
+// The tab has a single approval surface. A second request must not replace the
+// visible question or consume the first request's reply.
+const pendingApprovals = new WeakSet<TabCDPSession>()
+
+export async function requestActionApproval(deps: HandoffDeps, options: ActionApprovalOptions): Promise<ActionApprovalResult> {
+  options.signal?.throwIfAborted()
+  if (pendingApprovals.has(deps.session)) throw new Error('Another action is waiting for approval on this tab.')
+  pendingApprovals.add(deps.session)
+  try {
+    return await displayApproval(deps, options)
+  } finally {
+    pendingApprovals.delete(deps.session)
+  }
+}
+
+async function displayApproval(deps: HandoffDeps, options: ActionApprovalOptions): Promise<ActionApprovalResult> {
   const tabId = deps.session.tabId
-  const timeoutMs = options.timeoutMs ?? 120_000
+  const timeoutMs = options.timeoutMs ?? 45_000
   const start = Date.now()
   const bindingName = '__browserpilotApprovalDecision'
+  const singleUseId = options.allowSiteTrust === false ? crypto.randomUUID() : undefined
 
   const [preferences, meta] = await Promise.all([
     cardPreferences(deps, options.language),
@@ -294,6 +327,7 @@ export async function requestActionApproval(
 
   await deps.session.ensureBaseDomains()
   await deps.session.send('Runtime.addBinding', { name: bindingName }).catch(() => {})
+  options.signal?.throwIfAborted()
   await deps.session.transport
     .setControlBanner?.(tabId, { active: true, status: 'Waiting for you...', mode: 'handoff' })
     .catch(() => {})
@@ -306,42 +340,53 @@ export async function requestActionApproval(
   const offBinding = deps.session.on('Runtime.bindingCalled', (params) => {
     if (params.name !== bindingName) return
     const payload = String(params.payload ?? '')
-    if (payload === 'trust') resolveDecision('trust')
-    else if (payload === 'allow') resolveDecision('allow')
+    if (payload === 'trust' && !singleUseId) resolveDecision('trust')
+    else if (payload === (singleUseId ?? 'allow')) resolveDecision('allow')
     else resolveDecision('deny')
   })
+  const offNavigation = deps.session.on('Page.frameNavigated', params => {
+    const frame = params.frame as { parentId?: string } | undefined
+    if (frame && !frame.parentId) resolveDecision('deny')
+  })
 
-  await deps.evaluate(cardExpression({
-    ...preferences,
-    message: options.detail,
-    approval: {
-      hostname,
-      action: Object.hasOwn(approvalActions, options.action)
-        ? approvalActions[options.action][preferences.en ? 1 : 0]
-        : options.action,
-      reason: options.reason && approvalReason(options.reason, preferences.en),
-    },
-  })).catch(() => {})
-
+  const abort = () => resolveDecision('deny')
+  options.signal?.addEventListener('abort', abort, { once: true })
   let timer: ReturnType<typeof setTimeout> | null = null
   try {
+    options.signal?.throwIfAborted()
+    await deps.evaluate(cardExpression({
+      ...preferences,
+      message: options.detail,
+      approval: {
+        hostname,
+        singleUseId,
+        action: Object.hasOwn(approvalActions, options.action)
+          ? approvalActions[options.action][preferences.en ? 1 : 0]
+          : options.action,
+        reason: options.reason && approvalReason(options.reason, preferences.en),
+      },
+    })).catch(() => resolveDecision('deny'))
     const outcome = await Promise.race([
       decisionPromise,
       new Promise<'timeout'>((resolve) => {
-        timer = setTimeout(() => resolve('timeout'), timeoutMs)
+        timer = setTimeout(() => resolve('timeout'), Math.max(0, timeoutMs - (Date.now() - start)))
       }),
     ])
+    const expired = outcome === 'timeout' || Date.now() - start >= timeoutMs
+    const cancelled = outcome === 'deny' || !!options.signal?.aborted
     return {
-      approved: outcome === 'allow' || outcome === 'trust',
-      trustSite: outcome === 'trust',
+      approved: !expired && !cancelled,
+      trustSite: !expired && !cancelled && outcome === 'trust',
       ...(hostname ? { hostname } : {}),
-      cancelled: outcome === 'deny',
-      timedOut: outcome === 'timeout',
+      cancelled,
+      timedOut: expired,
       elapsedMs: Date.now() - start,
     }
   } finally {
     if (timer) clearTimeout(timer)
+    options.signal?.removeEventListener('abort', abort)
     offBinding()
+    offNavigation()
     await deps.evaluate(`document.getElementById('__browserpilot_approval_host')?.remove()`).catch(() => {})
     await deps.session.transport
       .setControlBanner?.(tabId, { active: true, status: 'Active', mode: 'working' })

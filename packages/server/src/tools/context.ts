@@ -1,7 +1,18 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createDemoVideo, renderTraceViewerHtml, type ExecSandboxMode, type PdfOptions } from '@browserpilot/core'
-import type { TabGroupColor, TraceData } from '@browserpilot/protocol'
+import {
+  bindShortcutInputs,
+  isChatCommandName,
+  shortcutStepIssue,
+  validateShortcutTemplate,
+  type BookmarkBatchItemInput,
+  type BookmarkBatchResult,
+  type BookmarkNode,
+  type ShortcutIssue,
+  type TabGroupColor,
+  type TraceData,
+} from '@browserpilot/protocol'
 import { runWorkflowOnTab, type ReplayFlowStep } from '../workflow.js'
 import { addSchedule, executeScheduledTask, listSchedules, removeSchedule, toggleSchedule } from '../scheduler.js'
 import {
@@ -12,6 +23,7 @@ import {
   getSiteMemory,
   listShortcuts,
   listSiteMemories,
+  sanitizeShortcutName,
   saveShortcut,
   setSiteMemory,
 } from '../shortcuts-memory.js'
@@ -189,15 +201,16 @@ export const CONTEXT_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: 'browser_shortcuts',
     description:
-      'List, save, inspect, execute, or delete reusable named workflow shortcuts (/name) stored locally in ~/.browserpilot/shortcuts/.',
+      'List, save, inspect, run, or delete local /name workflow shortcuts. On action="save" during a chat turn, omit "steps" to save this turn’s captured replayable actions.',
     inputSchema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['list', 'save', 'get', 'run', 'delete'] },
-        name: { type: 'string', description: 'Shortcut name (e.g. "daily-login" or "/daily-login")' },
-        description: { type: 'string' },
-        steps: { type: 'array', items: { type: 'object' }, description: 'Workflow steps array to save' },
-        code: { type: 'string', description: 'Optional exec JavaScript snippet to save' },
+        name: { type: 'string', description: 'ASCII /command slug (e.g. "daily-check"); use "description" for Chinese titles' },
+        inputs: { type: 'object', description: 'Runtime inputs keyed by inputName' },
+        description: { type: 'string', description: 'Display title shown in Side Panel (supports Chinese)' },
+        steps: { type: 'array', items: { type: 'object' }, description: 'Declarative steps (omit in chat to save captured steps)' },
+        code: { type: 'string', description: 'Exec JS snippet (requires Allow Local Tools)' },
         tabId: { type: 'number' },
         sessionId: { type: 'string' },
       },
@@ -240,6 +253,49 @@ export const CONTEXT_TOOL_DEFINITIONS: ToolDefinition[] = [
         note: { type: 'string', description: 'Optional context note when action=set' },
         tabId: { type: 'number' },
         sessionId: { type: 'string' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'browser_bookmarks',
+    description:
+      'Manage Chrome bookmarks (tree, search, create, batch_create with dedupe/auto-folder, update, move, remove; syncs with Google Account).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['tree', 'search', 'create', 'create_folder', 'batch_create', 'update', 'move', 'remove'],
+        },
+        id: { type: 'string' },
+        parentId: { type: 'string' },
+        folderPath: { type: 'string', description: 'e.g. "书签栏/设计/动效"' },
+        title: { type: 'string' },
+        url: { type: 'string' },
+        query: { type: 'string' },
+        items: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              url: { type: 'string' },
+              parentId: { type: 'string' },
+              folderPath: { type: 'string' },
+              index: { type: 'number' },
+            },
+            required: ['title'],
+          },
+        },
+        index: { type: 'number' },
+        maxDepth: { type: 'number' },
+        foldersOnly: { type: 'boolean' },
+        limit: { type: 'number' },
+        ensureFolder: { type: 'boolean', description: 'Auto-create missing folders' },
+        skipDuplicates: { type: 'boolean', description: 'Skip duplicate URLs' },
+        dedupeScope: { type: 'string', enum: ['global', 'folder'] },
+        recursive: { type: 'boolean' },
       },
       required: ['action'],
     },
@@ -316,7 +372,7 @@ export const CONTEXT_TOOL_DEFINITIONS: ToolDefinition[] = [
         tabId: { type: 'number' },
         tabGroup: {
           type: 'string',
-          description: 'Short task name for the Chrome Tab Group (e.g. "调试看板", "Checkout QA", 2-5 words)',
+          description: 'Short task name for the Chrome Tab Group on opened or attached tabs.',
         },
         timeoutMs: { type: 'number' },
         tracePath: {
@@ -338,6 +394,27 @@ export const CONTEXT_TOOL_DEFINITIONS: ToolDefinition[] = [
     },
   },
 ]
+
+function formatBookmarkTreeLines(nodes: BookmarkNode[], depth = 0): string[] {
+  const lines: string[] = []
+  const indent = '  '.repeat(depth)
+  for (const node of nodes) {
+    if (node.url !== undefined) {
+      lines.push(`${indent}- [${node.id}] ${node.title || '(untitled)'} — ${node.url}`)
+    } else {
+      const childList = node.children ?? []
+      const folderCount = childList.filter((c) => c.url === undefined).length
+      const urlCount = childList.filter((c) => c.url !== undefined).length
+      const stats = childList.length > 0 ? ` (${urlCount} urls, ${folderCount} folders)` : ''
+      const syncTag = node.syncing ? ' [synced]' : ''
+      lines.push(`${indent}[Folder ${node.id}] ${node.title || '(root)'}${syncTag}${stats}`)
+      if (childList.length > 0) {
+        lines.push(...formatBookmarkTreeLines(childList, depth + 1))
+      }
+    }
+  }
+  return lines
+}
 
 export async function executeContextTool(
   ctx: ToolDispatchContext,
@@ -442,7 +519,7 @@ export async function executeContextTool(
     case 'browser_cookies': {
       const tab = await resolveTab()
       const action = String(args.action)
-      await enforceActionApproval(tab, { action: 'cookies', detail: `cookies.${action}(${String(args.name ?? args.url ?? 'page')})` })
+      await enforceActionApproval(tab, { action: 'cookies', detail: `cookies.${action}(${String(args.name ?? args.url ?? 'page')})` }, ctx)
       if (action === 'get') {
         const cookies = await tab.page.getCookies(args.url ? [String(args.url)] : undefined)
         return textResult(JSON.stringify(cookies, null, 2))
@@ -472,7 +549,7 @@ export async function executeContextTool(
       const tab = await resolveTab()
       const kind = args.kind === 'session' ? 'session' : 'local'
       const action = String(args.action)
-      await enforceActionApproval(tab, { action: 'storage', detail: `${kind}Storage.${action}(${String(args.key ?? '')})` })
+      await enforceActionApproval(tab, { action: 'storage', detail: `${kind}Storage.${action}(${String(args.key ?? '')})` }, ctx)
       if (action === 'get') return textResult(JSON.stringify(await tab.page.getStorage(kind), null, 2))
       if (action === 'set') {
         await tab.page.setStorage(kind, String(args.key), String(args.value ?? ''))
@@ -576,13 +653,96 @@ export async function executeContextTool(
         return textResult(JSON.stringify(sc, null, 2), { shortcut: sc })
       }
       if (action === 'save') {
+        const rawName = String(args.name ?? '').trim()
+        if (!rawName) {
+          throw new Error('Missing required parameter "name" for browser_shortcuts (save).')
+        }
+        let slug: string
+        try {
+          slug = sanitizeShortcutName(rawName)
+        } catch {
+          throw new Error(
+            `Invalid shortcut command name "${rawName}". Use ASCII letters, digits, "_" or "-" for "name" (e.g. "daily-check"), and put Chinese or display titles in "description".`,
+          )
+        }
+        if (!isChatCommandName(slug)) {
+          throw new Error(
+            `Invalid shortcut command name "${rawName}". Command names must be 1-48 ASCII characters matching [a-z0-9_-] without trailing "-".`,
+          )
+        }
+
+        const hasExplicitSteps = Array.isArray(args.steps) && args.steps.length > 0
+        const hasCode = typeof args.code === 'string' && args.code.trim().length > 0
+        let stepsToSave: ReplayFlowStep[] | undefined = hasExplicitSteps
+          ? (args.steps as ReplayFlowStep[])
+          : undefined
+        let usedCaptured = false
+
+        const describeIssue = (issue: ShortcutIssue): string => ({
+          sensitive: 'Cannot save shortcut: sensitive fields or credential values were detected.',
+          target: 'Cannot save shortcut: a target used a transient snapshot ref (e.g. e12) or could not be reliably located. Use a stable selector (#id, role=button[name="..."]) or omit "steps" to save captured actions.',
+          'multiple-tabs': 'Cannot save shortcut: actions spanned multiple tabs. Complete reusable steps on a single tab.',
+          incomplete: 'Cannot save shortcut: one or more browser actions failed or did not complete.',
+          unsupported: 'Cannot save shortcut: contains unsupported actions, non-HTTP(S) URLs, or exceeds 100 steps.',
+        })[issue]
+
+        if (!stepsToSave && !hasCode && ctx.shortcutCapture) {
+          const captured = ctx.shortcutCapture.resolveForSave()
+          if (!captured) {
+            throw new Error(
+              'No reusable browser actions were captured in this turn. Perform the browser actions first or pass an explicit "steps" array.',
+            )
+          }
+          if ('issue' in captured) {
+            throw new Error(describeIssue(captured.issue))
+          }
+          stepsToSave = captured.steps
+          usedCaptured = true
+        }
+
+        if (ctx.accessPolicy === 'browser-only') {
+          if (hasCode) {
+            throw new Error(
+              'browser_shortcuts (save) with "code" requires Allow Local Tools. Browser-only access can save declarative workflow steps, not host JavaScript scripts.',
+            )
+          }
+          if (!stepsToSave?.length || stepsToSave.length > 100) {
+            throw new Error('Shortcut must include 1-100 valid declarative workflow steps.')
+          }
+          const existing = await getShortcut(slug)
+          if (existing?.code) {
+            throw new Error(
+              `Cannot overwrite script shortcut "/${slug}" in browser-only mode (requires Allow Local Tools). Choose another name.`,
+            )
+          }
+          const validated = validateShortcutTemplate(stepsToSave)
+          for (const step of validated) {
+            const issue = shortcutStepIssue(step)
+            if (issue) throw new Error(describeIssue(issue))
+          }
+          stepsToSave = validated
+        }
+
+        const description = typeof args.description === 'string' ? args.description.trim() || undefined : undefined
         const saved = await saveShortcut({
-          name: String(args.name ?? ''),
-          description: typeof args.description === 'string' ? args.description : undefined,
-          steps: Array.isArray(args.steps) ? (args.steps as ReplayFlowStep[]) : undefined,
-          code: typeof args.code === 'string' ? args.code : undefined,
+          name: slug,
+          description,
+          steps: stepsToSave,
+          code: hasCode ? String(args.code) : undefined,
         })
-        return textResult(`Saved shortcut /${saved.name}`, { shortcut: saved })
+        ctx.shortcutCapture?.markSaved(saved.name)
+        const inputNames = Array.from(
+          new Set((saved.steps ?? []).flatMap((s) => (s.inputName ? [s.inputName] : []))),
+        )
+        const details = [
+          saved.description ? `"${saved.description}"` : '',
+          saved.steps ? `${saved.steps.length} step${saved.steps.length === 1 ? '' : 's'}` : 'JS script',
+          usedCaptured ? 'captured from session' : '',
+          inputNames.length ? `inputs: ${inputNames.join(', ')}` : '',
+        ]
+          .filter(Boolean)
+          .join(', ')
+        return textResult(`Saved shortcut /${saved.name}${details ? ` (${details})` : ''}`, { shortcut: saved })
       }
       if (action === 'delete') {
         const removed = await deleteShortcut(String(args.name ?? ''))
@@ -604,7 +764,7 @@ export async function executeContextTool(
           }
           return textResult(`Executed shortcut /${sc.name}\n${out || '(ok)'}`)
         }
-        const steps = sc.steps ?? []
+        const steps = bindShortcutInputs(sc.steps ?? [], args.inputs as Record<string, string> | undefined)
         await runWorkflowOnTab(ctx, tab, steps)
         return textResult(`Executed shortcut /${sc.name}: ${steps.length}/${steps.length} step(s) passed`, {
           name: sc.name,
@@ -711,6 +871,141 @@ export async function executeContextTool(
       throw new Error(`Unknown browser_memory action: ${action}`)
     }
 
+    case 'browser_bookmarks': {
+      const action = String(args.action)
+      const transport = manager.getTransport() as {
+        rpc?: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
+      }
+      if (typeof transport.rpc !== 'function') {
+        throw new Error(
+          'Chrome bookmarks require the BrowserPilot Chrome extension (not available in standalone Direct CDP mode).',
+        )
+      }
+
+      if (action === 'tree') {
+        const res = await transport.rpc<{ roots: BookmarkNode[]; totalFolders: number; totalBookmarks: number }>(
+          'bookmarks.tree',
+          {
+            ...(typeof args.parentId === 'string' ? { parentId: args.parentId } : {}),
+            ...(typeof args.folderPath === 'string' ? { folderPath: args.folderPath } : {}),
+            ...(typeof args.maxDepth === 'number' ? { maxDepth: args.maxDepth } : {}),
+            ...(typeof args.foldersOnly === 'boolean' ? { foldersOnly: args.foldersOnly } : {}),
+          },
+        )
+        const lines = [
+          `Chrome Bookmarks (${res.totalBookmarks} bookmarks across ${res.totalFolders} folders):`,
+          ...formatBookmarkTreeLines(res.roots),
+        ]
+        return textResult(lines.join('\n'), { ...res })
+      }
+
+      if (action === 'search') {
+        const res = await transport.rpc<{ matches: BookmarkNode[]; total: number }>('bookmarks.search', {
+          ...(typeof args.query === 'string' ? { query: args.query } : {}),
+          ...(typeof args.url === 'string' ? { url: args.url } : {}),
+          ...(typeof args.title === 'string' ? { title: args.title } : {}),
+          ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+        })
+        const lines = res.matches.length === 0
+          ? ['(no matching bookmarks)']
+          : [
+              `Found ${res.total} matching bookmark(s)${res.total > res.matches.length ? ` (showing ${res.matches.length})` : ''}:`,
+              ...res.matches.map((m) =>
+                m.url !== undefined
+                  ? `- [${m.id}] ${m.title || '(untitled)'} — ${m.url}${m.path ? ` (${m.path})` : ''}`
+                  : `- [Folder ${m.id}] ${m.title}${m.path ? ` (${m.path})` : ''}`,
+              ),
+            ]
+        return textResult(lines.join('\n'), { ...res })
+      }
+
+      if (action === 'create' || action === 'create_folder') {
+        const res = await transport.rpc<{
+          node?: BookmarkNode
+          created?: boolean
+          skipped?: boolean
+          reason?: string
+          existingId?: string
+          existingPath?: string
+          createdFolders: BookmarkNode[]
+        }>('bookmarks.create', {
+          title: typeof args.title === 'string' ? args.title : '',
+          ...(action === 'create' && typeof args.url === 'string' ? { url: args.url } : {}),
+          ...(typeof args.parentId === 'string' ? { parentId: args.parentId } : {}),
+          ...(typeof args.folderPath === 'string' ? { folderPath: args.folderPath } : {}),
+          ...(typeof args.index === 'number' ? { index: args.index } : {}),
+          ...(typeof args.ensureFolder === 'boolean' ? { ensureFolder: args.ensureFolder } : {}),
+          ...(typeof args.skipDuplicates === 'boolean' ? { skipDuplicates: args.skipDuplicates } : {}),
+          ...(typeof args.dedupeScope === 'string' ? { dedupeScope: args.dedupeScope } : {}),
+        })
+        if (res.skipped) {
+          return textResult(
+            `Skipped duplicate bookmark (existing [${res.existingId}]${res.existingPath ? ` at ${res.existingPath}` : ''})`,
+            res,
+          )
+        }
+        const n = res.node!
+        const kindLabel = n.url !== undefined ? 'bookmark' : 'folder'
+        const folderNotice = res.createdFolders.length > 0 ? ` (created ${res.createdFolders.length} folder(s))` : ''
+        return textResult(
+          `Created ${kindLabel} [${n.id}] "${n.title}"${n.url ? ` -> ${n.url}` : ''}${n.path ? ` in ${n.path}` : ''}${folderNotice}`,
+          res,
+        )
+      }
+
+      if (action === 'batch_create') {
+        const items = Array.isArray(args.items) ? (args.items as BookmarkBatchItemInput[]) : []
+        const res = await transport.rpc<BookmarkBatchResult>('bookmarks.batchCreate', {
+          items,
+          ...(typeof args.parentId === 'string' ? { parentId: args.parentId } : {}),
+          ...(typeof args.folderPath === 'string' ? { folderPath: args.folderPath } : {}),
+          ...(typeof args.ensureFolder === 'boolean' ? { ensureFolder: args.ensureFolder } : {}),
+          ...(typeof args.skipDuplicates === 'boolean' ? { skipDuplicates: args.skipDuplicates } : {}),
+          ...(typeof args.dedupeScope === 'string' ? { dedupeScope: args.dedupeScope } : {}),
+        })
+        const lines = [
+          `Batch bookmarks complete: created ${res.created.length}, skipped ${res.skipped.length} duplicate(s), created ${res.createdFolders.length} folder(s).`,
+        ]
+        if (res.createdFolders.length > 0) {
+          lines.push(`Created folders: ${res.createdFolders.map((f) => `[${f.id}] ${f.path ?? f.title}`).join(', ')}`)
+        }
+        if (res.skipped.length > 0) {
+          lines.push(`Skipped duplicates: ${res.skipped.map((s) => `${s.title} (${s.existingPath ?? s.existingId})`).join(', ')}`)
+        }
+        return textResult(lines.join('\n'), { ...res })
+      }
+
+      if (action === 'update') {
+        const res = await transport.rpc<{ node: BookmarkNode }>('bookmarks.update', {
+          id: String(args.id ?? ''),
+          ...(typeof args.title === 'string' ? { title: args.title } : {}),
+          ...(typeof args.url === 'string' ? { url: args.url } : {}),
+        })
+        return textResult(`Updated bookmark [${res.node.id}] "${res.node.title}"${res.node.url ? ` -> ${res.node.url}` : ''}`, res)
+      }
+
+      if (action === 'move') {
+        const res = await transport.rpc<{ node: BookmarkNode; createdFolders: BookmarkNode[] }>('bookmarks.move', {
+          id: String(args.id ?? ''),
+          ...(typeof args.parentId === 'string' ? { parentId: args.parentId } : {}),
+          ...(typeof args.folderPath === 'string' ? { folderPath: args.folderPath } : {}),
+          ...(typeof args.index === 'number' ? { index: args.index } : {}),
+          ...(typeof args.ensureFolder === 'boolean' ? { ensureFolder: args.ensureFolder } : {}),
+        })
+        return textResult(`Moved bookmark [${res.node.id}] "${res.node.title}" -> parent [${res.node.parentId ?? ''}]`, res)
+      }
+
+      if (action === 'remove') {
+        const res = await transport.rpc<{ removed: boolean; id: string; recursive: boolean }>('bookmarks.remove', {
+          id: String(args.id ?? ''),
+          ...(typeof args.recursive === 'boolean' ? { recursive: args.recursive } : {}),
+        })
+        return textResult(`Removed bookmark [${res.id}]${res.recursive ? ' (recursive)' : ''}`, res)
+      }
+
+      throw new Error(`Unknown browser_bookmarks action: ${action}`)
+    }
+
     case 'browser_downloads': {
       const tab = await resolveTab()
       const action = String(args.action)
@@ -809,7 +1104,7 @@ export async function executeContextTool(
           : rawContent
         const viewerUrl = ctx.registerTraceHtml?.(html)
         if (viewerUrl) {
-          await manager.openTab({ url: viewerUrl, tabGroup: 'trace', tabGroupColor: 'cyan' })
+          await manager.openTab({ url: viewerUrl, sessionId, tabGroup: ctx.tabGroup, tabGroupColor: ctx.tabGroupColor })
           return textResult(`Opened Trace Viewer in Chrome -> ${viewerUrl}`, { viewerUrl, path: resolved })
         }
         return textResult(`Loaded trace report (${resolved}, ${(Buffer.byteLength(html, 'utf8') / 1024).toFixed(1)} KB)`, {
@@ -842,7 +1137,7 @@ export async function executeContextTool(
         if (viewerUrl) {
           stopped.summary.viewerUrl = viewerUrl
           if (args.openViewer) {
-            await manager.openTab({ url: viewerUrl, tabGroup: 'trace', tabGroupColor: 'cyan' }).catch(() => {})
+            await manager.openTab({ url: viewerUrl, sessionId, tabGroup: ctx.tabGroup, tabGroupColor: ctx.tabGroupColor }).catch(() => {})
           }
         }
         const lines = [

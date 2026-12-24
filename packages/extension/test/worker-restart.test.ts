@@ -94,6 +94,8 @@ describe.skipIf(!chromeAvailable && !requireChrome)('MV3 worker restart preserve
   it('restores all three frames into a fresh core and submits the unchanged inner form without manual detach or reload', async () => {
     const first = harness.freshCore()
     const original = await first.manager.openTab({ url: mainUrl })
+    const groupId = (await first.manager.listTabs()).find(t => t.tabId === original.tabId)?.groupId
+    expect(groupId).toBeDefined()
     const framesBefore = await poll(async () => {
       const frames = await original.session.listFrames()
       return frames.length === 3 && frames.every((frame) => frame.url.startsWith('http:')) ? frames : undefined
@@ -143,6 +145,11 @@ describe.skipIf(!chromeAvailable && !requireChrome)('MV3 worker restart preserve
     expect(await identities(restored)).toEqual(before)
     expect(pageLoads).toEqual({ '/main': 1, '/outer': 1, '/inner': 1 })
     expect(harness.requests.some((request) => request.method === 'tabs.detach')).toBe(false)
+    // Session storage retains ownership of the original group across MV3 restarts.
+    const sibling = await second.manager.openTab({ url: 'about:blank', active: false })
+    const tabs = await second.manager.listTabs()
+    expect(tabs.find(t => t.tabId === restored.tabId)?.groupId).toBe(groupId)
+    expect(tabs.find(t => t.tabId === sibling.tabId)?.groupId).toBe(groupId)
     evidence.receipt = receipt
     evidence.passed = true
   }, 40_000)

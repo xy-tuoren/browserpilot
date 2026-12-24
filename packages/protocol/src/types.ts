@@ -15,6 +15,35 @@ export interface TabInfo {
   favIconUrl?: string
 }
 
+export interface BookmarkNode {
+  id: string
+  parentId?: string
+  index?: number
+  title: string
+  url?: string
+  folder?: boolean
+  syncing?: boolean
+  folderType?: string
+  dateAdded?: number
+  dateGroupModified?: number
+  path?: string
+  children?: BookmarkNode[]
+}
+
+export interface BookmarkBatchItemInput {
+  title: string
+  url?: string
+  parentId?: string
+  folderPath?: string
+  index?: number
+}
+
+export interface BookmarkBatchResult {
+  created: BookmarkNode[]
+  skipped: Array<{ title: string; url: string; reason: 'duplicate'; existingId: string; existingPath?: string }>
+  createdFolders: BookmarkNode[]
+}
+
 export interface BrowserClientInfo {
   clientId: string
   transport: 'extension-ws' | 'extension-native' | 'direct-cdp'
@@ -49,7 +78,7 @@ export interface DomainRules {
   trustedDomains?: string[]
 }
 
-export type ExtensionTheme = 'dark' | 'light'
+export type ExtensionTheme = 'dark' | 'light' | 'system'
 export type ExtensionLanguage = 'zh' | 'en'
 
 export type ApprovalMode = 'off' | 'high-risk' | 'strict'
@@ -60,9 +89,14 @@ export interface ExtensionConfig {
   profileLabel?: string
   approvalMode?: ApprovalMode
   autoAttach: boolean
+  /** Automatically detach debugging and ungroup temporary AI tabs after a task finishes or goes idle (default true). */
+  autoRelease?: boolean
   paused: boolean
   showHighlights: boolean
   showGhostCursor: boolean
+  showEdgeGlow?: boolean
+  showActionCaptions?: boolean
+  showAnimations?: boolean
   groupTabs: boolean
   daemonUrl: string
   authToken: string
@@ -77,6 +111,8 @@ export interface ExtensionState {
   config: ExtensionConfig
   attachedTabs: TabInfo[]
   recentActivity: ActivityLogEntry[]
+  recentTasks?: import('./activity.js').TaskSummary[]
+  pageApprovals?: import('./activity.js').PageApproval[]
   recentErrors?: Array<{ timestamp: number; tabId: number; text: string; url?: string }>
   recentFailedRequests?: Array<{ timestamp: number; tabId: number; method: string; status?: number; url: string; errorText?: string }>
   codegen?: {
@@ -89,13 +125,15 @@ export interface ExtensionState {
 
 export interface ActivityLogEntry {
   id: string
+  /** A single panel execution, never a tab, session, or connection credential. */
+  runId?: string
   timestamp: number
   tabId?: number
   action: string
   detail?: string
   status: 'ok' | 'error' | 'info'
   durationMs?: number
-  /** Optional replayable workflow step payload for one-click flow.json export */
+  /** Display-only target metadata. No form data or executable payloads. */
   step?: Record<string, unknown>
 }
 

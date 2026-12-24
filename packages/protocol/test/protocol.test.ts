@@ -432,12 +432,50 @@ describe('@browserpilot/protocol', () => {
     })
 
     it('classifies high-risk actions across Chinese/English keywords, sensitive domains, and strict mode', () => {
-      expect(classifyActionRisk({ mode: 'off', action: 'click', targetText: '立即支付' }).risk).toBe('low')
+      expect(classifyActionRisk({ mode: 'off', action: 'click', targetText: '立即发布' }).risk).toBe('low')
       expect(classifyActionRisk({ mode: 'high-risk', action: 'click', targetText: '立即支付 ¥199' }).risk).toBe('high')
       expect(classifyActionRisk({ mode: 'high-risk', action: 'click', targetText: 'Delete Account' }).risk).toBe('high')
       expect(classifyActionRisk({ mode: 'high-risk', action: 'click', targetText: 'Next Page', url: 'https://docs.example.com' }).risk).toBe('low')
       expect(classifyActionRisk({ mode: 'high-risk', action: 'click', targetText: 'Continue', url: 'https://checkout.stripe.com/pay/cs_123' }).risk).toBe('high')
       expect(classifyActionRisk({ mode: 'strict', action: 'cookies', url: 'https://example.com' }).risk).toBe('high')
+      for (const action of ['fill', 'type', 'check', 'press_key', 'drag', 'tap', 'swipe', 'select_option', 'upload_file', 'submit']) {
+        expect(classifyActionRisk({ mode: 'strict', action }).risk, action).toBe('high')
+        expect(classifyActionRisk({ mode: 'off', action }).risk, action).toBe('low')
+      }
+      expect(classifyActionRisk({ mode: 'strict', action: 'read' }).risk).toBe('low')
+      expect(classifyActionRisk({ mode: 'high-risk', action: 'tap', url: 'https://checkout.stripe.com' }).risk).toBe('high')
+    })
+
+    it('classifies the activated control inside a frame, preserving its label, selector and filters', () => {
+      const button = (target: string, targetText = 'Verify') =>
+        classifyActionRisk({ mode: 'high-risk', action: 'click', target, targetText, inFrame: true })
+      expect(button('#pay >> #inner >> #ok').risk).toBe('low')
+      expect(classifyActionRisk({ mode: 'off', action: 'click', target: '#pay >> span', targetText: 'Verify' })
+        .requiresOneTimeApproval).toBe(true)
+      expect(classifyActionRisk({ mode: 'off', action: 'click', target: '#frame >> #pay >> span',
+        targetText: 'Verify', inFrame: true, controlId: 'pay' }).requiresOneTimeApproval).toBe(true)
+      expect(button('#checkout >> #ok >> nth=1').risk).toBe('low')
+      expect(button('#pay >> #inner >> #ok', '立即支付').requiresOneTimeApproval).toBe(true)
+      expect(button('#frame >> #confirm-payment >> nth=0 >> visible=true').requiresOneTimeApproval).toBe(true)
+      expect(button('#frame >> #delete >> first').requiresOneTimeApproval).toBe(true)
+      expect(button('#frame >> role=button[name="Pay >> now"]').requiresOneTimeApproval).toBe(true)
+      expect(button('#pay >> #icon', '').requiresOneTimeApproval).toBe(true)
+      expect(classifyActionRisk({ mode: 'strict', action: 'tap', target: '#pay >> #ok', targetText: 'Verify', inFrame: true }))
+        .toMatchObject({ risk: 'high', reason: expect.stringContaining('Strict') })
+    })
+
+    it.each(['off', 'high-risk', 'strict'] as const)('always requires one-time approval for identified commitments in %s', mode => {
+      for (const label of ['付款', '立即支付 ¥199', '确认转账', '提交订单', '删除文件', '永久删除', '注销账号', '清空全部',
+        'Pay now', 'Confirm Payment', 'Send money', 'Transfer funds', 'Place order', 'Buy now', 'Delete Item', 'Remove permanently']) {
+        expect(classifyActionRisk({ mode, action: 'click', targetText: label }), label)
+          .toMatchObject({ risk: 'high', requiresOneTimeApproval: true })
+      }
+      expect(classifyActionRisk({ mode, action: 'tap', target: '#confirm-payment' }).requiresOneTimeApproval).toBe(true)
+      expect(classifyActionRisk({ mode, action: 'press_key', targetText: 'Delete account' }).requiresOneTimeApproval).toBe(true)
+      for (const label of ['Payment history', 'View deleted items', 'Replay', 'Payment methods', '取消支付', '查看已删除的文件']) {
+        expect(classifyActionRisk({ mode, action: 'click', targetText: label }).requiresOneTimeApproval, label).not.toBe(true)
+      }
+      expect(classifyActionRisk({ mode, action: 'fill', target: '#payment' }).requiresOneTimeApproval).not.toBe(true)
     })
 
     it('derives concise task Tab Group names from prompts while keeping default fallback color green', () => {

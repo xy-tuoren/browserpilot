@@ -1,6 +1,7 @@
-import { detectDefaultExtensionLanguage } from '../i18n.js'
-import { displayLabel } from '../page-label.js'
+import { detectDefaultExtensionLanguage, resolveLang } from '../i18n.js'
+import { pendingApprovals, recentTasks } from './task-history.js'
 import {
+  activitySummary,
   BROWSERPILOT_VERSION,
   compressRecordedSteps,
   DEFAULT_DAEMON_HOST,
@@ -24,14 +25,18 @@ export const KEEPALIVE_ALARM = 'browserpilot-keepalive'
 export const CONTEXT_MENU_PIN_ID = 'browserpilot-pin-element'
 
 export const DEFAULT_CONFIG: ExtensionConfig = {
-  theme: 'dark',
+  theme: 'system',
   language: detectDefaultExtensionLanguage(),
   profileLabel: '',
-  approvalMode: 'off',
+  approvalMode: 'high-risk',
   autoAttach: true,
+  autoRelease: true,
   paused: false,
   showHighlights: true,
   showGhostCursor: true,
+  showEdgeGlow: true,
+  showActionCaptions: true,
+  showAnimations: true,
   groupTabs: true,
   daemonUrl:
     typeof __BROWSERPILOT_DEFAULT_DAEMON_URL__ === 'string' && __BROWSERPILOT_DEFAULT_DAEMON_URL__
@@ -44,15 +49,25 @@ export const DEFAULT_CONFIG: ExtensionConfig = {
   },
 }
 
+export interface ManagedTabGroup {
+  id: number
+  windowId: number
+  title: string
+  color: TabGroupColor
+  /** Original tab index captured when grouping an existing user tab so detach can restore it safely. */
+  originIndex?: number
+}
+
 export interface AttachedTabRecord {
   tabId: number
   attachedAt: number
+  restoredAt?: number
   lastCommandAt: number
+  lastInputAt?: number
+  activeCommands?: number
+  handoffActive?: boolean
+  noGroup?: boolean
   detaching?: Promise<void>
-  tabGroup?: string
-  tabGroupColor?: TabGroupColor
-  groupedByExtension?: boolean
-  assignedGroupId?: number
   childSessions: Map<string, AttachedTargetInfo>
   needsChildTargetRecovery?: boolean
   lastPinnedVar?: string
@@ -91,7 +106,8 @@ export const bgState = {
     errorText?: string
   }>,
   pendingRequestsByTab: new Map<string, { url: string; method: string }>(),
-  tabGroupIds: new Map<string, number>(),
+  // Only tabs we placed into groups, never entries inferred from a group title.
+  managedTabs: new Map<number, ManagedTabGroup>(),
   codegen: {
     active: false,
     tabId: undefined as number | undefined,
@@ -119,7 +135,7 @@ export async function getSingleTabInfo(tabId: number): Promise<TabInfo | undefin
   if (!t || t.id === undefined) return undefined
   const rec = bgState.attachedTabs.get(t.id)
   const gid = t.groupId !== undefined && t.groupId >= 0 ? t.groupId : undefined
-  let groupTitle: string | undefined = rec?.tabGroup
+  let groupTitle: string | undefined
   if (gid !== undefined && chrome.tabGroups?.get) {
     const grp = await chrome.tabGroups.get(gid).catch(() => null)
     if (grp?.title) groupTitle = grp.title
@@ -161,7 +177,7 @@ export async function listAllTabs(): Promise<TabInfo[]> {
       active: Boolean(t.active),
       attached: Boolean(rec),
       groupId: gid,
-      groupTitle: (gid !== undefined ? groupTitleById.get(gid) : undefined) ?? rec?.tabGroup,
+      groupTitle: gid !== undefined ? groupTitleById.get(gid) : undefined,
       openerTabId: t.openerTabId,
       status: t.status,
       favIconUrl: t.favIconUrl,
@@ -180,6 +196,8 @@ export async function getExtensionState(): Promise<ExtensionState> {
     config: bgState.config,
     attachedTabs: tabs.filter((t) => t.attached),
     recentActivity: bgState.recentActivity.slice(-80),
+    recentTasks: recentTasks(),
+    pageApprovals: pendingApprovals(),
     recentErrors: bgState.recentErrors.slice(-50),
     recentFailedRequests: bgState.recentFailedRequests.slice(-50),
     codegen: {
@@ -246,16 +264,17 @@ export function logActivity(
   tabId?: number,
   durationMs?: number,
   step?: Record<string, unknown>,
+  runId?: string,
 ): void {
   const entry: ActivityLogEntry = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     timestamp: Date.now(),
     tabId,
-    action,
-    detail: detail && displayLabel(detail),
+    action: /^[\w.-]{1,64}$/.test(action) ? action : 'tool',
+    ...(runId && /^(?:sp_[a-z0-9]+_[a-z0-9]+|[\da-f-]{36})$/i.test(runId) ? { runId } : {}),
     status,
     durationMs,
-    ...(step ? { step } : {}),
+    ...activitySummary(action, step, detail),
   }
   bgState.recentActivity.push(entry)
   if (bgState.recentActivity.length > MAX_ACTIVITY_BUFFER) {
@@ -265,19 +284,68 @@ export function logActivity(
   broadcastUiUpdate()
 }
 
+let badgeTitleSeq = 0
+
+function setActionTitle(title: string): void {
+  if (typeof chrome.action?.setTitle !== 'function') return
+  void chrome.action.setTitle({ title }).catch(() => {})
+}
+
+function shortTabTitle(tab: chrome.tabs.Tab | null, tabId: number): string {
+  const raw = (tab?.title || tab?.url || '').trim()
+  if (!raw) return `#${tabId}`
+  return raw.length > 36 ? raw.slice(0, 35) + '…' : raw
+}
+
 export function updateBadge(): void {
+  const seq = ++badgeTitleSeq
+  const zh = resolveLang(bgState.config.language) === 'zh'
+  const count = bgState.attachedTabs.size
+
   if (bgState.config.paused) {
     void chrome.action.setBadgeText({ text: '⏸' }).catch(() => {})
     void chrome.action.setBadgeBackgroundColor({ color: '#985600' }).catch(() => {})
+    setActionTitle(
+      zh
+        ? count > 0
+          ? `BrowserPilot — 已暂停（受控 ${count} 个标签页）`
+          : 'BrowserPilot — 已暂停'
+        : count > 0
+          ? `BrowserPilot — Paused (${count} controlled tab${count === 1 ? '' : 's'})`
+          : 'BrowserPilot — Paused',
+    )
     return
   }
   if (bgState.transportMode === 'disconnected') {
     void chrome.action.setBadgeText({ text: '' }).catch(() => {})
+    setActionTitle(zh ? 'BrowserPilot — 未连接本地服务' : 'BrowserPilot — Disconnected')
     return
   }
-  const count = bgState.attachedTabs.size
+
   void chrome.action.setBadgeText({ text: count > 0 ? String(count) : 'ON' }).catch(() => {})
   void chrome.action.setBadgeBackgroundColor({ color: count > 0 ? '#151515' : '#555555' }).catch(() => {})
+
+  if (count === 0) {
+    setActionTitle(zh ? 'BrowserPilot — 已连接（空闲待命）' : 'BrowserPilot — Connected (idle)')
+    return
+  }
+
+  const header = zh
+    ? `BrowserPilot — 正在控制 ${count} 个标签页`
+    : `BrowserPilot — Controlling ${count} tab${count === 1 ? '' : 's'}`
+  setActionTitle(header)
+
+  if (typeof chrome.action?.setTitle !== 'function' || typeof chrome.tabs?.get !== 'function') return
+  const tabIds = Array.from(bgState.attachedTabs.keys())
+  const sample = tabIds.slice(0, 3)
+  void Promise.all(sample.map((id) => chrome.tabs.get(id).catch(() => null))).then((tabs) => {
+    if (seq !== badgeTitleSeq) return
+    const lines = tabs.map((tab, i) => `• ${shortTabTitle(tab, sample[i])}`)
+    if (tabIds.length > sample.length) {
+      lines.push(zh ? `…等共 ${tabIds.length} 个` : `…and ${tabIds.length - sample.length} more`)
+    }
+    setActionTitle(`${header}\n${lines.join('\n')}`)
+  })
 }
 
 export function getContextMenuPinTitle(lang?: ExtensionConfig['language']): string {
@@ -308,11 +376,16 @@ export function loadConfig(): Promise<void> {
       const stored = await chrome.storage.local.get(STORAGE_CONFIG_KEY)
       const saved = stored[STORAGE_CONFIG_KEY] as Partial<ExtensionConfig> | undefined
       if (saved) {
+        // Profiles from before approvalMode was stored used automatic execution.
         const approvalMode =
           saved.approvalMode === 'high-risk' || saved.approvalMode === 'strict' ? saved.approvalMode : 'off'
         bgState.config = {
           ...DEFAULT_CONFIG,
           ...saved,
+          autoRelease: saved.autoRelease ?? true,
+          // Older versions used showHighlights as a master switch for the entire overlay.
+          showEdgeGlow: saved.showEdgeGlow ?? saved.showHighlights ?? true,
+          showActionCaptions: saved.showActionCaptions ?? saved.showHighlights ?? true,
           language: saved.language === 'en' || saved.language === 'zh' ? saved.language : detectDefaultExtensionLanguage(),
           approvalMode,
           profileLabel: typeof saved.profileLabel === 'string' ? saved.profileLabel : '',
@@ -331,6 +404,12 @@ export function loadConfig(): Promise<void> {
   return configLoadInFlight
 }
 
+// Only forward visual preferences to content scripts. Config also contains local connection secrets.
+export function controlPreferences() {
+  const { theme, language, showGhostCursor, showHighlights, showEdgeGlow, showActionCaptions, showAnimations } = bgState.config
+  return { theme, language, showGhostCursor, showHighlights, showEdgeGlow, showActionCaptions, showAnimations }
+}
+
 export function pushControlBanner(
   tabId: number,
   opts: { active: boolean; status?: string; mode?: 'working' | 'handoff' },
@@ -338,21 +417,18 @@ export function pushControlBanner(
   // Progress from an operation finishing after takeover must not revive the controls.
   const attachment = bgState.attachedTabs.get(tabId)
   if (opts.active && (!attachment || attachment.detaching)) return
-  const show = opts.active && bgState.config.showHighlights
   const payload = {
     type: 'browserpilot:control-banner',
-    active: show,
+    active: opts.active,
     attached: Boolean(attachment),
-    showGhostCursor: bgState.config.showGhostCursor,
+    ...controlPreferences(),
     status: opts.status,
     paused: bgState.config.paused,
-    theme: bgState.config.theme,
-    language: bgState.config.language === 'en' || bgState.config.language === 'zh' ? bgState.config.language : detectDefaultExtensionLanguage(),
     mode: opts.mode ?? 'working',
   }
   void chrome.tabs.sendMessage(tabId, payload).catch(async () => {
     if (bgState.attachedTabs.get(tabId) !== attachment) return
-    if (!show) {
+    if (!opts.active) {
       await chrome.scripting
         .executeScript({
           target: { tabId },

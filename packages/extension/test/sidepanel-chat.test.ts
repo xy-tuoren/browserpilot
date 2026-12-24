@@ -5,6 +5,7 @@ import {
   extractAgentQuestions,
   formatAgentQuestionReply,
   readStoredConversations,
+  stripRedundantQuestionFallback,
 } from '../src/sidepanel/chat-utils.js'
 import type { AgentStreamEvent } from '@browserpilot/protocol'
 import {
@@ -256,7 +257,7 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
     }
     internal.connected = true
     vi.spyOn(chatApi, 'getActiveTabContext').mockResolvedValue({ tabId: 7, url: 'https://example.com' })
-    vi.spyOn(chatApi, 'cancelAgentRun').mockResolvedValue()
+    vi.spyOn(chatApi, 'cancelAgentRun').mockResolvedValue(true)
     let emit: ((ev: AgentStreamEvent) => void) | undefined
     let rejectStream: ((reason: Error) => void) | undefined
     const stream = vi.spyOn(chatApi, 'streamDaemonChat').mockImplementation(async (_req, onEvent) => {
@@ -334,7 +335,7 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
 
     const toolDetailsBefore = list.querySelectorAll<HTMLDetailsElement>('.chat-tool')[0]
     const stepsBefore = list.querySelector<HTMLDetailsElement>('.chat-steps')!
-    expect(stepsBefore.querySelector('summary')?.textContent).toContain('browser_snapshot')
+    expect(stepsBefore.querySelector('summary')?.textContent).toMatch(/读取页面|Read page/)
     const thinkingDetailsBefore = list.querySelectorAll<HTMLDetailsElement>('.chat-thinking')[0]
     expect(toolDetailsBefore).toBeDefined()
     expect(thinkingDetailsBefore).toBeDefined()
@@ -372,8 +373,8 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
     // 4. Verify content updates landed cleanly
     const thinkingBody = list.querySelectorAll('.chat-thinking-body')[0]
     expect(thinkingBody.textContent).toBe('Planning step 1... done.')
-    const toolDetailPre = list.querySelectorAll('.tool-detail')[0]
-    expect(toolDetailPre.textContent).toContain('Captured [e1] Submit')
+    expect(toolDetailsAfter.textContent).not.toContain('Captured [e1] Submit')
+    expect(toolDetailsAfter.textContent).toContain('42 ms')
     const chatBody = list.querySelectorAll('.chat-text')[0]
     expect(chatBody.innerHTML).toContain('<strong>Submit</strong>')
 
@@ -589,12 +590,13 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
       expect.objectContaining({
         permissionMode: 'ask',
         allowLocalTools: true,
-        tabGroup: 'Check local config',
       }),
       expect.any(Function),
       expect.any(Object),
       'zh',
     )
+
+    expect(stream.mock.calls.at(-1)?.[0]).not.toHaveProperty('tabGroup')
 
     // Switch to 'auto' mode -> marks danger/auto class and forwards permissionMode: 'auto'
     toggle.click()
@@ -847,6 +849,112 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
     submitBtn.click()
     await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
     expect(stream.mock.calls[0][0].prompt).toBe('[1] 截图保存\n[3] 继续提交表单\nOther: 顺便检查网络面板')
+    expect(pending.querySelector('.chat-question-card')).toBeNull()
+  })
+
+  it('presents multi-question prompts one question at a time, auto-advances on single-select, supports Back navigation, and strips redundant fallback text while active', async () => {
+    const ctrl = new SidePanelChatController()
+    ctrl.init()
+    vi.spyOn(chatApi, 'fetchDetectedAgents').mockResolvedValue([
+      {
+        id: 'antigravity-acp',
+        name: 'Antigravity',
+        protocol: 'acp',
+        command: 'agy',
+        available: true,
+        builtin: true,
+        supportsResume: true,
+        supportsPermissions: true,
+      },
+    ])
+    vi.spyOn(chatApi, 'getActiveTabContext').mockResolvedValue({ tabId: 12, url: 'https://linux.do/t/topic/3202326' })
+    const stream = vi.spyOn(chatApi, 'streamDaemonChat').mockResolvedValue()
+
+    const questions = [
+      {
+        question: '你想把网站放到 Chrome 收藏夹的哪个位置？',
+        is_multi_select: false,
+        options: ['(Recommended) 新建文件夹', '按现有目录合并'],
+      },
+      {
+        question: '书签名称希望用哪种格式？',
+        is_multi_select: false,
+        options: ['(Recommended) 网站名 - 特点简述', '仅保留网站名'],
+      },
+    ]
+    const fallbackText = [
+      '已提取 27 个网站。',
+      '',
+      '你想把网站放到 Chrome 收藏夹的哪个位置？',
+      '- [1] (Recommended) 新建文件夹',
+      '- [2] 按现有目录合并',
+      '',
+      '书签名称希望用哪种格式？',
+      '- [1] (Recommended) 网站名 - 特点简述',
+      '- [2] 仅保留网站名',
+    ].join('\n')
+
+    const msg: ChatMessage = {
+      id: 'a_q_stepper',
+      role: 'assistant',
+      text: fallbackText,
+      thinking: '',
+      tools: [
+        {
+          callId: 'ask_stepper',
+          name: 'Run ask_question',
+          status: 'ok',
+          input: { questions },
+        },
+      ],
+      permissions: [],
+      streaming: false,
+    }
+
+    const prompt = extractAgentQuestions(msg)!
+    expect(stripRedundantQuestionFallback(fallbackText, prompt)).toBe('已提取 27 个网站。')
+
+    ;(ctrl as unknown as { messages: ChatMessage[] }).messages.push(msg)
+    ctrl.onStateChanged('zh', true)
+
+    const list = byId('chat-messages')
+    const pending = byId('chat-pending')
+    const card = pending.querySelector('.chat-question-card')!
+    expect(card).toBeTruthy()
+    // Redundant option bullets are hidden in the bubble while QuestionCard is active, while intro prose remains
+    const bubbleText = list.querySelector('.chat-text')?.textContent ?? ''
+    expect(bubbleText).toContain('已提取 27 个网站。')
+    expect(bubbleText).not.toContain('仅保留网站名')
+
+    // Only Question 1 is visible initially (NOT stacked with Question 2)
+    expect(card.textContent).toContain('问题 1 / 2')
+    expect(card.textContent).toContain('你想把网站放到 Chrome 收藏夹的哪个位置？')
+    expect(card.textContent).not.toContain('书签名称希望用哪种格式？')
+    expect(card.querySelectorAll('.chat-q-opt')).toHaveLength(2)
+    expect(card.querySelectorAll('.chat-q-step-pill')).toHaveLength(2)
+
+    // Clicking option [2] on Q1 auto-advances immediately to Q2 (does not submit yet)
+    card.querySelectorAll<HTMLButtonElement>('.chat-q-opt')[1].click()
+    await vi.waitFor(() => expect(card.textContent).toContain('问题 2 / 2'))
+    expect(stream).not.toHaveBeenCalled()
+    expect(card.textContent).toContain('书签名称希望用哪种格式？')
+    expect(card.textContent).not.toContain('你想把网站放到 Chrome 收藏夹的哪个位置？')
+    expect(card.querySelectorAll('.chat-q-step-pill')[0].textContent).toBe('✓')
+
+    // Clicking Back returns to Q1 with option [2] preserved as selected
+    card.querySelector<HTMLButtonElement>('.chat-q-nav')!.click()
+    await vi.waitFor(() => expect(card.textContent).toContain('问题 1 / 2'))
+    expect(card.querySelectorAll('.chat-q-opt')[1].classList.contains('is-selected')).toBe(true)
+
+    // Clicking Next returns to Q2, then clicking option [1] on the final question submits both answers
+    card.querySelector<HTMLButtonElement>('.chat-q-submit')!.click()
+    await vi.waitFor(() => expect(card.textContent).toContain('问题 2 / 2'))
+    card.querySelectorAll<HTMLButtonElement>('.chat-q-opt')[0].click()
+
+    await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
+    expect(stream.mock.calls[0][0].prompt).toBe(
+      '1. 你想把网站放到 Chrome 收藏夹的哪个位置？\n   → [2] 按现有目录合并\n2. 书签名称希望用哪种格式？\n   → [1] 网站名 - 特点简述',
+    )
     expect(pending.querySelector('.chat-question-card')).toBeNull()
   })
 })

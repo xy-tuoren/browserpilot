@@ -6,9 +6,26 @@ BrowserPilot provides deterministic, idempotent batch execution so AI agents can
 
 ---
 
+## Check the connection and permissions from the CLI
+
+1. Run `browserpilot doctor --check --json`. Read `stage` and `nextStep`. With several browsers, specify `--client <id>`. Use `doctor --smoke` to test a temporary page. `localAgentAvailable` reports agent detection separately.
+2. Use `browserpilot click --help` for one command or `browserpilot --help --all` for the full reference. Scripts can read `--json` with `clients`, `tabs`, `snapshot`, `fill`, `click` and `wait`. Check the intended result after an action completes.
+3. Page approval prompts identify the original tab on stderr. They expire after at most 45 seconds, sooner if the caller's deadline is near. MCP clients can send a progress token for notifications. Denial and expiry do not trigger an automatic retry.
+4. With `browserpilot ask "..." --permission-mode ask`, choose an agent permission option in an interactive terminal. Blank input, invalid choices, non-interactive input and `--json` deny pending permission requests. Page approval rules still apply independently.
+
+## Tab groups
+
+**Group new AI tabs** is on by default. The first new AI tab in a window starts a `browserpilot` group. Subsequent tabs and concurrent tasks share it. Reading, selecting or controlling an existing tab preserves its group. If the name belongs to a user group, new tabs stay ungrouped.
+
+- Set `--tab-group "name"` on `browserpilot open` or `session new` only when the user requests a separate group. A one-off command does not change the session default.
+- For quiet lookups, use `browserpilot open <url> --background --no-group`. Changing this setting only affects future tabs.
+- When you move a tab to another group or change a group's name or color, disconnecting preserves your edits. By default, `tabs organize` skips tabs that already belong to a group.
+
+When Chrome automatically pins new groups, closing a window can leave an entry on the bookmarks bar. Disconnecting the tabs in BrowserPilot first removes them from unchanged groups that BrowserPilot created and keeps the pages open. [How Chrome saves and ungroups tabs](https://support.google.com/chrome/answer/2391819?co=GENIE.Platform%3DDesktop&hl=en).
+
 ## Observe, Act & Verify
 
-BrowserPilot's built-in agent runs in **browser-only** mode by default. Its 20-tool profile includes `browser_batch`. For external MCP clients, pass `--caps=interaction` to enable `browser_batch` alongside the default 20-tool `core` profile. Tool groups control discovery; actual permissions are determined by the credentials used for the connection.
+The default **Browser Only** profile for the side panel exposes 21 tools including `browser_batch`. The default external MCP profile exposes 21 tools including `browser_exec`. Add `--caps=interaction` to enable batches for an external MCP client. Tool groups determine discovery. The connection credential determines access.
 
 1. Call `browser_open_tab` or `browser_navigate` with `returnSnapshot: true` to obtain a fresh page and element refs in a single call. For an already-open tab, call `browser_snapshot` or `browser_find`. Keep the returned `clientId`, `tabId`, and `operationId` together. With the CLI, read these fields from `browserpilot snapshot --json`.
 2. Batch known actions on that tab and end with an assertion on the intended outcome:
@@ -55,7 +72,9 @@ browserpilot ask "Summarize this page and check console errors" --tab 1
 browserpilot ask "Run the checkout check" --agent claude-code --local
 ```
 
-Agent chats use **browser-only credentials** by default: the daemon permits individual web-page tools and rejects arbitrary `browser_exec`, raw CDP, local file paths, and stored workflow execution. Built-in Codex chats also disable native host tools and inherited third-party MCP servers. Pass `--local` or enable **Allow Local Tools** in the Side Panel when local access is needed. Custom CLI adapters remain trusted local programs; scoped MCP credentials do not OS-sandbox the adapter process itself.
+Agent chats use **browser-only credentials** by default. The daemon permits individual web-page tools and rejects arbitrary `browser_exec`, raw CDP, local file paths, and stored workflow execution. Built-in Codex chats also disable native host tools and inherited third-party MCP servers. Pass `--local` for local access from the CLI. Custom CLI adapters remain trusted local programs. Scoped MCP credentials do not OS-sandbox the adapter process itself.
+
+The side panel remembers **Agent Permissions** separately for each agent in the current browser profile, including across new chats and browser restarts. **Local Tools** requests approval and **Full Access** automatically approves local tool requests. Choose **Browser Only** to clear the saved grant. Manage in-page action approvals separately under **Settings → Security & permissions**.
 
 ---
 

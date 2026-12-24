@@ -8,6 +8,16 @@ const actionLabels: Record<ShortcutAction, LocalizedLabel> & Record<string, Loca
   'tabs.create': ['新建标签页', 'Create tab'], 'tab.attach': ['连接标签页', 'Attach to tab'],
   'tab.detach': ['断开标签页', 'Detach tab'], 'tab.detached': ['标签页已断开', 'Tab detached'],
   'bridge.connect': ['连接本地服务', 'Connect to daemon'], 'bridge.ready': ['浏览器已就绪', 'Browser ready'],
+  snapshot: ['读取页面', 'Read page'], screenshot: ['截取页面', 'Take screenshot'],
+  shortcuts: ['运行快捷流', 'Run flow'], evaluate: ['执行页面脚本', 'Evaluate script'],
+  chat: ['对话任务', 'Chat task'], recheck: ['复查快捷流', 'Recheck flow'],
+  markdown: ['读取正文', 'Read article'], clean_html: ['读取网页结构', 'Read page structure'],
+  'Page.navigate': ['打开页面', 'Open page'], batch: ['执行一组操作', 'Run actions'],
+  'element.picked': ['选取元素', 'Pick element'], 'element.pin': ['固定元素', 'Pin element'],
+  fill_form: ['填写表单', 'Fill form'], network: ['检查网络请求', 'Inspect requests'],
+  bookmarks: ['处理书签', 'Manage bookmarks'], exec: ['运行脚本', 'Run script'],
+  handoff: ['等待接管', 'Wait for handoff'], console: ['读取控制台', 'Read console'],
+  tabs: ['查看标签页', 'List tabs'], read: ['读取页面', 'Read page'], find: ['查找内容', 'Find content'],
   'codegen.start': ['开始录制', 'Start recording'], 'codegen.stop': ['停止录制', 'Stop recording'],
   navigate: ['打开页面', 'Open page'], goto: ['打开页面', 'Open page'],
   click: ['单击', 'Click'], dblclick: ['双击', 'Double-click'],
@@ -25,7 +35,26 @@ export function actionLabel(action: string, lang: ExtensionLanguage): string {
 }
 
 export function flowTitle(flow: FlowPreview, lang: ExtensionLanguage): string {
-  return flow.demo ? (lang === 'zh' ? '核对待处理订单' : 'Verify pending orders') : flow.description || '/' + flow.name
+  if (flow.demo) return lang === 'zh' ? '核对待处理订单' : 'Verify pending orders'
+  if (flow.description) return flow.description
+  if (!/^\d+$/.test(flow.name)) return '/' + flow.name
+  const actions = flow.steps.map(s => s.action)
+  const primary = actions.find(action => !['navigate', 'goto', 'wait', 'hover', 'scroll'].includes(action)) ?? actions[0]
+  const check = actions.at(-1)
+  const label = actionLabel(primary, lang)
+  return check && check !== primary && check.startsWith('assert_')
+    ? label + (lang === 'zh' ? '并' : ' · ') + actionLabel(check, lang) : label
+}
+
+export function stepSummary(flow: FlowPreview, index: number, lang: ExtensionLanguage, originalIndex?: number) {
+  const step = flow.steps[index]
+  const action = stepLabel(flow, index, lang, originalIndex)
+  if (flow.demo || !step.detail) return action
+  if (step.action === 'wait' && !/^\d+ ms$/.test(step.detail)) {
+    return lang === 'zh' ? '等待页面元素出现' : 'Wait for a page element'
+  }
+  if (step.action === 'navigate' || step.action === 'goto') return action + ' · ' + step.detail
+  return action
 }
 
 const demoSteps = [
@@ -47,6 +76,7 @@ const statuses: Record<PanelRun['status'], [string, string]> = {
 }
 
 export function runStatus(run: PanelRun, lang: ExtensionLanguage): string {
+  if (run.status === 'done' && run.recheckIndex !== undefined) return lang === 'zh' ? '复查通过' : 'Recheck passed'
   return statuses[run.status][lang === 'zh' ? 0 : 1]
 }
 
@@ -73,13 +103,13 @@ export function demoRepairHint(run: PanelRun, lang: ExtensionLanguage): string {
     : 'Click “' + fix + '” on the demo page, then recheck this step.'
 }
 
-export function runMessage(run: PanelRun, lang: ExtensionLanguage): string {
+export function runMessage(run: PanelRun, lang: ExtensionLanguage, includeStep = true): string {
   const zh = lang === 'zh'
   if (run.status === 'unknown') return MESSAGES[lang].wfUnknown
   if (run.status === 'failed') {
     const reason = reasons[run.reason ?? 'step'] ?? reasons.step
     const index = (run.recheckIndex ?? run.completed) + 1
-    const prefix = run.runId ? (zh ? '第 ' + index + ' 步 · ' : 'Step ' + index + ' · ') : ''
+    const prefix = includeStep && run.runId ? (zh ? '第 ' + index + ' 步 · ' : 'Step ' + index + ' · ') : ''
     const check = run.diagnostic
     if (check?.problem === 'not-visible') {
       return prefix + (zh ? '没有看到目标元素。检查筛选条件或等待页面加载后再复查。' : 'Target not visible. Check filters or wait for the page to load.')

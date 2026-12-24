@@ -1,19 +1,20 @@
 import {
+  activitySummary,
   buildBatchSteps,
-  isUrlAllowedByDomainRules,
-  matchesDomainPattern,
   WORKFLOW_VERSION,
   formatStepsAsCode,
-  type ApprovalMode,
   type CodegenFormat,
-  type ExtensionLanguage,
   type ExtensionState,
 } from '@browserpilot/protocol'
 import { MESSAGES, resolveLang } from './i18n.js'
-import { daemonFetchJson, getActiveTabContext, safeSendMessage } from './sidepanel/api.js'
+import { daemonFetchJson, safeSendMessage } from './sidepanel/api.js'
+import { mountSettings } from './sidepanel/settings.js'
+import { resolveTheme, systemTheme } from './theme.js'
 import { SidePanelChatController } from './sidepanel/chat.js'
-import { displayLabel, pageLabel } from './page-label.js'
+import { renderControlledTabs } from './sidepanel/components/ControlledTabs.js'
 import { actionLabel } from './sidepanel/flow-copy.js'
+import { positionMenu } from './sidepanel/components/PanelDialog.js'
+import { organizeWindow } from './sidepanel/components/TabActions.js'
 import { closeAllCustomSelects, enhanceCustomSelect } from './sidepanel/components/CustomSelect.js'
 import { SidePanelWorkflowsController } from './sidepanel/manage.js'
 
@@ -28,8 +29,9 @@ enhanceCustomSelect(document.getElementById('chat-agent') as HTMLSelectElement |
   minMenuWidth: 236,
 })
 enhanceCustomSelect(document.getElementById('chat-history') as HTMLSelectElement | null, {
-  variant: 'ghost',
-  minMenuWidth: 248,
+  variant: 'history',
+  align: 'right',
+  minMenuWidth: 296,
 })
 enhanceCustomSelect(document.getElementById('wf-agent-proto') as HTMLSelectElement | null, {
   variant: 'form',
@@ -58,7 +60,21 @@ workflowsCtrl.flows.show = () => {
   flowsSubTab = 'shortcuts'
   if (state) render(state)
   $('sp-main').scrollTop = 0
+  void workflowsCtrl.refreshShortcuts()
 }
+workflowsCtrl.flows.showTask = () => $('tab-activity').click()
+workflowsCtrl.flows.approvalTitle = id => state?.attachedTabs.find(tab => tab.tabId === id)?.title
+workflowsCtrl.flows.onTaskChange = () => {
+  const flows = workflowsCtrl.flows
+  $('tab-activity').classList.toggle('has-dot', !!flows.hasTask)
+  if (state && activeTab === 'activity') drawControlledTabs(state)
+}
+workflowsCtrl.flows.openAgent = (run, page) => {
+  if (workflowsCtrl.flows.busy) return
+  $('tab-chat').click()
+  chatCtrl.prepareShortcut(run, page)
+}
+$('wf-create-ai').addEventListener('click', () => workflowsCtrl.flows.openAgent?.())
 chatCtrl.init()
 workflowsCtrl.init()
 
@@ -177,175 +193,31 @@ function renderRecordPanel(next: ExtensionState): void {
   })
 }
 
-function renderDomainChips(
-  containerId: string,
-  domains: string[],
-  kind: 'blocked' | 'allowed' | 'trusted',
-  emptyText: string,
-): void {
-  const box = $(containerId)
-  box.innerHTML = ''
-  if (!domains.length) {
-    box.innerHTML = `<span class="muted">${escapeHtml(emptyText)}</span>`
-    return
-  }
-  for (const domain of domains) {
-    const chip = document.createElement('span')
-    chip.className = `chip ${kind}`
-    const remove = document.createElement('button')
-    remove.dataset.remove = domain
-    remove.title = (resolveLang(state?.config.language) === 'zh' ? '移除 ' : 'Remove ') + domain
-    remove.setAttribute('aria-label', remove.title)
-    remove.textContent = '×'
-    chip.append(domain, remove)
-    box.appendChild(chip)
-  }
-  box.querySelectorAll<HTMLButtonElement>('button[data-remove]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      if (!state) return
-      const target = btn.dataset.remove
-      const current = state.config.domainRules
-      const nextRules =
-        kind === 'blocked'
-          ? { ...current, blockedDomains: current.blockedDomains.filter((d) => d !== target) }
-          : kind === 'trusted'
-            ? { ...current, trustedDomains: (current.trustedDomains ?? []).filter((d) => d !== target) }
-            : { ...current, allowedDomains: current.allowedDomains.filter((d) => d !== target) }
-      void safeSendMessage({ type: 'browserpilot:update-config', patch: { domainRules: nextRules } }).then(() =>
-        refresh(),
-      )
-    })
-  })
-}
-
-// The summary reflects this profile's rules, even when the daemon is offline.
-let activeSite: URL | null = null
-let siteRevision = 0
-async function refreshSite(): Promise<void> {
-  if (activeTab !== 'security') return
-  const revision = ++siteRevision
-  const tab = await getActiveTabContext()
-  if (revision !== siteRevision || activeTab !== 'security') return
-  activeSite = tab?.url && /^https?:\/\//i.test(tab.url) && URL.canParse(tab.url) ? new URL(tab.url) : null
-  if (state) renderSitePolicy(state)
-}
-
-function renderSitePolicy(next: ExtensionState): void {
-  const zh = resolveLang(next.config.language) === 'zh'
-  const { domainRules, approvalMode } = next.config
-  const access = $('sec-access')
-  const url = activeSite?.href
-  const allowed = url && isUrlAllowedByDomainRules(url, domainRules)
-  const trusted = url && domainRules.trustedDomains?.some((p) => matchesDomainPattern(url, p))
-  $('sec-current-heading').textContent = zh ? '当前站点规则' : 'Current site rules'
-  $('sec-host').textContent = activeSite?.hostname || (zh ? '请切换到普通网页' : 'Switch to a web page')
-  access.className = allowed ? 'ok' : 'error'
-  access.textContent = !activeSite ? '' : allowed ? (zh ? '允许接管' : 'Allowed') : (zh ? '禁止接管' : 'Blocked')
-  $('sec-policy').textContent = !allowed ? '' : trusted ? (zh ? '已信任，跳过网页操作确认' : 'Trusted · skips page approvals')
-    : approvalMode === 'strict' ? (zh ? '写入操作均需确认' : 'Confirm all write actions')
-      : approvalMode === 'high-risk' ? (zh ? '仅高危操作需要确认' : 'Confirm high-risk actions')
-        : (zh ? '网页操作确认已关闭' : 'Page approvals off')
-  $<HTMLButtonElement>('sec-block-current').disabled = !allowed
-}
-
-chrome.tabs?.onActivated?.addListener(() => void refreshSite())
-chrome.tabs?.onUpdated?.addListener((_id, change, tab) => {
-  if (tab.active && (change.url || change.status === 'complete')) void refreshSite()
-})
-chrome.windows?.onFocusChanged?.addListener(() => void refreshSite())
-
-function renderSecurityPanel(next: ExtensionState): void {
+const settings = mountSettings(() => activeTab === 'security', refresh)
+function drawControlledTabs(next: ExtensionState) {
+  const flows = workflowsCtrl.flows
   const lang = resolveLang(next.config.language)
-  const t = MESSAGES[lang]
-  const mode: ApprovalMode = next.config.approvalMode ?? 'off'
-
-  renderSitePolicy(next)
-  $('sec-prefs-heading').textContent = lang === 'zh' ? '外观与偏好' : 'Appearance and preferences'
-  $('sp-lbl-lang').textContent = lang === 'zh' ? '界面语言' : 'Language'
-  $('sp-lbl-auto-attach').textContent = t.autoAttach
-  $('sp-row-auto-attach').title = t.autoAttachTip
-  $('sp-lbl-highlights').textContent = t.highlights
-  $('sp-row-highlights').title = t.highlightsTip
-  $('sp-lbl-cursor').textContent = t.ghostCursor
-  $('sp-row-cursor').title = t.ghostCursorTip
-  $('sp-lbl-groups').textContent = t.groupTabs
-  $('sp-row-groups').title = t.groupTabsTip
-  $<HTMLInputElement>('sp-opt-auto-attach').checked = next.config.autoAttach
-  $<HTMLInputElement>('sp-opt-highlights').checked = next.config.showHighlights
-  $<HTMLInputElement>('sp-opt-cursor').checked = next.config.showGhostCursor
-  $<HTMLInputElement>('sp-opt-groups').checked = next.config.groupTabs
-
-  $('sp-lbl-agents').textContent = t.localAgentsHeading
-  $('sp-lbl-advanced').textContent = lang === 'zh' ? '本地服务与连接' : 'Local connection'
-  $('sp-lbl-daemon-url').textContent = t.daemonUrlLabel
-  $('sp-lbl-auth-token').textContent = t.authTokenLabel
-  const daemonInp = $<HTMLInputElement>('sp-inp-daemon-url')
-  const tokenInp = $<HTMLInputElement>('sp-inp-auth-token')
-  tokenInp.placeholder = t.authTokenPlaceholder
-  if (document.activeElement !== daemonInp) daemonInp.value = next.config.daemonUrl
-  if (document.activeElement !== tokenInp) tokenInp.value = next.config.authToken
-  $('sp-conn-save').textContent = t.save
-  $('sp-reconnect').textContent = t.reconnect
-  $('sp-lbl-ext-id').textContent = t.extIdLabel
-  $('sp-ext-id').textContent = next.extensionId
-
-  $('sec-approval-heading').textContent = t.securityApprovalHeading
-  $('appr-off').textContent = t.approvalOff
-  $('appr-high').textContent = t.approvalHighRisk
-  $('appr-strict').textContent = t.approvalStrict
-  $('appr-off').classList.toggle('active-pill', mode === 'off')
-  $('appr-high').classList.toggle('active-pill', mode === 'high-risk')
-  $('appr-strict').classList.toggle('active-pill', mode === 'strict')
-  document.querySelectorAll('#security-section .seg-btn').forEach((el) => el.setAttribute('aria-pressed', String(el.classList.contains('active-pill'))))
-  $('sec-approval-desc').textContent =
-    mode === 'strict' ? t.approvalDescStrict : mode === 'high-risk' ? t.approvalDescHighRisk : t.approvalDescOff
-
-  $('sec-site-access-heading').textContent = t.siteAccessHeading
-  $('sec-profile-heading').textContent = t.profileLabelHeading
-  const profInput = $<HTMLInputElement>('sec-profile-input')
-  profInput.placeholder = t.profileLabelPlaceholder
-  if (document.activeElement !== profInput) {
-    profInput.value = next.config.profileLabel ?? ''
-  }
-  $('sec-profile-save').textContent = t.save
-
-  $('sec-blocked-heading').textContent = t.blockedHeading
-  $('sec-allowed-heading').textContent = t.allowedHeading
-  $('sec-trusted-heading').textContent = t.trustedHeading
-  const trustedDomains = next.config.domainRules.trustedDomains ?? []
-  $('sec-blocked-count').textContent = String(next.config.domainRules.blockedDomains.length)
-  $('sec-allowed-count').textContent = String(next.config.domainRules.allowedDomains.length || (lang === 'zh' ? '未限制' : 'Unrestricted'))
-  $('sec-trusted-count').textContent = String(trustedDomains.length)
-  const trustedHint = $('sec-trusted-hint')
-  trustedHint.textContent = t.trustedHint
-  trustedHint.style.display = trustedDomains.length ? 'none' : ''
-  $<HTMLInputElement>('sec-blocked-input').placeholder = t.domainInputPlaceholder
-  $<HTMLInputElement>('sec-allowed-input').placeholder = t.domainInputPlaceholder
-  $('sec-blocked-add').textContent = t.addDomain
-  $('sec-allowed-add').textContent = t.addDomain
-  $('sec-block-current').textContent = t.blockCurrentSite
-  $('sec-allowed-hint').textContent = t.allowedDomainsHint
-
-  renderDomainChips('sec-blocked-chips', next.config.domainRules.blockedDomains, 'blocked', t.noDomainsConfigured)
-  renderDomainChips('sec-allowed-chips', next.config.domainRules.allowedDomains, 'allowed', t.noDomainsConfigured)
-  renderDomainChips('sec-trusted-chips', trustedDomains, 'trusted', t.noDomainsConfigured)
+  renderControlledTabs($('sp-tabs'), next.attachedTabs, lang, next.recentActivity, () => flows.busy ? flows.current?.target.tabId
+    : flows.runningAgent ? flows.agentTask?.tabId : undefined)
 }
 
+systemTheme?.addEventListener('change', () => {
+  if (state?.config.theme === 'system') render(state)
+})
 function render(next: ExtensionState): void {
   state = next
   const lang = resolveLang(next.config.language)
   const t = MESSAGES[lang]
-  const isDark = next.config.theme !== 'light'
+  const isDark = resolveTheme(next.config.theme) === 'dark'
   document.documentElement.dataset.theme = isDark ? 'dark' : 'light'
   document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN'
   document.title = t.companionTitle
 
   $('sp-title').textContent = 'BrowserPilot'
   $('sp-title').title = t.companionTitle
-  $('sp-lang').textContent = lang === 'zh' ? 'EN' : '中文'
-  $('sp-lang').title = t.langToggleTitle
   const themeBtn = $('sp-theme')
-  themeBtn.innerHTML = isDark ? SUN_ICON_SVG : MOON_ICON_SVG
+  themeBtn.innerHTML = (isDark ? SUN_ICON_SVG : MOON_ICON_SVG) + '<span class="btn-label"></span>'
+  setButtonLabel(themeBtn, lang === 'zh' ? isDark ? '切换为浅色' : '切换为深色' : isDark ? 'Switch to light' : 'Switch to dark')
   themeBtn.title = `${t.themeTitle} (${isDark ? t.themeDark : t.themeLight})`
   themeBtn.setAttribute('aria-label', themeBtn.title)
 
@@ -370,7 +242,17 @@ function render(next: ExtensionState): void {
   tabFlowsEl.classList.toggle('has-dot', isRecording)
   tabFlowsEl.classList.toggle('dot-rec', isRecording)
 
-  $('wf-sub-shortcuts').textContent = t.wfSaved
+  $('wf-sub-shortcuts').textContent = lang === 'zh' ? '← 返回已保存' : '← Saved flows'
+  $('wf-create-ai').querySelector('span')!.textContent = lang === 'zh' ? '让 AI 做一次' : 'Do it once with AI'
+  const recording = flowsSubTab === 'record'
+  $('wf-heading').textContent = recording ? t.tabRecord : lang === 'zh' ? '我的快捷流' : 'My flows'
+  $('wf-new').hidden = recording
+  setButtonLabel($('wf-new'), lang === 'zh' ? '新建' : 'New')
+  $('chat-add').title = lang === 'zh' ? '添加到任务' : 'Add to task'
+  $('chat-add').setAttribute('aria-label', $('chat-add').title)
+  setButtonLabel($('chat-select-target'), lang === 'zh' ? '选择目标网页' : 'Choose a page')
+  setButtonLabel($('chat-open-flows'), lang === 'zh' ? '运行快捷流' : 'Run a flow')
+  setButtonLabel($('chat-debug'), lang === 'zh' ? '检查页面报错' : 'Inspect page errors')
   const subRecordEl = $('wf-sub-record')
   $('lbl-wf-record').textContent = t.tabRecord
   subRecordEl.classList.toggle('has-dot', isRecording)
@@ -379,7 +261,8 @@ function render(next: ExtensionState): void {
   $('lbl-tab-security').textContent = t.tabSecurity
   $('sp-tabs-count').textContent = String(next.attachedTabs.length)
   $('tabs-heading').textContent = t.activeTabsHeading
-  $('sp-organize-tabs').textContent = t.organizeTabs
+  setButtonLabel($('sp-organize-tabs'), t.chatPromptOrganize)
+  $('feed-scope').textContent = lang === 'zh' ? '此浏览器最近的操作' : 'Recent browser actions'
   $('act-clear').textContent = t.clearActivity
 
   const errs = next.recentErrors ?? []
@@ -387,13 +270,14 @@ function render(next: ExtensionState): void {
   chatCtrl.onStateChanged(lang, next.connected, { errors: errs, failedRequests: nets })
   workflowsCtrl.setLanguage(lang)
   workflowsCtrl.flows.setPaused(next.config.paused)
+  workflowsCtrl.flows.setActivities(next.recentActivity, next.attachedTabs.length, next.recentTasks, next.pageApprovals)
 
   const paused = next.config.paused
   const status = paused ? 'paused' : next.connected ? 'on' : ''
   $('sp-dot').className = 'dot ' + status
   const statusEl = $('sp-status')
-  statusEl.textContent = paused ? t.statusPaused : !next.connected ? t.statusOffline
-    : next.transport === 'native' ? t.statusNative : t.statusWs
+  statusEl.textContent = paused ? t.statusPaused : !next.connected ? t.statusOffline : t.statusNative
+  statusEl.title = next.connected && next.transport !== 'native' ? t.statusWs : statusEl.textContent
   statusEl.className = 'status ' + status
   const pauseBtn = $('sp-pause')
   if (pauseBtn.dataset.paused !== String(paused)) {
@@ -402,6 +286,8 @@ function render(next: ExtensionState): void {
   }
   setButtonLabel(pauseBtn, paused ? t.resume : t.pause)
   pauseBtn.classList.toggle('warn', paused)
+  pauseBtn.title = paused ? t.resume : t.pause
+  pauseBtn.setAttribute('aria-label', pauseBtn.title)
   pauseBtn.hidden = !next.connected && !paused
 
   const isChatTab = activeTab === 'chat'
@@ -414,16 +300,14 @@ function render(next: ExtensionState): void {
   $('tab-workflows').classList.toggle('active', isWorkflowsTab)
   $('tab-security').classList.toggle('active', isSecurityTab)
 
-  $('wf-sub-shortcuts').classList.toggle('active-pill', flowsSubTab === 'shortcuts')
-  $('wf-sub-record').classList.toggle('active-pill', flowsSubTab === 'record')
+  $('wf-sub-shortcuts').hidden = flowsSubTab === 'shortcuts'
+  $('wf-create-ai').hidden = flowsSubTab === 'record'
+  $<HTMLButtonElement>('wf-sub-record').disabled = flowsSubTab === 'record'
   document.querySelectorAll('.tabs .tab-btn').forEach((el) => el.setAttribute('aria-pressed', String(el.classList.contains('active'))))
-  $('wf-sub-shortcuts').setAttribute('aria-pressed', String(flowsSubTab === 'shortcuts'))
-  $('wf-sub-record').setAttribute('aria-pressed', String(flowsSubTab === 'record'))
   $('wf-shortcuts-pane').style.display = flowsSubTab === 'shortcuts' ? '' : 'none'
   $('wf-record-pane').style.display = flowsSubTab === 'record' ? '' : 'none'
-  const viewingFlows = isWorkflowsTab && flowsSubTab === 'shortcuts'
-  $('wf-run-strip').hidden = viewingFlows
-  workflowsCtrl.flows.setVisible(viewingFlows)
+  $('wf-run-strip').hidden = isActivityTab
+  workflowsCtrl.flows.setVisible(isActivityTab)
 
   $('sp-main').classList.toggle('chat-mode', isChatTab)
   $('chat-section').style.display = isChatTab ? 'flex' : 'none'
@@ -442,26 +326,11 @@ function render(next: ExtensionState): void {
     return
   }
   if (isSecurityTab) {
-    renderSecurityPanel(next)
+    settings.render(next)
     return
   }
 
-  $('sp-organize-tabs').hidden = !next.attachedTabs.length
-  const tabsEl = $('sp-tabs')
-  tabsEl.innerHTML = ''
-  if (next.attachedTabs.length === 0) {
-    tabsEl.className = 'empty-box'
-    tabsEl.textContent = t.noTabsShort
-  } else {
-    tabsEl.className = ''
-    for (const tab of next.attachedTabs) {
-      const card = document.createElement('div')
-      card.className = 'card'
-      const title = tab.title === tab.url ? t.untitled : displayLabel(tab.title) || t.untitled
-      card.innerHTML = `<div class="entry-head"><span>${escapeHtml(title)}</span><span class="ok">CDP</span></div><div class="detail">${escapeHtml(pageLabel(tab.url))}</div>`
-      tabsEl.appendChild(card)
-    }
-  }
+  drawControlledTabs(next)
 
   const heading = $('feed-heading')
   const feedEl = $('sp-feed')
@@ -479,7 +348,9 @@ function render(next: ExtensionState): void {
     card.className = 'timeline-row'
     const dur = item.durationMs !== undefined ? ` (${item.durationMs}ms)` : ''
     const action = actionLabel(item.action, lang)
-    const detail = item.detail
+    const safe = activitySummary(item.action, item.step, item.detail)
+    const detail = [item.tabId !== undefined ? (lang === 'zh' ? '标签页 ' : 'Tab ') + item.tabId : '',
+      safe.detail === '<REDACTED>' ? '' : safe.detail].filter(Boolean).join(' · ')
     const mark = item.status === 'ok' ? '✓' : item.status === 'error' ? '!' : 'i'
     const statusText = item.status === 'ok' ? (lang === 'zh' ? '成功' : 'Success')
       : item.status === 'error' ? (lang === 'zh' ? '失败' : 'Failed') : (lang === 'zh' ? '信息' : 'Info')
@@ -506,11 +377,18 @@ $('tab-chat').addEventListener('click', () => {
 $('tab-activity').addEventListener('click', () => {
   closeAllCustomSelects()
   activeTab = 'activity'
+  const flows = workflowsCtrl.flows
+  if (state?.attachedTabs.length && !flows.current && !flows.agentTask) {
+    $<HTMLDetailsElement>('controlled-tabs').open = true
+  }
   if (state) render(state)
+  $('sp-main').scrollTop = 0
 })
 $('tab-workflows').addEventListener('click', () => {
   closeAllCustomSelects()
+  flowsSubTab = state?.codegen?.active ? 'record' : 'shortcuts'
   activeTab = 'workflows'
+  $('sp-main').scrollTop = 0
   if (state) render(state)
   if (flowsSubTab === 'shortcuts') void workflowsCtrl.refreshShortcuts()
 })
@@ -526,8 +404,7 @@ $('wf-sub-record').addEventListener('click', () => {
 $('tab-security').addEventListener('click', () => {
   closeAllCustomSelects()
   activeTab = 'security'
-  activeSite = null
-  void refreshSite()
+  settings.activate()
   if (state) render(state)
   const drawer = document.getElementById('sec-agents-drawer') as HTMLDetailsElement | null
   if (drawer?.open) void workflowsCtrl.refreshAgents()
@@ -688,69 +565,9 @@ $('act-clear').addEventListener('click', () => {
   void safeSendMessage({ type: 'browserpilot:clear-activity' }).then(() => refresh())
 })
 
-function setApprovalMode(mode: ApprovalMode): void {
-  void safeSendMessage({ type: 'browserpilot:update-config', patch: { approvalMode: mode } }).then(() => refresh())
-}
-$('appr-off').addEventListener('click', () => setApprovalMode('off'))
-$('appr-high').addEventListener('click', () => setApprovalMode('high-risk'))
-$('appr-strict').addEventListener('click', () => setApprovalMode('strict'))
-
-$('sec-profile-save').addEventListener('click', () => {
-  const val = $<HTMLInputElement>('sec-profile-input').value.trim()
-  const lang = resolveLang(state?.config.language)
-  void safeSendMessage({ type: 'browserpilot:update-config', patch: { profileLabel: val } }).then(() => {
-    $('sec-profile-save').textContent = MESSAGES[lang].saved
-    setTimeout(() => {
-      if (state) $('sec-profile-save').textContent = MESSAGES[resolveLang(state.config.language)].save
-    }, 1000)
-    void refresh()
-  })
-})
-
-function addDomainRule(kind: 'blocked' | 'allowed', rawInput: string): void {
-  if (!state) return
-  const normalized = rawInput.trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0]
-  if (!normalized) return
-  const rules = state.config.domainRules
-  const list = kind === 'blocked' ? rules.blockedDomains : rules.allowedDomains
-  if (list.includes(normalized)) return
-  const nextRules =
-    kind === 'blocked'
-      ? { ...rules, blockedDomains: [...rules.blockedDomains, normalized] }
-      : { ...rules, allowedDomains: [...rules.allowedDomains, normalized] }
-  void safeSendMessage({ type: 'browserpilot:update-config', patch: { domainRules: nextRules } }).then(() => refresh())
-}
-
-$('sec-blocked-add').addEventListener('click', () => {
-  const inp = $<HTMLInputElement>('sec-blocked-input')
-  addDomainRule('blocked', inp.value)
-  inp.value = ''
-})
-$('sec-allowed-add').addEventListener('click', () => {
-  const inp = $<HTMLInputElement>('sec-allowed-input')
-  addDomainRule('allowed', inp.value)
-  inp.value = ''
-})
-$('sec-block-current').addEventListener('click', () => {
-  const expected = activeSite?.hostname
-  void safeSendMessage<{ hostname?: string | null }>({ type: 'browserpilot:get-active-domain' }).then((res) => {
-    if (expected && res?.hostname === expected) addDomainRule('blocked', expected)
-    else void refreshSite()
-  })
-})
-
-$('sp-lang').addEventListener('click', () => {
-  const curr = resolveLang(state?.config.language)
-  const nextLang: ExtensionLanguage = curr === 'zh' ? 'en' : 'zh'
-  void safeSendMessage({
-    type: 'browserpilot:update-config',
-    patch: { language: nextLang },
-  }).then(() => refresh())
-})
-
 $('sp-theme').addEventListener('click', () => {
   if (!state) return
-  const nextTheme = state.config.theme === 'light' ? 'dark' : 'light'
+  const nextTheme = resolveTheme(state.config.theme) === 'light' ? 'dark' : 'light'
   document.documentElement.dataset.theme = nextTheme
   void safeSendMessage({
     type: 'browserpilot:update-config',
@@ -786,15 +603,30 @@ detachDialog.addEventListener('close', () => {
   }
 })
 $('sp-organize-tabs').addEventListener('click', () => {
-  const lang = resolveLang(state?.config.language)
-  void safeSendMessage({ type: 'browserpilot:organize-tabs', strategy: 'domain' }).then(() => {
-    $('sp-organize-tabs').textContent = MESSAGES[lang].organizedTabs
-    setTimeout(() => {
-      if (state) $('sp-organize-tabs').textContent = MESSAGES[resolveLang(state.config.language)].organizeTabs
-    }, 1200)
-    void refresh()
-  })
+  void organizeWindow(resolveLang(state?.config.language) === 'zh')
 })
+$('chat-open-flows').addEventListener('click', () => $('tab-workflows').click())
+for (const [buttonId, menuId] of [['wf-new', 'wf-create-menu'], ['chat-add', 'chat-add-menu']]) {
+  const menu = $(menuId)
+  const trigger = $(buttonId)
+  const position = () => {
+    if (menu.matches(':popover-open')) positionMenu(menu, trigger, buttonId === 'chat-add' ? 'left' : 'right')
+  }
+  // Chrome posts "toggle" after opening. Place the menu in the same event
+  // as the click, before a second pointer event can hit its default position.
+  trigger.addEventListener('click', event => {
+    event.preventDefault()
+    menu.togglePopover()
+    position()
+  })
+  window.addEventListener('resize', position)
+  menu.addEventListener('click', (event) => {
+    if (event.target instanceof Element && event.target.closest('button') && menu.matches(':popover-open')) menu.hidePopover()
+  })
+  $('sp-main').addEventListener('scroll', () => {
+    if (menu.matches(':popover-open')) menu.hidePopover()
+  })
+}
 
 $('sp-menu').addEventListener('click', (event) => {
   if (event.target instanceof Element && event.target.closest('button') && $('sp-menu').matches(':popover-open')) {
@@ -804,59 +636,6 @@ $('sp-menu').addEventListener('click', (event) => {
 $('sp-menu-reconnect').addEventListener('click', () => {
   void safeSendMessage({ type: 'browserpilot:reconnect' }).then(() => setTimeout(refresh, 350))
 })
-$('sp-opt-auto-attach').addEventListener('change', (e) => {
-  void safeSendMessage({
-    type: 'browserpilot:update-config',
-    patch: { autoAttach: (e.target as HTMLInputElement).checked },
-  }).then(() => refresh())
-})
-$('sp-opt-highlights').addEventListener('change', (e) => {
-  void safeSendMessage({
-    type: 'browserpilot:update-config',
-    patch: { showHighlights: (e.target as HTMLInputElement).checked },
-  }).then(() => refresh())
-})
-$('sp-opt-cursor').addEventListener('change', (e) => {
-  void safeSendMessage({
-    type: 'browserpilot:update-config',
-    patch: { showGhostCursor: (e.target as HTMLInputElement).checked },
-  }).then(() => refresh())
-})
-$('sp-opt-groups').addEventListener('change', (e) => {
-  void safeSendMessage({
-    type: 'browserpilot:update-config',
-    patch: { groupTabs: (e.target as HTMLInputElement).checked },
-  }).then(() => refresh())
-})
-$('sp-reconnect').addEventListener('click', () => {
-  void safeSendMessage({ type: 'browserpilot:reconnect' }).then(() => setTimeout(refresh, 350))
-})
-$('sp-conn-save').addEventListener('click', () => {
-  const daemonUrl = $<HTMLInputElement>('sp-inp-daemon-url').value.trim()
-  const authToken = $<HTMLInputElement>('sp-inp-auth-token').value.trim()
-  const lang = resolveLang(state?.config.language)
-  void safeSendMessage({
-    type: 'browserpilot:update-config',
-    patch: { daemonUrl, authToken },
-  }).then(() => {
-    $('sp-conn-save').textContent = `${MESSAGES[lang].saved} ✓`
-    setTimeout(() => {
-      if (state) $('sp-conn-save').textContent = MESSAGES[resolveLang(state.config.language)].save
-    }, 1200)
-    void refresh()
-  })
-})
-$('sp-ext-id-row').addEventListener('click', () => {
-  const extId = state?.extensionId
-  if (!extId) return
-  void navigator.clipboard?.writeText(extId).catch(() => {})
-  const lang = resolveLang(state?.config.language)
-  $('sp-lbl-ext-id').textContent = `${MESSAGES[lang].copied} ✓`
-  setTimeout(() => {
-    if (state) $('sp-lbl-ext-id').textContent = MESSAGES[resolveLang(state.config.language)].extIdLabel
-  }, 1100)
-})
-
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.type === 'browserpilot:state-update' && msg.state) {
     render(msg.state as ExtensionState)

@@ -2,32 +2,11 @@ import { DaemonRequestError } from '../client.js'
 import { invalidBatchControls } from '../tools/batch-controls.js'
 import type { AgentReceipt, ToolExecutionResult } from '../tools/types.js'
 import { parseWorkflowPayload } from '../workflow.js'
-import { printToolOutput, type CliFlags } from './args.js'
+import { printControl } from './output.js'
+import type { CliFlags } from './args.js'
 import { readStdinText } from './daemon-browser.js'
 
 type CallTool = (name: string, args: Record<string, unknown>) => Promise<ToolExecutionResult>
-
-export function printObservation(result: ToolExecutionResult, flags: CliFlags): void {
-  if (!flags.json) return printToolOutput(result)
-  const output = result.content.map((part) => part.text).join('\n')
-  console.log(JSON.stringify({
-    ...result.structuredContent, ...(result.isError ? { error: output } : { output }),
-  }))
-  if (result.isError) process.exitCode = 1
-}
-
-/** A shell agent can read stdout even on a nonzero exit. Never serialize arbitrary tool metadata. */
-function printControl(result: ToolExecutionResult, flags: CliFlags): void {
-  if (!flags.json) return printToolOutput(result)
-  const receipt: AgentReceipt = result.structuredContent ?? {
-    status: 'unknown', reason: 'missing_receipt', next: 'inspect',
-  }
-  console.log(JSON.stringify({
-    ...receipt,
-    ...((flags.snapshot === true || flags.snapshot === 'true') && { output: result.content.map((part) => part.text).join('\n') }),
-  }))
-  if (result.isError || receipt.status === 'unknown') process.exitCode = 1
-}
 
 export async function runBatchCommand(call: CallTool, raw: string | undefined, flags: CliFlags): Promise<void> {
   const invalidFlags = invalidBatchControls(flags, 'flags')

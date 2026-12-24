@@ -1,19 +1,19 @@
 # BrowserPilot Complete Reference
 
-## 1. All 59 MCP tools (`browserpilot mcp --full`)
+## 1. All 60 MCP tools (`browserpilot mcp --full`)
 
-The default profile advertises 20 tools. Use `--caps` to request additional groups.
+The default profile advertises 22 tools. Use `--caps` to request additional groups.
 
 | Category | Tools | Key Notes |
 | :--- | :--- | :--- |
-| **Browser, Tabs & Frames** | `browser_status`, `browser_tabs`, `browser_frames`, `browser_open_tab`, `browser_close_tab`, `browser_select_tab` | `browser_frames` lists main, same-origin, and cross-origin OOPIF frames. `browser_open_tab` normalizes bare domains (`example.com`, `localhost:3000`) and supports `background: true` (non-focusing) and `noGroup: true` (suppresses Chrome Tab Group creation). |
+| **Browser, Tabs, Bookmarks & Frames** | `browser_status`, `browser_tabs`, `browser_bookmarks`, `browser_frames`, `browser_open_tab`, `browser_close_tab`, `browser_select_tab` | `browser_bookmarks` reads, searches, creates, batch-saves (with `skipDuplicates` + `ensureFolder`), updates, moves, and removes Chrome bookmarks directly via `chrome.bookmarks` (syncing with Google Account Bookmarks). `browser_frames` lists main, same-origin, and cross-origin OOPIF frames. `browser_open_tab` normalizes bare domains (`example.com`, `localhost:3000`) and supports `background: true` (non-focusing) and `noGroup: true` (suppresses Chrome Tab Group creation). AI-attached or newly opened ungrouped tabs join a per-window task group (`--tab-group` / default `browserpilot`) and restore cleanly on detach. |
 | **Navigation & Perception** | `browser_navigate`, `browser_history`, `browser_snapshot`, `browser_screenshot`, `browser_labeled_screenshot`, `browser_clean_html`, `browser_markdown`, `browser_inspect_element`, `browser_pinned` | `browser_snapshot` supports `frame`, `scope` (with Shadow DOM piercing, ARIA landmark fallback, and Portal dialog empty-tree hints), `search`, and incremental diffs. `browser_screenshot` auto-hides overlays and supports `grid` + `zoom`. `browser_inspect_element` returns `recommendedLocator`. |
 | **Trusted Interaction & Waits** | `browser_click`, `browser_check`, `browser_fill`, `browser_fill_form`, `browser_type`, `browser_press_key`, `browser_hover`, `browser_scroll`, `browser_drag`, `browser_select_option`, `browser_upload_file`, `browser_handle_dialog`, `browser_wait`, `browser_batch`, `browser_handoff` | `browser_click` & `browser_fill` run Playwright-grade auto-waiting retry loops across DOM remounts, animations, overlays, and disabled states, support `strict` mode, and never scroll already-visible popovers. `browser_upload_file` works on both `<input type="file">` AND dynamic off-DOM file-chooser buttons. `browser_check` handles `sr-only` switches wrapped in `<label>`. `browser_wait` supports `selector`+`state`, `text`+`gone`, `url`, `responseUrl`, `fn`, `popup`, and `frame`. |
 | **Context & System Control** | `browser_clipboard`, `browser_pdf`, `browser_init_script`, `browser_permissions`, `browser_emulate`, `browser_cookies`, `browser_storage` | `browser_clipboard` reads/writes plain text & rich HTML. `browser_pdf` exports PDF via CDP `Page.printToPDF`. `browser_init_script` injects scripts before page JS across navigations. `browser_permissions` grants/resets browser permissions. |
 | **DevTools Debugging** | `browser_evaluate`, `browser_console`, `browser_network`, `browser_network_intercept`, `browser_styles`, `browser_react_info`, `browser_debugger`, `browser_live_edit`, `browser_performance`, `browser_cdp` | `browser_evaluate` supports `frame` targeting. `browser_network` with `requestId` returns headers, timing, initiator stack, and body. `browser_styles` returns clean author rules with `file:line`. |
 | **Tab context and search** | `browser_tabs_context`, `browser_find` | Read a set of tabs or find targets on a specific page. Pass `clientId` with the appropriate tab IDs. |
 | **Touch and diagnostics** | `browser_touch`, `browser_gif`, `browser_trace` | Tap or swipe, record visual steps, or inspect an execution trace. |
-| **Saved tasks** | `browser_shortcuts`, `browser_schedule`, `browser_memory` | Save and replay steps, schedule a workflow, or maintain local per-site notes. |
+| **Saved tasks** | `browser_shortcuts`, `browser_schedule`, `browser_memory` | Save and replay declarative step flows (including direct AI save from Side Panel chat), schedule a workflow, or maintain local per-site notes. |
 | **Downloads, Media & Sandbox** | `browser_downloads`, `browser_action_recorder`, `browser_record`, `browser_exec` | `browser_action_recorder` captures user steps + concurrent XHR/Fetch API calls & dialogs/errors. `browser_exec` exposes fluent `locator()`, `navigate()`, direct function `evaluate(fn, ...args)`, `onResponse`, `mouse`, `keyboard`, and DevTools handles; suppresses noisy page console/CSP errors to a 1-line summary on success unless `verboseErrors: true`. |
 
 ---
@@ -39,17 +39,28 @@ Works across `click`, `check`, `fill`, `type`, `hover`, `scroll`, `select_option
 
 ```bash
 # Diagnostics & daemon lifecycle
-browserpilot setup [--dry-run] [--verbose]
+browserpilot --help [--all]
+browserpilot <command> --help
+browserpilot setup [--unpacked] [--dry-run] [--verbose] [--json]
 browserpilot doctor [--check | --smoke] [--client <id>] [--json]
-browserpilot clients
+browserpilot clients [--json]
 browserpilot skill [--path | --raw | --reference]
-browserpilot status
+browserpilot status [--json]
+browserpilot ask "<prompt>" [--permission-mode browser-only|ask|auto] [--json]
 browserpilot daemon start | stop | restart | status
 browserpilot browser start [--headless] [--cdp-port 9222]
 browserpilot connect-cdp http://127.0.0.1:9222
 
-# Tabs, frames & navigation
-browserpilot tabs
+# Tabs, bookmarks, frames & navigation
+browserpilot tabs [--json]
+browserpilot bookmarks tree [--folder <path>] [--parent <id>] [--depth <N>] [--folders-only] [--json]
+browserpilot bookmarks search "<query>" [--url <url>] [--title <title>] [--limit <N>] [--json]
+browserpilot bookmarks add <url> [--title "<name>"] [--folder <path>] [--ensure-folder] [--skip-duplicates] [--json]
+browserpilot bookmarks mkdir "<folderName>" [--folder <parentPath>] [--ensure-folder] [--json]
+browserpilot bookmarks batch <items.json|-> [--folder <path>] [--no-ensure-folder] [--no-skip-duplicates] [--json]
+browserpilot bookmarks update <id> [--title "<name>"] [--url <url>] [--json]
+browserpilot bookmarks move <id> [--folder <path>] [--parent <id>] [--index <N>] [--ensure-folder] [--json]
+browserpilot bookmarks remove <id> [--recursive] [--json]
 browserpilot frames [--tab <id>]
 browserpilot open <url> [--snapshot] [--tab-group <name>] [--background] [--no-group] [--json]
 browserpilot activate [<tabId>] [--tab <id>] [--url <substr>] [--json]   # alias: focus

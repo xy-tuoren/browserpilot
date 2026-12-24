@@ -130,6 +130,6 @@ describe('extension child-target state and CDP WebSocket forwarding', () => {
     expect(createTab).toHaveBeenCalledWith({ url: 'https://silent.test/', active: false })
     expect(groupTabs).not.toHaveBeenCalled()
     expect(res).toMatchObject({ tabId: 99, active: false })
-    expect(bgState.attachedTabs.get(99)?.tabGroup).toBeUndefined()
+    expect(bgState.managedTabs.has(99)).toBe(false)
   })
 })

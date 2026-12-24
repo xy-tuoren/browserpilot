@@ -7,6 +7,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { DirectCDPTransport, SessionManager } from '@browserpilot/core'
 import { BROWSERPILOT_VERSION, DEFAULT_DAEMON_HOST, type BrowserClientInfo, type BrowserTarget } from '@browserpilot/protocol'
 import { DaemonClient, DaemonRequestError } from './client.js'
+import type { ToolCallOptions } from './tools/types.js'
 import { loadOrCreateDaemonConfig } from './config.js'
 import { DEFAULT_MAX_HTTP_BODY_BYTES, HttpRequestError, readJsonBodyWithLimit } from './http-utils.js'
 import { BATCH_GUIDANCE } from './agent/guidance.js'
@@ -27,7 +28,7 @@ export interface StartMcpOptions {
   daemonHost?: string
   daemonPort?: number
   daemonToken?: string
-  /** Expose all 59 tools instead of the lean low-token core profile */
+  /** Expose all 60 tools instead of the lean low-token core profile */
   full?: boolean
   /** Comma-separated or array of capability groups: core, interaction, extraction, devtools, context, media, all */
   capabilities?: string | string[]
@@ -60,9 +61,9 @@ export interface MountedMcpHttpHandler {
 }
 
 /**
- * Default lean `core` MCP toolset (20 tools, ~65% lower prompt schema token overhead than all 59 tools):
- * covers tabs, navigation, AXTree/find/SoM/screenshot perception, ref-based interaction, console/network
- * inspection, human handoff, and `browser_exec` (Code Mode sandbox unlocking every advanced API).
+ * Default lean `core` MCP toolset (22 tools, >60% lower prompt schema token overhead than all 60 tools):
+ * covers tabs, bookmarks, shortcuts, navigation, AXTree/find/SoM/screenshot perception, ref-based interaction,
+ * console/network inspection, human handoff, and `browser_exec` (Code Mode sandbox unlocking every advanced API).
  */
 export const CORE_MCP_TOOL_NAMES = new Set<string>([
   'browser_status',
@@ -71,6 +72,8 @@ export const CORE_MCP_TOOL_NAMES = new Set<string>([
   'browser_select_tab',
   'browser_close_tab',
   'browser_navigate',
+  'browser_bookmarks',
+  'browser_shortcuts',
   'browser_snapshot',
   'browser_find',
   'browser_screenshot',
@@ -97,8 +100,10 @@ function mcpInstructions(tools: ReadonlySet<string>): string {
     tools.has('browser_snapshot') && 'Use returnSnapshot:true on open/navigation or request browser_snapshot (interactiveOnly + viewportOnly for large pages). Use full text for receipts. Refresh refs after navigation or a remount.',
     tools.has('browser_find') && 'Use browser_find to locate a specific control by its name or role.',
     'Prefer observed [eN] refs. Use returnDiff where offered. A successful click alone does not prove task completion.',
+    tools.has('browser_bookmarks') && 'Use browser_bookmarks to read, search, organize, or batch-save Chrome bookmarks directly.',
+    tools.has('browser_shortcuts') && 'Use browser_shortcuts to list, inspect, or directly save reusable /name workflow shortcuts when asked (omit steps on save to use captured actions from this turn, or pass explicit steps).',
     tools.has('browser_batch') && BATCH_GUIDANCE,
-    tools.has('browser_exec') && 'For custom extraction or logic use browser_exec with built-in CDP helpers (snapshot, locator, click, fill, waitForSelector).',
+    tools.has('browser_exec') && 'For custom extraction or logic use browser_exec with built-in CDP helpers (snapshot, locator, click, fill, waitForSelector, bookmarks).',
     tools.has('browser_labeled_screenshot') && 'Use browser_labeled_screenshot for canvas or icon-only controls.',
     tools.has('browser_handoff') && 'Use browser_handoff for CAPTCHA, login, 2FA or a payment gate. Do not bypass them.',
   ].filter(Boolean).join('\n')
@@ -204,7 +209,6 @@ export const CAPABILITY_GROUP_TOOLS: Record<Exclude<McpCapabilityGroup, 'core' |
     'browser_emulate',
     'browser_cookies',
     'browser_storage',
-    'browser_shortcuts',
     'browser_schedule',
     'browser_memory',
   ]),
@@ -213,8 +217,8 @@ export const CAPABILITY_GROUP_TOOLS: Record<Exclude<McpCapabilityGroup, 'core' |
 
 /**
  * Resolves the MCP tool definitions to advertise in `tools/list`.
- * Defaults to the token-efficient `core` profile (20 tools including `browser_find` & `browser_exec`),
- * while `--full` or `capabilities: 'all'` (or `BROWSERPILOT_MCP_CAPS=all`) exposes all 59 tools.
+ * Defaults to the token-efficient `core` profile (22 tools including `browser_find`, `browser_bookmarks`, `browser_shortcuts` & `browser_exec`),
+ * while `--full` or `capabilities: 'all'` (or `BROWSERPILOT_MCP_CAPS=all`) exposes all 60 tools.
  */
 export function resolveMcpToolDefinitions(
   options: Pick<StartMcpOptions, 'full' | 'capabilities'> = {},
@@ -299,16 +303,19 @@ function applyMcpTarget(name: string, args: Record<string, unknown>, target?: Br
 
 async function createMcpToolExecutor(options: StartMcpOptions): Promise<{
   advertisedTools: ToolDefinition[]
-  callTool: (name: string, args: Record<string, unknown>) => Promise<ToolExecutionResult>
+  callTool: (name: string, args: Record<string, unknown>, call?: ToolCallOptions) => Promise<ToolExecutionResult>
   dispose: () => Promise<void>
 }> {
   const target = mcpBrowserTarget(process.env.BROWSERPILOT_MCP_URL)
+  const captureId = target && new URL(process.env.BROWSERPILOT_MCP_URL!, 'http://localhost').searchParams.get('capture')
   if (target && options.cdpEndpoint) throw new Error('A browser-bound MCP turn cannot switch to standalone CDP.')
   let directManager: SessionManager | null = null
   let directClientInfo: BrowserClientInfo | null = null
   let daemonClient: DaemonClient | null = null
   const accessPolicy = process.env.BROWSERPILOT_ACCESS_POLICY === 'browser-only' ? 'browser-only' : 'full'
-  const advertisedTools = resolveMcpToolDefinitions(options, accessPolicy)
+  const inspection = target && new URL(process.env.BROWSERPILOT_MCP_URL!).searchParams.get('inspect') === '1'
+  const advertisedTools = resolveMcpToolDefinitions(options, accessPolicy).filter(t =>
+    !inspection || t.name === 'browser_snapshot' || t.name === 'browser_find')
 
   if (options.cdpEndpoint) {
     const transport = await DirectCDPTransport.connect(options.cdpEndpoint)
@@ -323,7 +330,7 @@ async function createMcpToolExecutor(options: StartMcpOptions): Promise<{
     }
   }
 
-  const callTool = async (name: string, input: Record<string, unknown>): Promise<ToolExecutionResult> => {
+  const callTool = async (name: string, input: Record<string, unknown>, call?: ToolCallOptions): Promise<ToolExecutionResult> => {
     const rawArgs = applyMcpTarget(name, input, target)
     const envTabGroup = process.env.BROWSERPILOT_TAB_GROUP?.trim()
     const args =
@@ -332,6 +339,7 @@ async function createMcpToolExecutor(options: StartMcpOptions): Promise<{
         : rawArgs
     if (directManager && directClientInfo) {
       const ctx: ToolRuntimeContext = {
+        call,
         accessPolicy,
         defaultClientId: directClientInfo.clientId,
         defaultTabGroup: envTabGroup || undefined,
@@ -384,8 +392,9 @@ async function createMcpToolExecutor(options: StartMcpOptions): Promise<{
         const requestArgs = attempt > 0 && DIFF_BASED_DAEMON_READS.has(name)
           ? { ...args, showDiffSinceLastCall: false }
           : args
-        return await client.callTool(name, requestArgs)
+        return await client.callTool(name, requestArgs, captureId || undefined, call)
       } catch (error) {
+        if (call?.signal?.aborted) throw error
         if (daemonClient === client) daemonClient = null
         const delivery = error instanceof DaemonRequestError ? error.delivery : 'unknown'
         const rejectedAuth = error instanceof DaemonRequestError && error.status === 401
@@ -424,7 +433,7 @@ async function createMcpToolExecutor(options: StartMcpOptions): Promise<{
 
 function buildMcpServerInstance(
   advertisedTools: ToolDefinition[],
-  callTool: (name: string, args: Record<string, unknown>) => Promise<ToolExecutionResult>,
+  callTool: (name: string, args: Record<string, unknown>, call: ToolCallOptions) => Promise<ToolExecutionResult>,
   instructions = mcpInstructions(new Set(advertisedTools.map((tool) => tool.name))),
 ): Server {
   const server = new Server(
@@ -445,10 +454,20 @@ function buildMcpServerInstance(
   }))
 
   const supportsBatch = advertisedTools.some(tool => tool.name === 'browser_batch')
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     const name = request.params.name
     const args = (request.params.arguments as Record<string, unknown> | undefined) ?? {}
-    const result = await callTool(name, args)
+    const progressToken = request.params._meta?.progressToken
+    let progress = 0
+    const result = await callTool(name, args, {
+      source: 'mcp', signal: extra.signal, deadline: Date.now() + 60_000,
+      onApproval: progressToken === undefined ? undefined : notice => {
+        void extra.sendNotification({ method: 'notifications/progress', params: {
+          progressToken, progress: ++progress,
+          message: `Waiting for page approval · tab ${notice.tabId} · ${notice.action}. Allow or deny in the browser.`,
+        } }).catch(() => {})
+      },
+    })
     const receipt = result.structuredContent
     const content = [...result.content]
     // Some MCP hosts pass only text to the model. Keep control data outside the untrusted page block.
@@ -492,7 +511,7 @@ export function createMountedMcpHttpHandler(options: {
   callTool: (
     name: string,
     args: Record<string, unknown>,
-    meta?: { defaultTabGroup?: string },
+    meta?: ToolCallOptions & { defaultTabGroup?: string; captureId?: string },
   ) => Promise<ToolExecutionResult>
   maxBodyBytes?: number
 }): MountedMcpHttpHandler {
@@ -525,6 +544,7 @@ export function createMountedMcpHttpHandler(options: {
 
         if (req.method === 'POST') {
           const target = mcpBrowserTarget(req.url)
+          const captureId = new URL(req.url || '/', 'http://localhost').searchParams.get('capture') || undefined
           const body = await readJsonBody(req)
           const isInit =
             body &&
@@ -542,10 +562,10 @@ export function createMountedMcpHttpHandler(options: {
                 sessions.set(newSid, { transport, server, defaultTabGroup: headerTabGroup })
               },
             })
-            const server = buildMcpServerInstance(advertisedTools, (name, args) => {
+            const server = buildMcpServerInstance(advertisedTools, (name, args, call) => {
               const entry = currentSid ? sessions.get(currentSid) : undefined
               return options.callTool(name, applyMcpTarget(name, args, target), {
-                defaultTabGroup: entry?.defaultTabGroup ?? headerTabGroup,
+                ...call, defaultTabGroup: entry?.defaultTabGroup ?? headerTabGroup, captureId,
               })
             })
             transport.onclose = () => {
@@ -558,8 +578,8 @@ export function createMountedMcpHttpHandler(options: {
 
           // Stateless single-shot POST request fallback (clients that omit initialize/session header)
           const statelessTransport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined })
-          const statelessServer = buildMcpServerInstance(advertisedTools, (name, args) =>
-            options.callTool(name, applyMcpTarget(name, args, target), { defaultTabGroup: headerTabGroup }),
+          const statelessServer = buildMcpServerInstance(advertisedTools, (name, args, call) =>
+            options.callTool(name, applyMcpTarget(name, args, target), { ...call, defaultTabGroup: headerTabGroup, captureId }),
           )
           res.on('close', () => {
             void statelessTransport.close().catch(() => {})
@@ -667,7 +687,7 @@ export async function startMcpHttpServer(options: StartMcpOptions = {}): Promise
 
 /**
  * Starts the BrowserPilot Model Context Protocol (MCP) server on stdio (default) or Streamable HTTP (`--http`).
- * Advertises the lean `core` toolset (20 tools) by default (or optional capability groups / `--full` 59 tools),
+ * Advertises the lean `core` toolset (22 tools) by default (or optional capability groups / `--full` 60 tools),
  * while `tools/call` still supports invoking any registered BrowserPilot tool.
  */
 export async function startMcpServer(options: StartMcpOptions = {}): Promise<void> {

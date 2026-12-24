@@ -24,6 +24,53 @@ export {
 
 const MAX_REFS_PER_TAB = 5_000
 
+const backendKey = (entry: Pick<RefTarget, 'sessionId' | 'backendDOMNodeId'>) =>
+  `${entry.sessionId ?? ''}:${entry.backendDOMNodeId}`
+
+/** The two indexes have one lifetime, including on reload and same-ID frame swaps. */
+class TabRefs {
+  readonly entries = new Map<string, RefTarget>()
+  readonly byBackend = new Map<string, string>()
+
+  add(entry: RefTarget) {
+    // Move a freshly observed node to the end so a later find retires older refs first.
+    this.entries.delete(entry.ref)
+    this.entries.set(entry.ref, entry)
+    this.byBackend.set(backendKey(entry), entry.ref)
+  }
+
+  trim(budget = MAX_REFS_PER_TAB) {
+    for (const [ref, entry] of this.entries) {
+      if (this.entries.size <= budget) break
+      this.entries.delete(ref)
+      this.byBackend.delete(backendKey(entry))
+    }
+  }
+
+  merge(refs: Record<string, RefTarget>, text: string) {
+    const keys = Object.keys(refs)
+    if (keys.length <= MAX_REFS_PER_TAB) {
+      for (const key of keys) this.add(refs[key])
+      this.trim()
+      return
+    }
+    // Keep the refs the caller can actually see, including search results in the
+    // middle of a long document. Only an explicitly large response may exceed
+    // the history budget, for as long as that observation is current.
+    const shown = new Set<string>()
+    for (const match of text.matchAll(/\[(e\d+)\]/g)) {
+      if (refs[match[1]]) shown.add(match[1])
+    }
+    let spare = MAX_REFS_PER_TAB - shown.size
+    for (const ref of keys) {
+      if (spare <= 0) break
+      if (!shown.has(ref)) { this.add(refs[ref]); spare-- }
+    }
+    for (const ref of shown) this.add(refs[ref])
+    this.trim(Math.max(MAX_REFS_PER_TAB, shown.size))
+  }
+}
+
 const SCOPE_LANDMARK_TAG_SELECTORS: Record<string, readonly string[]> = {
   main: ['main', '[role="main"]'],
   nav: ['nav', '[role="navigation"]'],
@@ -86,7 +133,7 @@ export function buildScopeSelectors(scope: string): string[] {
  */
 export class SnapshotEngine {
   private lastFullSnapshot = new Map<string, string>()
-  private refMaps = new Map<number, Record<string, RefTarget>>()
+  private refMaps = new Map<number, TabRefs>()
   private refCounters = new Map<number, number>()
   private lastTabUrls = new Map<number, string>()
   private mainFrameIds = new Map<number, string>()
@@ -102,30 +149,14 @@ export class SnapshotEngine {
     }
   }
 
-  private buildBackendRefLookup(tabId: number): Map<string, string> {
-    const map = this.refMaps.get(tabId)
-    const lookup = new Map<string, string>()
-    if (!map) return lookup
-    for (const [ref, entry] of Object.entries(map)) {
-      if (entry.backendDOMNodeId) {
-        lookup.set(`${entry.sessionId ?? ''}:${entry.backendDOMNodeId}`, ref)
-      }
-    }
-    return lookup
+  private tabRefs(tabId: number): TabRefs {
+    let refs = this.refMaps.get(tabId)
+    if (!refs) this.refMaps.set(tabId, refs = new TabRefs())
+    return refs
   }
 
-  private mergeTabRefs(tabId: number, newRefs: Record<string, RefTarget>, nextRefIndex: number): void {
-    const prev = this.refMaps.get(tabId) ?? {}
-    const merged: Record<string, RefTarget> = { ...prev, ...newRefs }
-    const keys = Object.keys(merged)
-    if (keys.length > MAX_REFS_PER_TAB) {
-      const keep = keys.slice(keys.length - MAX_REFS_PER_TAB)
-      const trimmed: Record<string, RefTarget> = {}
-      for (const k of keep) trimmed[k] = merged[k]
-      this.refMaps.set(tabId, trimmed)
-    } else {
-      this.refMaps.set(tabId, merged)
-    }
+  private mergeTabRefs(tabId: number, newRefs: Record<string, RefTarget>, nextRefIndex: number, text: string): void {
+    this.tabRefs(tabId).merge(newRefs, text)
     const prevCounter = this.refCounters.get(tabId) ?? 1
     this.refCounters.set(tabId, Math.max(prevCounter, nextRefIndex))
   }
@@ -339,10 +370,9 @@ export class SnapshotEngine {
         scopeBackendNodeIds,
         // Allocate after the final await so concurrent captures cannot reuse a ref for another frame.
         startingRefIndex: this.refCounters.get(session.tabId) ?? 1,
-        existingRefByBackendKey: this.buildBackendRefLookup(session.tabId),
+        existingRefByBackendKey: this.tabRefs(session.tabId).byBackend,
       })
 
-      this.mergeTabRefs(session.tabId, formatted.refs, formatted.nextRefIndex)
       const frameHeader = `URL: ${url}${title ? ` | Title: ${title}` : ''} | Frame: ${cleanText(targetFrame.url || options.frame, 120)}`
       let frameEmptyMsg = '(empty frame accessibility tree)'
       if (formatted.lines.length === 0 && options.scope && !/dialog/i.test(options.scope)) {
@@ -353,10 +383,13 @@ export class SnapshotEngine {
         }
       }
       const frameFullText = `${frameHeader}\n\n${formatted.lines.join('\n') || frameEmptyMsg}`
+      checkDocument()
+      const presented = presentSnapshot(frameFullText, options)
+      this.mergeTabRefs(session.tabId, formatted.refs, formatted.nextRefIndex, presented.text)
       return {
         url: targetFrame.url || url,
         title,
-        ...presentSnapshot(frameFullText, options),
+        ...presented,
         isDiff: false,
         totalRefs: Object.keys(formatted.refs).length,
         refs: formatted.refs,
@@ -458,7 +491,7 @@ export class SnapshotEngine {
     // A detached document's refs must never be reassigned. An agent may still
     // hold them even after another caller takes a snapshot of the new page.
     const prevUrl = this.lastTabUrls.get(session.tabId)
-    let existingRefLookup = this.buildBackendRefLookup(session.tabId)
+    let existingRefLookup = this.tabRefs(session.tabId).byBackend
     if (!options.scope && !options.viewportOnly && prevUrl && url && prevUrl !== url && existingRefLookup.size > 0) {
       let hasOverlap = false
       for (const n of mainNodes) {
@@ -525,8 +558,6 @@ export class SnapshotEngine {
       }
     }
 
-    this.mergeTabRefs(session.tabId, allRefs, nextRef)
-
     const modeFlags: string[] = []
     if (options.interactiveOnly) modeFlags.push('interactive')
     if (options.viewportOnly) modeFlags.push('viewport')
@@ -555,27 +586,32 @@ export class SnapshotEngine {
     }
 
     const showDiff = options.showDiffSinceLastCall ?? (options.search === undefined && !options.scope)
-    const output = showDiff && prevFull !== undefined
+    // If a previous tree exceeded the ref cache, a diff would compare thousands
+    // of newly allocated IDs even when the page itself has not changed.
+    const totalRefs = Object.keys(allRefs).length
+    const output = showDiff && prevFull !== undefined && totalRefs <= MAX_REFS_PER_TAB
       ? computeDiffIfShorter(prevFull, rawFullText, headerLine)
       : { text: rawFullText, isDiff: false }
 
+    const presented = presentSnapshot(output.text, options)
+    this.mergeTabRefs(session.tabId, allRefs, nextRef, presented.text)
     return {
       url,
       title,
-      ...presentSnapshot(output.text, options),
+      ...presented,
       isDiff: output.isDiff,
-      totalRefs: Object.keys(allRefs).length,
+      totalRefs,
       refs: allRefs,
     }
   }
 
   getRef(tabId: number, ref: string): RefTarget | undefined {
     const match = SNAPSHOT_REF_SYNTAX_RE.exec(ref.trim())
-    return match ? this.refMaps.get(tabId)?.[match[1] ?? match[2]] : undefined
+    return match ? this.refMaps.get(tabId)?.entries.get(match[1] ?? match[2]) : undefined
   }
 
   getAllRefs(tabId: number): Record<string, RefTarget> {
-    return this.refMaps.get(tabId) ?? {}
+    return Object.fromEntries(this.refMaps.get(tabId)?.entries ?? [])
   }
 
   /**
@@ -583,28 +619,15 @@ export class SnapshotEngine {
    * the same `backendDOMNodeId` + `sessionId` is already tracked) without clobbering existing refs.
    */
   registerRef(tabId: number, entry: Omit<RefTarget, 'ref'>): string {
-    let map = this.refMaps.get(tabId)
-    if (!map) {
-      map = {}
-      this.refMaps.set(tabId, map)
-    }
-    for (const [ref, existing] of Object.entries(map)) {
-      if (existing.backendDOMNodeId === entry.backendDOMNodeId && existing.sessionId === entry.sessionId) {
-        return ref
-      }
-    }
-    let maxIdx = Math.max(0, (this.refCounters.get(tabId) ?? 1) - 1)
-    for (const ref of Object.keys(map)) {
-      const m = /^e(\d+)$/.exec(ref)
-      if (m) {
-        const n = Number(m[1])
-        if (n > maxIdx) maxIdx = n
-      }
-    }
-    const newRef = `e${maxIdx + 1}`
-    map[newRef] = { ref: newRef, ...entry }
-    this.refCounters.set(tabId, maxIdx + 2)
-    return newRef
+    const refs = this.tabRefs(tabId)
+    const previous = refs.byBackend.get(backendKey(entry))
+    const index = this.refCounters.get(tabId) ?? 1
+    const ref = previous ?? `e${index}`
+    if (!previous) this.refCounters.set(tabId, index + 1)
+    // A find can have less precise frame metadata than a previous AX observation.
+    refs.add(refs.entries.get(ref) ?? { ...entry, ref })
+    refs.trim()
+    return ref
   }
 
   /** A page reload can keep the same URL and reuse backend node IDs. Keep

@@ -6,6 +6,7 @@ import { describeRecordedStep, type RecordedStep, type TabGroupColor } from '@br
 import { DaemonClient } from '../client.js'
 import { isDaemonReachable, probeDaemonHealth, readDaemonConfig } from '../config.js'
 import { BrowserPilotDaemon } from '../daemon.js'
+import { printDirectResult } from './output.js'
 import { getExtensionDistPath, printToolOutput, resolveCliTarget, type CliFlags } from './args.js'
 import { installDaemonService, uninstallDaemonService } from './service.js'
 import { findChromeBinary } from './setup-doctor.js'
@@ -60,7 +61,7 @@ export async function runDaemonCommand(sub: string, flags: CliFlags, arg?: strin
   if (sub === 'status') {
     const cfg = await readDaemonConfig()
     if (!cfg || !(await isDaemonReachable(cfg))) {
-      console.log('BrowserPilot daemon: STOPPED')
+      console.log(flags.json ? JSON.stringify({ status: 'STOPPED' }) : 'BrowserPilot daemon: STOPPED')
       return
     }
     const h = await new DaemonClient(cfg).health()
@@ -147,11 +148,12 @@ export async function runSessionCommand(
       tabGroup: typeof flags['tab-group'] === 'string' ? flags['tab-group'] : undefined,
       tabGroupColor: typeof flags['tab-group-color'] === 'string' ? (flags['tab-group-color'] as TabGroupColor) : undefined,
     })
-    console.log(sess.id)
+    console.log(flags.json ? JSON.stringify({ status: 'completed', session: sess }) : sess.id)
     return
   }
   if (sub === 'list') {
     const sessions = await client.listSessions(clientId)
+    if (flags.json) return console.log(JSON.stringify({ status: 'observed', sessions }))
     if (!sessions.length) {
       console.log('(no active sessions)')
       return
@@ -164,7 +166,7 @@ export async function runSessionCommand(
   }
   if (sub === 'reset') {
     const sess = await client.resetSession(positional[2] || '1', clientId)
-    console.log(`Reset session ${sess.id}`)
+    console.log(flags.json ? JSON.stringify({ status: 'completed', session: sess }) : `Reset session ${sess.id}`)
     return
   }
   if (sub === 'update') {
@@ -173,11 +175,12 @@ export async function runSessionCommand(
       tabGroup: typeof flags['tab-group'] === 'string' ? flags['tab-group'] : undefined,
       tabGroupColor: typeof flags['tab-group-color'] === 'string' ? (flags['tab-group-color'] as TabGroupColor) : undefined,
     })
-    console.log(`Updated session ${sess.id}: group=${sess.tabGroup} (${sess.tabGroupColor})`)
+    console.log(flags.json ? JSON.stringify({ status: 'completed', session: sess }) : `Updated session ${sess.id}: group=${sess.tabGroup} (${sess.tabGroupColor})`)
     return
   }
   if (sub === 'close') {
-    await client.closeSession(positional[2] || '1', clientId)
+    const deleted = await client.closeSession(positional[2] || '1', clientId)
+    if (flags.json) return console.log(JSON.stringify({ status: 'completed', deleted }))
     console.log(`Closed session ${positional[2] || '1'}`)
     return
   }
@@ -283,6 +286,9 @@ export async function runExecCommand(
     sandboxMode: flags['restricted-sandbox'] ? 'restricted' : undefined,
     ...(flags['verbose-errors'] || flags.console ? { verboseErrors: true } : {}),
   })
+  if (flags.json) {
+    return printDirectResult('exec', undefined, flags, res)
+  }
   printToolOutput(res)
 }
 
@@ -383,17 +389,19 @@ export async function runTraceCommand(
   const pathArg =
     positional[2] ||
     (typeof flags.o === 'string' ? flags.o : typeof flags.output === 'string' ? flags.output : undefined)
-  printToolOutput(
-    await client.callTool('browser_trace', {
-      action: sub,
-      path: pathArg,
-      title: typeof flags.title === 'string' ? flags.title : undefined,
-      format: flags.json ? 'json' : undefined,
-      screenshots: flags['no-screenshots'] ? false : undefined,
-      snapshots: flags['no-snapshots'] ? false : undefined,
-      networkBodies: flags['no-network-bodies'] ? false : undefined,
-      openViewer: Boolean(flags.open),
-      ...opts,
-    }),
-  )
+  const res = await client.callTool('browser_trace', {
+    action: sub,
+    path: pathArg,
+    title: typeof flags.title === 'string' ? flags.title : undefined,
+    format: flags.json ? 'json' : undefined,
+    screenshots: flags['no-screenshots'] ? false : undefined,
+    snapshots: flags['no-snapshots'] ? false : undefined,
+    networkBodies: flags['no-network-bodies'] ? false : undefined,
+    openViewer: Boolean(flags.open),
+    ...opts,
+  })
+  if (flags.json) {
+    return printDirectResult('trace', sub, flags, res)
+  }
+  printToolOutput(res)
 }

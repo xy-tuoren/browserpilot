@@ -12,6 +12,8 @@ export interface ClickOptions {
   force?: boolean
   /** Throw a Playwright-style strict-mode error if locator matches multiple visible elements */
   strict?: boolean
+  /** Runs after actionability checks and before input. The element is borrowed for the duration of this call. */
+  beforeActivate?: (element?: ResolvedElement) => Promise<void>
 }
 
 export interface FillOptions {

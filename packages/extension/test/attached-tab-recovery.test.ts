@@ -66,7 +66,7 @@ describe('attached tab recovery after worker restart', () => {
     bgState.workerReady = Promise.resolve()
     bgState.attachedTabs.clear()
     bgState.inFlightAttaches.clear()
-    bgState.tabGroupIds.clear()
+    bgState.managedTabs.clear()
     registerStateHooks({ emitEvent: () => {}, onTransportConfigChanged: () => {} })
   })
 

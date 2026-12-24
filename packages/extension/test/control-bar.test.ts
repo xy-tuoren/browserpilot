@@ -125,4 +125,15 @@ describe('in-page control feedback', () => {
     expect(el('.bp-pill').hidden).toBe(true)
     expect(notice()).toBe('')
   })
+
+  it('marks the control pill as idle until an active action runs', () => {
+    const bar = mountControlBar(el('.bp-stack'), el('.bp-border'), send)
+    bar.update({ active: true }, 'AI 控制中', false)
+    expect(document.querySelectorAll('.bp-pill')[1].classList.contains('idle')).toBe(true)
+    bar.setActivity('正在点击')
+    expect(document.querySelectorAll('.bp-pill')[1].classList.contains('idle')).toBe(false)
+    expect(document.querySelectorAll('.bp-pill')[1].classList.contains('working')).toBe(true)
+    bar.setActivity('')
+    expect(document.querySelectorAll('.bp-pill')[1].classList.contains('idle')).toBe(true)
+  })
 })

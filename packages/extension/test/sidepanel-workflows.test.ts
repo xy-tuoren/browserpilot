@@ -13,7 +13,7 @@ describe('Saved flows in the side panel', () => {
   beforeEach(async () => {
     win = new Window()
     vi.stubGlobal('document', win.document)
-    document.body.innerHTML = '<div id="wf-shortcuts-list"></div>'
+    document.body.innerHTML = '<div id="wf-shortcuts-list"></div><div id="task-current"></div>'
     requests.length = 0
     connection = { httpUrl: 'http://127.0.0.1:1234', token: 'test', clientId: 'ext_a' }
     tab = { tabId: 7 }

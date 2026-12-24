@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { ActionabilityError } from '@browserpilot/core'
 import { BatchPageChanged, BatchRun, issueOperation, prepareBatch, unavailableBatch } from './tools/batch-operations.js'
-import type { AssertionDiagnostic, TabGroupColor } from '@browserpilot/protocol'
+import { activitySummary, type AssertionDiagnostic, type TabGroupColor } from '@browserpilot/protocol'
 import { failedControl } from './tools/receipts.js'
+import { startExternalTask } from './tools/task-events.js'
 import { invalidBatchControls } from './tools/batch-controls.js'
 import { CONTEXT_TOOL_DEFINITIONS, executeContextTool } from './tools/context.js'
 import { DEVTOOLS_TOOL_DEFINITIONS, executeDevToolsTool } from './tools/devtools.js'
@@ -53,86 +54,6 @@ const CONTROL_ACTIONS = new Set([
   'browser_navigate', 'browser_fill_form',
 ])
 
-function buildReplayStepFromTool(
-  name: string,
-  args: Record<string, unknown>,
-  inputSensitive = true,
-): { detail?: string; step?: Record<string, unknown> } {
-  const target = typeof args.target === 'string' ? args.target : undefined
-  switch (name) {
-    case 'browser_navigate':
-      return { detail: String(args.url ?? ''), step: { action: 'navigate', url: String(args.url ?? '') } }
-    case 'browser_click':
-      return {
-        detail: target,
-        step: { action: Number(args.clickCount) === 2 ? 'dblclick' : 'click', target },
-      }
-    case 'browser_fill': {
-      const isSecret = inputSensitive || /password|passwd|pwd|secret|token/i.test(target ?? '')
-      const val = String(args.value ?? '')
-      return {
-        detail: `${target ?? ''} = ${isSecret ? '<REDACTED>' : JSON.stringify(val.slice(0, 48))}`,
-        step: isSecret ? undefined : { action: 'fill', target, value: val },
-      }
-    }
-    case 'browser_type': {
-      const isSecret = inputSensitive || /password|passwd|pwd|secret|token/i.test(target ?? '')
-      return {
-        detail: `${target ? `${target}: ` : ''}${isSecret ? '<REDACTED>' : String(args.text ?? '').slice(0, 48)}`,
-        step: isSecret ? undefined : { action: 'type', ...(target ? { target } : {}), text: String(args.text ?? '') },
-      }
-    }
-    case 'browser_press_key':
-      return { detail: String(args.key ?? ''), step: { action: 'press_key', key: String(args.key ?? '') } }
-    case 'browser_check':
-      return {
-        detail: `${args.checked === false ? 'uncheck' : 'check'} ${target ?? ''}`,
-        step: { action: args.checked === false ? 'uncheck' : 'check', target },
-      }
-    case 'browser_select_option':
-      return {
-        detail: `${target ?? ''} = ${JSON.stringify(args.values ?? args.value ?? '')}`,
-        step: { action: 'select_option', target, value: args.values ?? args.value ?? '' },
-      }
-    case 'browser_scroll':
-      return {
-        detail: args.untilTarget ? `until ${String(args.untilTarget)}` : String(args.direction ?? 'down'),
-        step: {
-          action: 'scroll',
-          ...(target ? { target } : {}),
-          ...(args.untilTarget ? { untilTarget: String(args.untilTarget) } : {}),
-          ...(args.direction ? { direction: String(args.direction) } : {}),
-        },
-      }
-    case 'browser_drag':
-      return {
-        detail: `${String(args.fromTarget ?? '')} -> ${String(args.toTarget ?? '')}`,
-        step: {
-          action: 'drag',
-          fromTarget: args.fromTarget,
-          toTarget: args.toTarget,
-          ...(args.mode ? { mode: args.mode } : {}),
-        },
-      }
-    case 'browser_touch':
-      return {
-        detail: `${String(args.action ?? 'tap')} ${target ?? String(args.fromTarget ?? '')}`.trim(),
-        step:
-          args.action === 'swipe'
-            ? { action: 'swipe', fromTarget: args.fromTarget, toTarget: args.toTarget }
-            : { action: 'tap', target },
-      }
-    case 'browser_snapshot':
-      return { detail: args.scope ? `scope=${String(args.scope)}` : args.viewportOnly ? 'viewport' : args.interactiveOnly ? 'interactive' : 'full' }
-    case 'browser_exec':
-      return { detail: String(args.code ?? '').replace(/\s+/g, ' ').trim().slice(0, 64) }
-    case 'browser_handoff':
-      return { detail: String(args.message ?? '').slice(0, 64) }
-    default:
-      return { detail: target || (typeof args.url === 'string' ? args.url : undefined) }
-  }
-}
-
 function reportToolActivity(
   manager: ReturnType<ToolRuntimeContext['getManager']>,
   name: string,
@@ -140,23 +61,29 @@ function reportToolActivity(
   ok: boolean,
   durationMs: number,
   explicitTabId?: number,
-  inputSensitive = true,
-  run?: ToolRuntimeContext['shortcutRun'],
+  ctx?: ToolRuntimeContext,
 ): void {
   if (name === 'browser_tabs' || name === 'browser_status' || name === 'browser_frames') return
+  const run = ctx?.shortcutRun
   if (name === 'browser_shortcuts' && run?.action && run.action !== 'script') return
   const transport = manager.getTransport() as { rpc?: (method: string, params?: Record<string, unknown>) => Promise<unknown> }
   if (typeof transport.rpc !== 'function') return
-  // Panel runs already have a saved definition. Log only the actual step, without its inputs.
-  const info = run ? {} : buildReplayStepFromTool(name, args, !ok || inputSensitive)
+  // Workflow capture has its own lifecycle. Activity is never a replay buffer.
+  const action = run?.action ?? (
+    name === 'browser_wait' && args.expectedText !== undefined ? 'assert_text'
+    : name === 'browser_wait' && args.expectedValue !== undefined ? 'assert_value'
+    : name === 'browser_check' && args.checked === false ? 'uncheck'
+    : name === 'browser_click' && args.clickCount === 2 ? 'dblclick'
+    : name.replace(/^browser_/, ''))
+  const runId = run?.runId ?? ctx?.shortcutCapture?.runId ?? ctx?.call?.taskId
   void transport
     .rpc('extension.logActivity', {
-      action: run?.action ?? name.replace(/^browser_/, ''),
+      action,
       status: ok ? 'ok' : 'error',
-      detail: info.detail,
       tabId: explicitTabId,
       durationMs,
-      ...(info.step ? { step: info.step } : {}),
+      ...(runId && { runId }),
+      ...activitySummary(action, run ? undefined : args),
     })
     .catch(() => {})
 }
@@ -178,6 +105,10 @@ export async function executeTool(
   let tabGuard: BrowserOnlyTabGuard | undefined
   let waitHint: ReturnType<typeof setTimeout> | undefined
   let finishWait: (() => void) | undefined
+  const capture = ctx.shortcutCapture?.begin(name, rawArgs)
+  let completed: ToolExecutionResult | undefined
+  let external: ReturnType<typeof startExternalTask>
+  let failure: ToolExecutionResult | undefined
   try {
     const def = TOOL_DEFINITION_MAP.get(name)
     if (!def) {
@@ -214,7 +145,15 @@ export async function executeTool(
     } catch (error) {
       // A missing browser says nothing about how far a previous request got.
       if (name === 'browser_batch' && args.operationId !== undefined) return unavailableBatch()
-      if (!isBrowserlessLocalOp) throw error
+      if (!isBrowserlessLocalOp) {
+        const offline = ctx.listClients().length === 0
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `Error executing ${name}: ${error instanceof Error ? error.message : String(error)}` }],
+          structuredContent: { status: 'rejected', reason: offline ? 'browser_not_connected' : 'browser_selection',
+            next: offline ? 'connect_browser' : 'select_browser' },
+        }
+      }
     }
     resolvedManager = manager
     resolvedClientId = clientId ?? ctx.defaultClientId
@@ -235,16 +174,24 @@ export async function executeTool(
     if (ctx.accessPolicy === 'browser-only' && manager) tabGuard = new BrowserOnlyTabGuard(manager.getTransport())
     const sessionId = args.sessionId as string | undefined
     const explicitTabId = batchRun?.tabId ?? (typeof args.tabId === 'number' ? args.tabId : undefined)
+    const noGroup = Boolean(args.noGroup)
     const explicitTabGroup =
-      name !== 'browser_tabs_context' && typeof args.tabGroup === 'string' && args.tabGroup.trim()
+      !noGroup && name !== 'browser_tabs_context' && typeof args.tabGroup === 'string' && args.tabGroup.trim()
         ? args.tabGroup.trim()
         : undefined
-    const effectiveTabGroup = explicitTabGroup ?? (ctx.defaultTabGroup?.trim() || undefined)
+    const effectiveTabGroup = noGroup ? undefined : (explicitTabGroup ?? (ctx.defaultTabGroup?.trim() || undefined))
     const effectiveTabGroupColor =
-      typeof args.tabGroupColor === 'string' ? (args.tabGroupColor as TabGroupColor) : undefined
+      !noGroup && typeof args.tabGroupColor === 'string' ? (args.tabGroupColor as TabGroupColor) : undefined
     resolvedTabId = explicitTabId
+    if (manager) {
+      external = startExternalTask(manager, ctx, name, args, startedAt, () => resolvedTabId)
+      if (external) ctx = { ...ctx, call: { ...ctx.call, taskId: external.runId } }
+    }
 
     const dispatchCtx: ToolDispatchContext = {
+      call: ctx.call,
+      clientId: resolvedClientId,
+      shortcutCapture: ctx.shortcutCapture,
       batchRun,
       batchSignal: ctx.parentBatch?.signal,
       shortcutRun: ctx.shortcutRun,
@@ -265,10 +212,12 @@ export async function executeTool(
           sessionId,
           tabGroup: effectiveTabGroup,
           tabGroupColor: effectiveTabGroupColor,
+          ...(noGroup ? { noGroup: true } : {}),
         })
         await tabGuard?.check(tab)
         ctx.parentBatch?.beforeStep(tab)
         batchRun?.bind(tab)
+        if (capture) await capture.before(tab, args)
         if (name === 'browser_snapshot' || name === 'browser_find') tab.session.showActivity('read')
         if (name === 'browser_wait') {
           // Fast assertions should not flash over the pointer's last action.
@@ -280,6 +229,7 @@ export async function executeTool(
           }, 350)
         }
         resolvedTabId = tab.tabId
+        ctx.shortcutCapture?.noteTab(tab.tabId)
         mayHaveActed = CONTROL_ACTIONS.has(name)
         return tab
       },
@@ -300,8 +250,10 @@ export async function executeTool(
       (await executeContextTool(dispatchCtx, name, args))
 
     if (result) {
+      if (typeof result.meta?.tabId === 'number') ctx.shortcutCapture?.noteTab(result.meta.tabId)
       if (name === 'browser_batch') mayHaveActed = true
       await tabGuard?.verify()
+      completed = result
       if (CONTROL_ACTIONS.has(name) && !result.isError) result.structuredContent ??= { status: 'completed', next: 'verify' }
       if (name === 'browser_wait' && !result.isError) {
         result.structuredContent ??= { status: 'completed' }
@@ -338,7 +290,7 @@ export async function executeTool(
         }
       }
       if (manager) {
-        reportToolActivity(manager, name, args, !result.isError, Date.now() - startedAt, explicitTabId, inputSensitive, ctx.shortcutRun)
+        reportToolActivity(manager, name, args, !result.isError, Date.now() - startedAt, resolvedTabId, ctx)
       }
       return result
     }
@@ -346,7 +298,7 @@ export async function executeTool(
   } catch (err) {
     if (err instanceof ActionabilityError) ctx.shortcutRun?.noteActionFailure(err.reason)
     if (resolvedManager) {
-      reportToolActivity(resolvedManager, name, resolvedArgs, false, Date.now() - startedAt, resolvedTabId, inputSensitive, ctx.shortcutRun)
+      reportToolActivity(resolvedManager, name, resolvedArgs, false, Date.now() - startedAt, resolvedTabId, ctx)
     }
     let receipt = name === 'browser_batch' || name === 'browser_wait' || CONTROL_ACTIONS.has(name)
       ? failedControl(err, assertionProblem, mayHaveActed) : undefined
@@ -354,14 +306,17 @@ export async function executeTool(
     if (err instanceof BatchPageChanged) receipt = { status: 'rejected', reason: 'page_changed', next: 'observe' }
     if (receipt && batchRun) receipt = batchRun.finish(receipt)
     const advice = receipt?.status === 'unknown' ? ' Outcome unknown. Check the page before retrying.' : ''
-    return {
+    failure = {
       content: [{ type: 'text', text: `Error executing ${name}: ${err instanceof Error ? err.message : String(err)}${advice}` }],
       ...(receipt && { structuredContent: { clientId: resolvedClientId, tabId: resolvedTabId, ...receipt } }),
       isError: true,
     }
+    return failure
   } finally {
+    external?.finish(failure ?? completed)
     clearTimeout(waitHint)
     finishWait?.()
     tabGuard?.dispose()
+    capture?.end(completed, resolvedArgs, inputSensitive, resolvedClientId)
   }
 }

@@ -15,12 +15,56 @@ describe('CLI outcomes with a running daemon and no connected browser', () => {
   beforeAll(async () => {
     home = await fs.mkdtemp(path.join(os.tmpdir(), 'bp-cli-outcomes-'))
     vi.stubEnv('BROWSERPILOT_HOME', home)
+    vi.stubEnv('HOME', home)
+    vi.stubEnv('USERPROFILE', home)
     await daemon.start({ port: 0 })
   })
   afterAll(async () => {
     await daemon.stop()
     vi.unstubAllEnvs()
     if (home) await fs.rm(home, { recursive: true, force: true })
+  })
+
+  it('provides focused command help and a short starting path without connecting', async () => {
+    const fresh = path.join(home, 'help-only')
+    const overview = await runCli(fresh, ['--help'])
+    expect(overview.stdout.trim().split('\n').length).toBeLessThan(26)
+    expect(overview.stdout).toContain('doctor --smoke')
+    const details = await runCli(fresh, ['click', '--help', '--lang', 'zh'])
+    expect(details.stdout).toContain('browserpilot click')
+    expect(details.stdout).toContain('--json')
+    expect(details.stdout).toContain('--strict')
+    expect(details.stdout).toContain('示例')
+    expect(details.stdout).not.toContain('browserpilot setup')
+    expect((await runCli(fresh, ['help', 'click', '--lang', 'zh'])).stdout).toBe(details.stdout)
+    expect((await runCli(fresh, ['help', 'batch'])).stdout).toContain('--resume-from')
+    expect((await runCli(fresh, ['--help', '--all'])).stdout).toContain('browserpilot record-actions')
+    await expect(fs.stat(fresh)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('keeps machine output parseable on invalid input and private shortcut listings', async () => {
+    for (const args of [['snapshot', '--tab', 'bad'], ['clik'], ['ask', 'example', '--permission-mode', 'invalid'],
+      ['codegen', '--duration', '1']]) {
+      const result = await runCli(home, [...args, '--json'])
+      expect(result.code).toBe(1)
+      expect(JSON.parse(result.stdout)).toMatchObject({ status: 'rejected', next: 'fix_request' })
+    }
+    const stored = await runCli(home, ['shortcut', 'save', 'preview', '--code', 'return "private-script"', '--json'])
+    expect(JSON.parse(stored.stdout)).toMatchObject({ status: 'completed', shortcut: { name: 'preview' } })
+    const list = await runCli(home, ['shortcut', 'list', '--json'])
+    expect(JSON.parse(list.stdout)).toMatchObject({ status: 'observed', shortcuts: [{ name: 'preview' }] })
+    expect(stored.stdout + list.stdout).not.toContain('private-script')
+  })
+
+  it('reports the same next step for offline observation, navigation and actions in machine mode', async () => {
+    for (const args of [['tabs'], ['snapshot'], ['click', '#submit'], ['wait', '--selector', '#status'],
+      ['open', 'https://example.test'], ['activate', '6'], ['bookmarks', 'tree']]) {
+      const result = await runCli(home, [...args, '--json'])
+      expect(result.code).toBe(1)
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        status: 'rejected', reason: 'browser_not_connected', next: 'connect_browser',
+      })
+    }
   })
 
   it('reports a failed agent probe consistently in text and JSON output', async () => {
@@ -51,6 +95,13 @@ describe('CLI outcomes with a running daemon and no connected browser', () => {
     expect(first.code, first.stderr).toBe(0)
     await expect(fs.stat(fresh)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(first.stdout).toMatch(/预览|预演/)
+    expect(first.stdout).toContain('Chrome 应用商店')
+    expect(first.stdout).not.toContain('开启开发者模式')
+    const manualPreview = await runCli(fresh, ['setup', '--dry-run', '--unpacked', '--lang', 'zh'])
+    expect(manualPreview.stdout).toContain('加载已解压的扩展程序')
+    const asJson = await runCli(fresh, ['setup', '--dry-run', '--json'])
+    expect(JSON.parse(asJson.stdout)).toMatchObject({ dryRun: true, extension: { channel: 'store' }, nextStep: 'browserpilot setup' })
+    await expect(fs.stat(fresh)).rejects.toMatchObject({ code: 'ENOENT' })
     const file = path.join(home, 'daemon.json')
     const original = await fs.readFile(file, 'utf8')
     const token = JSON.parse(original).token

@@ -68,6 +68,87 @@ describe.skipIf(!findTestChrome())('agent control over MCP and CLI', () => {
     tabId = target.tabId
   })
 
+  it('reports an MCP page prompt and cancels the pending click when its caller cancels', async () => {
+    const tab = await daemon.getManager(target.clientId).getOrAttachTab(tabId)
+    await tab.page.evaluate("document.querySelector('#send').textContent='Pay now'")
+    const ac = new AbortController()
+    const progress: string[] = []
+    const pending = mcp.callTool({ name: 'browser_click', arguments: { tabId, target: '#send' } }, undefined, {
+      signal: ac.signal, onprogress: notice => progress.push(notice.message ?? ''),
+    }).catch(() => null)
+    const visible = () => tab.page.evaluate('!!document.getElementById("__browserpilot_approval_host")')
+    try {
+      await vi.waitFor(async () => expect(await visible()).toBe(true))
+      await vi.waitFor(() => expect(progress.join(' ')).toContain('Waiting for page approval'))
+      ac.abort()
+      await vi.waitFor(async () => expect(await visible()).toBe(false))
+      expect(await submits()).toBe('0')
+    } finally {
+      ac.abort()
+      await tab.page.navigate(url)
+      await pending
+    }
+  })
+
+  it('expires page approval before the request deadline, withdraws the card and never submits', async () => {
+    const tab = await daemon.getManager(target.clientId).getOrAttachTab(tabId)
+    await tab.page.evaluate("document.querySelector('#send').textContent='Pay now'")
+    const deadline = Date.now() + 4_100
+    const notices: unknown[] = []
+    const result = await client.callTool('browser_click', { ...target, target: '#send' }, undefined, {
+      deadline, onApproval: notice => notices.push(notice),
+    })
+    expect(notices).toEqual([{ status: 'waiting_for_approval', action: 'click', tabId, expiresAt: deadline - 3000 }])
+    expect(result.structuredContent).toMatchObject({ status: 'rejected', reason: 'approval_expired' })
+    expect(await tab.page.evaluate('!!document.getElementById("__browserpilot_approval_host")')).toBe(false)
+    expect(await submits()).toBe('0')
+  })
+
+  it('notifies the caller about a page approval and removes it on disconnect without committing', async () => {
+    const tab = await daemon.getManager(target.clientId).getOrAttachTab(tabId)
+    await tab.page.evaluate("document.querySelector('#send').textContent='Pay now'")
+    const abort = new AbortController()
+    const notices: unknown[] = []
+    const pending = client.callTool('browser_click', { ...target, target: '#send' }, undefined, {
+      signal: abort.signal, onApproval: notice => notices.push(notice),
+    }).catch(error => error)
+    const card = () => tab.page.evaluate('!!document.getElementById("__browserpilot_approval_host")')
+    try {
+      await vi.waitFor(async () => expect(await card()).toBe(true))
+      await vi.waitFor(() => expect(notices).toEqual([expect.objectContaining({ tabId, action: 'click' })]))
+      expect(JSON.stringify(notices)).not.toMatch(/#send|Pay now/)
+      abort.abort()
+      await vi.waitFor(async () => expect(await card()).toBe(false))
+      expect(await pending).toBeInstanceOf(Error)
+      expect(await submits()).toBe('0')
+    } finally {
+      abort.abort()
+      await tab.page.navigate(url)
+      await pending
+    }
+  })
+
+  it('lets scripts select a browser and tab, then distinguish JSON actions from verification', async () => {
+    const json = async (...args: string[]) => {
+      const result = await runCli(home, [...args, '--json'])
+      expect(result.code, result.stderr || result.stdout).toBe(0)
+      return JSON.parse(result.stdout)
+    }
+    const clients = await json('clients')
+    expect(clients.clients).toContainEqual(expect.objectContaining({ clientId: target.clientId }))
+    const tabs = await json('tabs', '--client', target.clientId)
+    expect(tabs.tabs).toContainEqual(expect.objectContaining({ tabId, title: 'Booking' }))
+    const route = ['--client', target.clientId, '--tab', String(tabId)]
+    const fill = await json('fill', '#city', 'unlisted-field-value', ...route)
+    expect(fill).toMatchObject({ ...target, status: 'completed', next: 'verify' })
+    expect(JSON.stringify(fill)).not.toContain('unlisted-field-value')
+    const click = await json('click', '#send', '--diff', ...route)
+    expect(click).toMatchObject({ ...target, status: 'completed', output: expect.stringContaining('Page Diff') })
+    expect(await json('wait', '--selector', '#receipt', '--expected-text', 'Confirmed', ...route))
+      .toMatchObject({ ...target, status: 'verified' })
+    expect(await submits()).toBe('1')
+  })
+
   it('distinguishes a final check from execution alone and does not include field values in receipts', async () => {
     const snapshot = await call('browser_snapshot', { interactiveOnly: true })
     const text = JSON.stringify(snapshot.content)

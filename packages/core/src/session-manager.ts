@@ -52,7 +52,8 @@ const SESSION_IDLE_TTL_MS = 24 * 60 * 60 * 1000
 export class SessionManager {
   private readonly transport: CDPTransport
   private tabs = new Map<number, BrowserPilotTab>()
-  private attachedTabGroups = new Map<number, string | undefined>()
+  private attachedTabIds = new Set<number>()
+  private tabGroupHints = new Map<number, string>()
   private openedByAgentTabs = new Map<number, { sessionId?: string; openedAt: number }>()
   private sessions = new Map<string, InternalSession>()
   private nextSessionNum = 1
@@ -62,7 +63,8 @@ export class SessionManager {
     this.transport = transport
     this.unsubDetach = transport.onTabDetached?.((tabId, reason) => {
       const tab = this.tabs.get(tabId)
-      this.attachedTabGroups.delete(tabId)
+      this.attachedTabIds.delete(tabId)
+      this.tabGroupHints.delete(tabId)
       if (reason === 'user_takeover') {
         // Do not let a poll from the old task (or end-of-turn cleanup) reclaim
         // or close a page that is now in the user's hands.
@@ -104,36 +106,30 @@ export class SessionManager {
       tab.dispose()
       this.tabs.delete(tabId)
     }
-    this.attachedTabGroups.delete(tabId)
+    this.attachedTabIds.delete(tabId)
+    this.tabGroupHints.delete(tabId)
   }
 
   async getOrAttachTab(
     tabId: number,
     options?: { tabGroup?: string; tabGroupColor?: TabGroupColor; noGroup?: boolean },
   ): Promise<BrowserPilotTab> {
+    const explicitGroup = !options?.noGroup ? options?.tabGroup?.trim() : undefined
     const existing = this.tabs.get(tabId)
-    const currentGroup = this.attachedTabGroups.get(tabId)
-    const desiredGroup = options?.noGroup ? undefined : options?.tabGroup?.trim() || undefined
-    const keepExistingCustomGroup =
-      desiredGroup === DEFAULT_TAB_GROUP_TITLE &&
-      Boolean(currentGroup && currentGroup !== DEFAULT_TAB_GROUP_TITLE)
-    const effectiveGroup = options?.noGroup ? undefined : keepExistingCustomGroup ? currentGroup : desiredGroup
-    if (
-      existing?.isInitialized() &&
-      this.attachedTabGroups.has(tabId) &&
-      (!effectiveGroup || currentGroup === effectiveGroup)
-    ) {
+    if (existing?.isInitialized() && this.attachedTabIds.has(tabId)) {
+      if (
+        explicitGroup &&
+        explicitGroup !== DEFAULT_TAB_GROUP_TITLE &&
+        this.tabGroupHints.get(tabId) !== explicitGroup
+      ) {
+        await this.transport.attachTab(tabId, options)
+        this.tabGroupHints.set(tabId, explicitGroup)
+      }
       return existing
     }
-    const attachOptions = effectiveGroup
-      ? {
-          ...options,
-          tabGroup: effectiveGroup,
-          tabGroupColor: options?.tabGroupColor ?? colorForGroupName(effectiveGroup),
-        }
-      : options
-    await this.transport.attachTab(tabId, attachOptions)
-    this.attachedTabGroups.set(tabId, effectiveGroup ?? currentGroup)
+    await this.transport.attachTab(tabId, options)
+    this.attachedTabIds.add(tabId)
+    if (explicitGroup) this.tabGroupHints.set(tabId, explicitGroup)
     let tab = this.tabs.get(tabId)
     if (!tab) {
       tab = new BrowserPilotTab(this.transport, tabId)
@@ -211,7 +207,7 @@ export class SessionManager {
       selected.map(async (info): Promise<TabContextItem> => {
         const wasAttached = Boolean(info.attached) || this.tabs.has(info.tabId)
         try {
-          const tab = await this.getOrAttachTab(info.tabId)
+          const tab = await this.getOrAttachTab(info.tabId, { noGroup: true })
           await options.validateTab?.(tab)
           let content = ''
           if (mode === 'markdown') {
@@ -274,7 +270,7 @@ export class SessionManager {
               tempTab.dispose()
               this.tabs.delete(info.tabId)
             }
-            this.attachedTabGroups.delete(info.tabId)
+            this.attachedTabIds.delete(info.tabId)
             await this.transport.detachTab(info.tabId).catch(() => {})
           }
         }
@@ -299,16 +295,23 @@ export class SessionManager {
     noGroup?: boolean
     sessionId?: string
   }): Promise<BrowserPilotTab> {
-    const info = await this.transport.createTab(options)
+    const session = options?.sessionId ? this.sessions.get(options.sessionId) : undefined
+    const tabGroup = options?.noGroup ? undefined : options?.tabGroup?.trim() || session?.tabGroup
+    const sessionColor = tabGroup === session?.tabGroup ? session?.tabGroupColor : undefined
+    const tabGroupColor = options?.noGroup ? undefined : options?.tabGroupColor ?? sessionColor
+    const info = await this.transport.createTab({
+      ...options,
+      tabGroup,
+      tabGroupColor,
+    })
     this.openedByAgentTabs.set(info.tabId, {
       sessionId: options?.sessionId,
       openedAt: Date.now(),
     })
-    return await this.getOrAttachTab(info.tabId, {
-      tabGroup: options?.noGroup ? undefined : options?.tabGroup,
-      tabGroupColor: options?.noGroup ? undefined : options?.tabGroupColor,
-      noGroup: options?.noGroup,
-    })
+    return await this.getOrAttachTab(
+      info.tabId,
+      options?.noGroup ? { noGroup: true } : { tabGroup, tabGroupColor },
+    )
   }
 
   async closeTab(tabId: number): Promise<void> {
@@ -318,7 +321,8 @@ export class SessionManager {
       tab.dispose()
       this.tabs.delete(tabId)
     }
-    this.attachedTabGroups.delete(tabId)
+    this.attachedTabIds.delete(tabId)
+    this.tabGroupHints.delete(tabId)
     await this.transport.closeTab(tabId)
     for (const s of this.sessions.values()) {
       if (s.activeTabId === tabId) s.activeTabId = undefined
@@ -338,7 +342,7 @@ export class SessionManager {
 
     if (options.sessionId) {
       const sess = this.sessions.get(options.sessionId)
-      if (sess?.activeTabId !== undefined && (this.tabs.has(sess.activeTabId) || this.attachedTabGroups.has(sess.activeTabId))) {
+      if (sess?.activeTabId !== undefined && (this.tabs.has(sess.activeTabId) || this.attachedTabIds.has(sess.activeTabId))) {
         targetIds.add(sess.activeTabId)
       }
       for (const [tabId, meta] of this.openedByAgentTabs) {
@@ -346,7 +350,7 @@ export class SessionManager {
       }
     } else {
       for (const tabId of this.tabs.keys()) targetIds.add(tabId)
-      for (const tabId of this.attachedTabGroups.keys()) targetIds.add(tabId)
+      for (const tabId of this.attachedTabIds) targetIds.add(tabId)
       for (const tabId of this.openedByAgentTabs.keys()) targetIds.add(tabId)
     }
 
@@ -366,7 +370,7 @@ export class SessionManager {
             tab.dispose()
             this.tabs.delete(tabId)
           }
-          this.attachedTabGroups.delete(tabId)
+          this.attachedTabIds.delete(tabId)
         }
         targetIds.delete(tabId)
       }
@@ -374,13 +378,13 @@ export class SessionManager {
 
     if (detachTabs) {
       for (const tabId of targetIds) {
-        const wasTracked = this.tabs.has(tabId) || this.attachedTabGroups.has(tabId)
+        const wasTracked = this.tabs.has(tabId) || this.attachedTabIds.has(tabId)
         const tab = this.tabs.get(tabId)
         if (tab) {
           tab.dispose()
           this.tabs.delete(tabId)
         }
-        this.attachedTabGroups.delete(tabId)
+        this.attachedTabIds.delete(tabId)
         this.openedByAgentTabs.delete(tabId)
         if (!wasTracked) continue
         await this.transport.detachTab(tabId).catch(() => {})
@@ -400,41 +404,36 @@ export class SessionManager {
     sessionId?: string
     tabGroup?: string
     tabGroupColor?: TabGroupColor
+    noGroup?: boolean
     createIfNone?: boolean
     /** A multi-step operation needs a known active page or a single accessible tab. */
     requireUnambiguous?: boolean
   }): Promise<BrowserPilotTab> {
-    const explicitGroup = options?.tabGroup?.trim() || undefined
-    if (options?.sessionId && explicitGroup && explicitGroup !== DEFAULT_TAB_GROUP_TITLE) {
-      this.updateSession(options.sessionId, {
-        tabGroup: explicitGroup,
-        tabGroupColor: options?.tabGroupColor,
-      })
-    }
     const session = options?.sessionId ? this.sessions.get(options.sessionId) : undefined
-    const groupOpts = explicitGroup
-      ? {
-          tabGroup: explicitGroup,
-          tabGroupColor: options?.tabGroupColor ?? colorForGroupName(explicitGroup),
-        }
-      : session
-        ? { tabGroup: session.tabGroup, tabGroupColor: session.tabGroupColor }
+    const noGroup = Boolean(options?.noGroup)
+    const tabGroup = noGroup ? undefined : options?.tabGroup?.trim() || session?.tabGroup
+    const sessionColor = tabGroup === session?.tabGroup ? session?.tabGroupColor : undefined
+    const tabGroupColor = noGroup ? undefined : options?.tabGroupColor ?? sessionColor
+    const attachOpts = noGroup
+      ? { noGroup: true }
+      : tabGroup || tabGroupColor
+        ? { tabGroup, tabGroupColor }
         : undefined
 
     if (options?.tabId !== undefined) {
-      const tab = await this.getOrAttachTab(options.tabId, groupOpts)
+      const tab = await this.getOrAttachTab(options.tabId, attachOpts)
       if (session) session.activeTabId = tab.tabId
       return tab
     }
 
     if (session?.activeTabId !== undefined) {
       const liveTab = this.tabs.get(session.activeTabId)
-      if (liveTab?.isInitialized() && this.attachedTabGroups.has(session.activeTabId)) {
-        return await this.getOrAttachTab(session.activeTabId, groupOpts)
+      if (liveTab?.isInitialized() && this.attachedTabIds.has(session.activeTabId)) {
+        return await this.getOrAttachTab(session.activeTabId, attachOpts)
       }
       const existingList = await this.listTabs()
       if (existingList.some((t) => t.tabId === session.activeTabId)) {
-        return await this.getOrAttachTab(session.activeTabId, groupOpts)
+        return await this.getOrAttachTab(session.activeTabId, attachOpts)
       }
       session.activeTabId = undefined
     }
@@ -449,7 +448,7 @@ export class SessionManager {
       if (!selected || isRestrictedUrl(selected.url)) {
         throw new Error('Cannot confirm the active tab. List browserpilot tabs and specify --tab <id> (MCP tabId).')
       }
-      const tab = await this.getOrAttachTab(selected.tabId, groupOpts)
+      const tab = await this.getOrAttachTab(selected.tabId, attachOpts)
       if (session) session.activeTabId = tab.tabId
       return tab
     }
@@ -459,13 +458,16 @@ export class SessionManager {
       attachable.find((t) => /^https?:\/\//i.test(t.url)) ??
       attachable[0]
     if (candidate) {
-      const tab = await this.getOrAttachTab(candidate.tabId, groupOpts)
+      const tab = await this.getOrAttachTab(candidate.tabId, attachOpts)
       if (session) session.activeTabId = tab.tabId
       return tab
     }
 
     if (options?.createIfNone !== false) {
-      const created = await this.openTab({ url: 'about:blank', ...groupOpts, sessionId: options?.sessionId })
+      const created = await this.openTab({
+        url: 'about:blank', sessionId: options?.sessionId,
+        tabGroup, tabGroupColor, noGroup,
+      })
       if (session) session.activeTabId = created.tabId
       return created
     }
@@ -623,7 +625,6 @@ export class SessionManager {
       {
         transport: this.transport,
         getOrCreateSession: (id) => this.getOrCreateSession(id),
-        updateSession: (id, opts) => this.updateSession(id, opts),
         resolveActiveTab: (opts) => this.resolveActiveTab(opts),
         getTrackedTab: (tabId) => this.tabs.get(tabId),
         listTabs: () => this.listTabs(),
@@ -642,7 +643,8 @@ export class SessionManager {
     this.unsubDetach?.()
     for (const tab of this.tabs.values()) tab.dispose()
     this.tabs.clear()
-    this.attachedTabGroups.clear()
+    this.attachedTabIds.clear()
+    this.tabGroupHints.clear()
     this.openedByAgentTabs.clear()
     this.sessions.clear()
   }

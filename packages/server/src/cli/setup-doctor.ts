@@ -13,6 +13,7 @@ import {
 } from '../config.js'
 import {
   buildSetupAllowedExtensionIds,
+  CHROME_WEB_STORE_EXTENSION_ID,
   computeChromeExtensionId,
   discoverInstalledExtensionIds,
   getStableExtensionDir,
@@ -25,6 +26,29 @@ import { TOOL_DEFINITIONS } from '../tools.js'
 import { getExtensionDistPath, resolveServerEntryDir, type CliFlags } from './args.js'
 import { detectSystemLocale, type CliLocale } from './locale.js'
 import { checkDemoPage, type PageReadCheck } from './demo.js'
+
+const storeUrl = 'https://chromewebstore.google.com/detail/browserpilot/' + CHROME_WEB_STORE_EXTENSION_ID
+
+function extensionGuide(
+  installed: { extensionId: string }[], localId: string, localPath: string, flags: CliFlags, zh: boolean,
+) {
+  const store = installed.some(item => item.extensionId === CHROME_WEB_STORE_EXTENSION_ID)
+  const local = installed.some(item => item.extensionId === localId)
+  if (flags.unpacked || (!store && local)) {
+    const instructions = local
+      ? zh ? '在 chrome://extensions 重新加载本地扩展，然后打开侧栏重连。'
+        : 'Reload the local extension at chrome://extensions and reconnect in the side panel.'
+      : zh ? '在 chrome://extensions 开启开发者模式，点击「加载已解压的扩展程序」，选择 ' + localPath
+        : 'Open chrome://extensions, enable Developer mode and choose Load unpacked with ' + localPath
+    return { channel: 'unpacked', extensionId: localId, path: localPath, instructions }
+  }
+  const instructions = store
+    ? zh ? '已检测到商店扩展。打开 BrowserPilot 侧栏，点击「重新连接」。'
+      : 'Open the installed BrowserPilot extension and click Reconnect in its side panel.'
+    : zh ? '已有扩展请打开侧栏重连。首次使用请从 Chrome 应用商店安装扩展 ' + storeUrl
+      : 'Reconnect in the side panel if already installed. Otherwise install the Chrome Web Store extension ' + storeUrl
+  return { channel: 'store', extensionId: CHROME_WEB_STORE_EXTENSION_ID, url: storeUrl, instructions }
+}
 
 async function findDynamicCachedChrome(): Promise<string[]> {
   const found: string[] = []
@@ -156,9 +180,8 @@ export async function runDoctorCommand(flags: CliFlags): Promise<void> {
   const nextStep = {
     setup: 'browserpilot setup',
     'start-daemon': 'browserpilot daemon start',
-    'connect-browser': !stableExtVersion ? 'browserpilot setup'
-      : (zh ? `在 chrome://extensions 加载或重新加载扩展 ${stableExtDir}`
-        : `Load or reload the extension from ${stableExtDir} in chrome://extensions.`),
+    'connect-browser': !stableExtVersion && !nativeHosts.some(host => host.installed)
+      ? 'browserpilot setup' : extensionGuide(discoveredExts, expectedStableExtId, stableExtDir, flags, zh).instructions,
     'select-browser': zh ? '运行 browserpilot clients，再指定 --client <id>。'
       : 'Run browserpilot clients and specify --client <id>.',
     'read-page': zh ? '检查扩展是否暂停、能否访问 127.0.0.1，再运行 browserpilot doctor --smoke。'
@@ -424,13 +447,26 @@ export async function runSetupCommand(flags: CliFlags): Promise<void> {
   const say = (cn: string, en: string) => console.log(zh ? cn : en)
   const native = skipNative ? null : await installNativeHost({ extensionIds: allExtIds, dryRun })
   const mcp = { mcpServers: { browserpilot: { command: process.execPath, args: [cliBin, 'mcp'] } } }
+  const extension = extensionGuide(discovered, synced.extensionId, synced.extensionDir, flags, zh)
+  const connected = 'clients' in daemonState && daemonState.clients > 0
+  const nextStep = daemonState.status === 'restart-failed' ? 'browserpilot daemon restart'
+    : dryRun ? 'browserpilot setup' + (flags.unpacked ? ' --unpacked' : '')
+      : connected ? 'browserpilot doctor --smoke' : extension.instructions
+  if (flags.json) {
+    if (daemonState.status === 'restart-failed') process.exitCode = 1
+    console.log(JSON.stringify({ version: BROWSERPILOT_VERSION, dryRun, extension, nextStep,
+      daemon: daemonState, bridge: native?.manifestJson.name, mcp,
+      ...(flags['show-token'] === true && { token: cfg?.token }),
+    }))
+    return
+  }
   console.log(`BrowserPilot v${BROWSERPILOT_VERSION} · ${dryRun ? (zh ? '预览，不会写入配置' : 'Dry run, no files will be written') : (zh ? '初始化' : 'Setup')}`)
-  console.log(synced.extensionDir)
-  say(`预期扩展 ID  ${synced.extensionId}`, `Expected Chrome Extension ID  ${synced.extensionId}`)
+  if (extension.channel === 'unpacked' || flags.verbose) console.log(synced.extensionDir)
+  if (dryRun || flags.verbose) say(`预期扩展 ID  ${extension.extensionId}`, `Expected Chrome Extension ID  ${extension.extensionId}`)
   if (native) {
     console.log(`Native Messaging · ${native.manifestJson.name} · ${dryRun ? (zh ? '计划安装' : 'planned') : (zh ? '已安装' : 'installed')}`)
   }
-  console.log(`WebSocket  ws://${cfg?.host ?? DEFAULT_DAEMON_HOST}:${cfg?.port ?? DEFAULT_DAEMON_PORT}/extension`)
+  if (skipNative || flags.verbose) console.log(`WebSocket  ws://${cfg?.host ?? DEFAULT_DAEMON_HOST}:${cfg?.port ?? DEFAULT_DAEMON_PORT}/extension`)
   if (flags['show-token'] === true && cfg?.token) {
     console.log(`Token  ${cfg.token}`)
   } else if (skipNative) {
@@ -449,19 +485,17 @@ export async function runSetupCommand(flags: CliFlags): Promise<void> {
       `Daemon v${daemonState.currentVersion} · ${daemonState.clients} connected browser(s)`)
   }
 
-  if (dryRun) say('运行 browserpilot setup 应用以上配置。', 'Run browserpilot setup to apply these changes.')
-  if (!discovered.length) {
-    say('在 chrome://extensions 开启开发者模式，点击「加载已解压的扩展程序」，选择上方目录。',
-      'Open chrome://extensions, enable Developer mode, click Load unpacked and choose the directory above.')
-  } else if (synced.synced) {
-    say('若扩展还未更新，请在 chrome://extensions 点击重新加载。', 'If the extension has not updated, click Reload in chrome://extensions.')
-  }
-  say('连接后打开侧栏，选择「运行本地示例」核对 3 笔虚构订单，无需 Agent。',
-    'Open the side panel and choose “Run local demo” to check 3 sample orders without an agent.')
+  if (daemonState.status === 'restart-failed') return
+  if (dryRun || !connected) console.log(extension.instructions)
+  if (dryRun) console.log((zh ? '应用配置  ' : 'Apply changes  ') + nextStep)
+  say('连接后打开侧栏，选择「快捷流 → 运行本地示例」核对 3 笔虚构订单，无需 Agent。',
+    'Open the side panel and choose “Flows → Run local demo” to check 3 sample orders without an agent.')
   say('只需验证页面读取时，运行 browserpilot doctor --smoke。',
     'Run browserpilot doctor --smoke to verify a page read in a temporary tab.')
-  say('可选的 MCP 配置（不会自动修改客户端）', 'Optional MCP configuration (no client settings changed)')
-  console.log(JSON.stringify(mcp, null, flags.verbose ? 2 : undefined))
+  if (dryRun || flags.verbose) {
+    say('可选的 MCP 配置（不会自动修改客户端）', 'Optional MCP configuration (no client settings changed)')
+    console.log(JSON.stringify(mcp, null, flags.verbose ? 2 : undefined))
+  }
 
   if (flags.verbose) {
     if (native) {

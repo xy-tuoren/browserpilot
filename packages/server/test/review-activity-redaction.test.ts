@@ -119,18 +119,19 @@ describe.skipIf(!findTestChrome())('Review regressions: extension activity input
     expectRedacted(entry, secret)
   })
 
-  it('preserves ordinary fill and type workflow steps, including focused typing', async () => {
+  it('keeps ordinary and focused input values out of the activity bridge without changing the page action', async () => {
     const tab = await openTab()
     const filled = await call(tab, 'browser_fill', { target: '#plain', value: 'public value' })
     expect(filled.result.isError).toBeUndefined()
-    expect(filled.entry.step).toEqual({ action: 'fill', target: '#plain', value: 'public value' })
-    expect(filled.entry.detail).toContain('public value')
+    expectRedacted(filled.entry, 'public value')
+    expect(await tab.locator('#plain').inputValue()).toBe('public value')
     const typed = await call(tab, 'browser_type', { target: '#plain', text: 'typed value' })
     expect(typed.result.isError).toBeUndefined()
-    expect(typed.entry.step).toEqual({ action: 'type', target: '#plain', text: 'typed value' })
+    expectRedacted(typed.entry, 'typed value')
     const focused = await call(tab, 'browser_type', { text: 'focused value' })
     expect(focused.result.isError).toBeUndefined()
-    expect(focused.entry.step).toEqual({ action: 'type', text: 'focused value' })
+    expectRedacted(focused.entry, 'focused value')
+    expect(await tab.locator('#plain').inputValue()).toContain('focused value')
   })
 
   it('keeps failed input resolution redacted when no field was inspected', async () => {

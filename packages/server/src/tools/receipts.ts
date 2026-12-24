@@ -1,6 +1,7 @@
 import { ActionabilityError, SnapshotRefError, WaitTimeoutError } from '@browserpilot/core'
 import { isWorkflowAssertion, type AssertionDiagnostic, type ReplayFlowStep } from '@browserpilot/protocol'
 import { WorkflowStepError } from '../workflow.js'
+import { ApprovalError } from './guardrails.js'
 import type { AgentReceipt } from './types.js'
 
 /** Project only fixed fields. A tool's raw metadata can contain form values, URLs or response bodies. */
@@ -9,6 +10,7 @@ export function failedControl(
   assertion?: AssertionDiagnostic['problem'],
   mayHaveActed = false,
 ): AgentReceipt {
+  if (error instanceof ApprovalError) return { status: 'rejected', reason: error.reason, next: 'inspect' }
   if (error instanceof SnapshotRefError) return { status: 'failed', reason: 'stale_ref', next: 'observe' }
   if (error instanceof ActionabilityError) return { status: 'failed', reason: error.reason, next: 'observe' }
   if (assertion) return { status: 'failed', reason: assertion, next: 'recheck' }

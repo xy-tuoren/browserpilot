@@ -12,6 +12,7 @@ import type { AgentReceipt, ToolDispatchContext, ToolExecutionResult } from './t
 export { parseWorkflowPayload, type ReplayFlowStep, type ReplayFlowFile } from '@browserpilot/protocol'
 
 export interface ReplayToolCaller {
+  checkOrigin?: (expected: string) => Promise<void>
   callTool: (name: string, args: Record<string, unknown>) => Promise<ToolExecutionResult>
   resolveTarget?: (target: BrowserTarget) => Promise<ResolvedBrowserTarget>
 }
@@ -32,6 +33,10 @@ class StepToolError extends Error {
 }
 
 async function executeStep(client: ReplayToolCaller, step: ReplayFlowStep, base: BrowserTarget): Promise<void> {
+  if (step.expectedOrigin) {
+    if (!client.checkOrigin) throw new Error('Use the shortcut runner to check the original site before this action.')
+    await client.checkOrigin(step.expectedOrigin)
+  }
   const act = step.action
   const call = async (tool: string, args: Record<string, unknown>) => {
     const res = await client.callTool(tool, { ...base, ...args })
@@ -212,7 +217,10 @@ export async function runWorkflowOnTab(
 ) {
   const { executeTool } = await import('./tools.js')
   const runtime = {
+    call: ctx.call,
     parentBatch: ctx.batchRun,
+    shortcutCapture: ctx.shortcutCapture,
+    defaultClientId: ctx.clientId,
     shortcutRun: ctx.shortcutRun,
     accessPolicy: ctx.accessPolicy,
     getManager: () => ctx.manager,
@@ -220,7 +228,10 @@ export async function runWorkflowOnTab(
     registerTraceHtml: ctx.registerTraceHtml,
   }
   await runWorkflowSteps(
-    { callTool: (name, args) => {
+    { checkOrigin: async expected => {
+      const { url } = await tab.page.getUrlAndTitle()
+      if (new URL(url).origin !== expected) throw new Error('The current site does not match the site recorded for this action.')
+    }, callTool: (name, args) => {
       // A nested tool resolves its tab afresh. Check the original handle first.
       tab.session.takeoverSignal.throwIfAborted()
       return executeTool(runtime, name, args)

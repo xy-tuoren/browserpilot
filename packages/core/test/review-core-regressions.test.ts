@@ -127,6 +127,23 @@ describe.skipIf(!chromeBin)('project review core regressions', () => {
     expect(after.refs[old]).toBeUndefined()
   }, 15_000)
 
+  it('preserves an image link across reordered content and refuses ambiguous snapshot targets', async () => {
+    await page.navigate(origin + '/gallery', { waitUntil: 'load' })
+    await page.evaluate(`document.body.innerHTML =
+      '<a href="/home"><img src="/logo.png" alt="Logo"></a>' +
+      '<a href="/home" onclick="event.preventDefault();document.title=123"><img src="/bento-en.png" alt="Product"></a>' +
+      '<button>Same</button><button>Same</button>'`)
+    const { refs } = await page.snapshotEngine.capture(session, { interactiveOnly: true })
+    const link = Object.keys(refs).find(id => refs[id].name === 'Product')!
+    const ambiguous = Object.keys(refs).find(id => refs[id].name === 'Same')!
+    const locator = await page.getReplayLocator(link)
+    expect(locator).toContain('img[alt="Product"]')
+    expect(await page.getReplayLocator(ambiguous)).toBeUndefined()
+    await page.evaluate(`document.body.insertAdjacentHTML('afterbegin','<a href="/other"><img alt="Product"></a>')`)
+    await page.click(locator!, { strict: true, timeoutMs: 1200 })
+    expect(await page.evaluate('document.title')).toBe('123')
+  })
+
   it('uses actual snapshot references for scoped checks instead of treating eN as a tag or attribute', async () => {
     await page.navigate(origin + '/form', { waitUntil: 'load' })
     await page.evaluate(`document.body.innerHTML = '<input aria-label="City"><button>Confirm</button>'`)
@@ -209,6 +226,12 @@ describe.skipIf(!chromeBin)('project review core regressions', () => {
     const compact = await page.snapshotEngine.capture(session, { includeIframes: true, interactiveOnly: true })
     expect(compact.text).not.toMatch(/\[e\d+\] (?:status|alert)\b/)
     expect(compact.text).toContain('Leaf action')
+    const leaf = Object.keys(compact.refs).find(id => compact.refs[id].name === 'Leaf action')!
+    const target = await page.getReplayLocator(leaf)
+    expect(target).toBe('iframe#outer >> iframe#inner >> #target')
+    await page.navigate(origin + '/nested-main', { waitUntil: 'load' })
+    await page.click(target!, { strict: true, timeoutMs: 2500 })
+    expect(await page.evaluate('window.clicks', { frame: '#outer >> #inner' })).toBe(1)
   }, 15_000)
 
   it('keeps earlier selections intact when the next select request is invalid or disabled', async () => {

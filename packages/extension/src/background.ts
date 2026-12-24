@@ -16,6 +16,8 @@ import {
   setBridgeRpcExecutor,
 } from './bg/bridge.js'
 import { executeBridgeMethod, sendTabMessageEnsureInjected } from './bg/rpc.js'
+import { normalizeDomainPattern, setSiteAccess } from './site-rules.js'
+import { clearTasks, interruptTasks, restoreTasks, saveTask } from './bg/task-history.js'
 import {
   bgState,
   broadcastBannerToAttachedTabs,
@@ -27,19 +29,29 @@ import {
   loadConfig,
   logActivity,
   pushControlBanner,
+  controlPreferences,
   registerStateHooks,
   saveConfig,
   updateBadge,
 } from './bg/state.js'
 import {
   assertUrlAllowed,
+  autoReleaseTabs,
   detachDisallowedTabs,
   detachTab,
   ensureAttached,
   persistAttachedTabs,
+  releaseIdleTabs,
   restoreAttachedTabsOnBoot,
-  ungroupTabIfManaged,
+  scheduleIdleReleaseSweep,
 } from './bg/tabs.js'
+import {
+  checkManagedGroup,
+  forgetManagedTab,
+  groupNewTab,
+  ungroupInheritedManagedGroup,
+  ungroupTabIfManaged,
+} from './bg/tab-groups.js'
 
 // Wire state hooks and RPC executor (zero circular runtime dependencies)
 registerStateHooks({
@@ -126,12 +138,12 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 chrome.debugger.onDetach.addListener((source, reason) => {
   const tabId = source.tabId
   if (tabId === undefined) return
-  const rec = bgState.attachedTabs.get(tabId)
   bgState.attachedTabs.delete(tabId)
+  void interruptTasks(tabId)
   void persistAttachedTabs()
   if (reason !== 'target_closed') {
     pushControlBanner(tabId, { active: false })
-    void ungroupTabIfManaged(tabId, rec)
+    void ungroupTabIfManaged(tabId)
   }
   updateBadge()
   broadcastUiUpdate()
@@ -150,9 +162,11 @@ chrome.tabs.onCreated.addListener((tab) => {
 })
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  forgetManagedTab(tabId)
   bgState.takenOverTabs.delete(tabId)
   if (bgState.attachedTabs.has(tabId)) {
     bgState.attachedTabs.delete(tabId)
+    void interruptTasks(tabId)
     void persistAttachedTabs()
     updateBadge()
     broadcastUiUpdate()
@@ -165,7 +179,19 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   sendEvent('tab.removed', { tabId })
 })
 
+// A user's changes take precedence over our original grouping decision.
+chrome.tabs.onDetached.addListener(tabId => forgetManagedTab(tabId))
+chrome.tabGroups?.onUpdated.addListener(group => {
+  checkManagedGroup(group)
+  if (bgState.attachedTabs.size) broadcastUiUpdate()
+})
+chrome.tabGroups?.onRemoved.addListener(group => checkManagedGroup(group, true))
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.pinned || (changeInfo.groupId !== undefined && changeInfo.groupId !== bgState.managedTabs.get(tabId)?.id)) {
+    forgetManagedTab(tabId)
+  }
+  if (changeInfo.groupId !== undefined && bgState.attachedTabs.has(tabId)) broadcastUiUpdate()
+  if (changeInfo.title && bgState.attachedTabs.has(tabId)) updateBadge()
   if (changeInfo.url && bgState.attachedTabs.has(tabId)) {
     try {
       assertUrlAllowed(changeInfo.url)
@@ -194,6 +220,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 })
 
 const POPUP_AUTO_ATTACH_WINDOW_MS = 10_000
+const POPUP_GROUP_GESTURE_MS = 1_500
 
 chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
   const opener = bgState.attachedTabs.get(details.sourceTabId)
@@ -201,11 +228,21 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
   // Only auto-attach popups/new tabs spawned while AI was actively commanding the opener tab
   // so manually clicking links later in an idle previously-attached tab never snowballs attaches.
   if (Date.now() - opener.lastCommandAt > POPUP_AUTO_ATTACH_WINDOW_MS) return
-  void ensureAttached(details.tabId, {
-    tabGroup: opener.tabGroup,
-    tabGroupColor: opener.tabGroupColor,
-  })
-    .then(() => {
+  // A snapshot or a background status poll is not a reason to group the
+  // next link a human opens. Only a recent dispatched gesture qualifies.
+  const groupPopup = !opener.noGroup && Date.now() - (opener.lastInputAt ?? 0) <= POPUP_GROUP_GESTURE_MS
+  const parentGroup = bgState.managedTabs.get(details.sourceTabId)
+  void ensureAttached(details.tabId, { noGroup: opener.noGroup })
+    .then(async (attachment) => {
+      if (groupPopup) {
+        await groupNewTab(details.tabId, {
+          title: parentGroup?.title, color: parentGroup?.color, attachment,
+        })
+      } else if (parentGroup) {
+        // Chrome automatically inherits the opener's Tab Group for target=_blank links;
+        // release manually opened human popups from the AI's managed group.
+        await ungroupInheritedManagedGroup(details.tabId, parentGroup)
+      }
       sendEvent('popup.opened', {
         openerTabId: details.sourceTabId,
         tabId: details.tabId,
@@ -333,12 +370,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (msg.type === 'browserpilot:get-tab-banner') {
         const isCodegenTab = tid !== undefined && bgState.codegen.active && bgState.codegen.tabId === tid
         return {
-          active: attached && bgState.config.showHighlights,
+          active: attached,
           attached,
-          showGhostCursor: bgState.config.showGhostCursor,
+          ...controlPreferences(),
           paused: bgState.config.paused,
-          theme: bgState.config.theme,
-          language: bgState.config.language ?? 'zh',
           status: 'Active',
           codegenActive: isCodegenTab,
           codegenAssertMode: isCodegenTab && bgState.codegen.assertMode,
@@ -367,7 +402,22 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg.type === 'browserpilot:update-config') {
     void saveConfig(msg.patch as Partial<ExtensionConfig>)
-      .then((cfg) => safeRespond({ ok: true, config: cfg }))
+      .then((cfg) => {
+        scheduleIdleReleaseSweep()
+        safeRespond({ ok: true, config: cfg })
+      })
+      .catch(() => safeRespond({ ok: false }))
+    return true
+  }
+  if (msg.type === 'browserpilot:take-over-tab') {
+    const id = msg.tabId
+    if (_sender.id !== chrome.runtime.id || _sender.tab || !Number.isInteger(id) ||
+        !msg.clientId || msg.clientId !== bgState.runtimeDaemon?.clientId) {
+      safeRespond({ ok: false })
+      return false
+    }
+    void detachTab(id, { userTakeover: true })
+      .then(() => safeRespond({ ok: !bgState.attachedTabs.has(id) && !bgState.inFlightAttaches.has(id) }))
       .catch(() => safeRespond({ ok: false }))
     return true
   }
@@ -498,26 +548,69 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     safeRespond({ ok: true })
     return false
   }
+  if (msg.type === 'browserpilot:auto-release-tabs') {
+    if (_sender.id !== chrome.runtime.id || _sender.tab) {
+      safeRespond({ ok: false })
+      return false
+    }
+    const rawIds = Array.isArray(msg.tabIds) ? (msg.tabIds as unknown[]).map(Number).filter(Number.isInteger) : []
+    void (async () => {
+      await bgState.workerReady
+      const released = await autoReleaseTabs(rawIds)
+      safeRespond({ ok: true, released })
+    })().catch(() => safeRespond({ ok: false }))
+    return true
+  }
+  if (msg.type === 'browserpilot:task-history') {
+    if (_sender.id !== chrome.runtime.id || _sender.tab || _sender.url !== chrome.runtime.getURL('sidepanel.html')) {
+      safeRespond({ ok: false })
+      return false
+    }
+    void (async () => {
+      await bgState.workerReady
+      if (msg.clear === true) await clearTasks(msg.conversationId)
+      else if (msg.task?.source === 'chat' || msg.task?.source === 'flow') await saveTask(msg.task, msg.replaceId)
+      broadcastUiUpdate()
+      safeRespond({ ok: true })
+    })().catch(() => safeRespond({ ok: false }))
+    return true
+  }
   if (msg.type === 'browserpilot:clear-activity') {
     bgState.recentActivity = []
     broadcastUiUpdate()
     safeRespond({ ok: true })
     return false
   }
-  if (msg.type === 'browserpilot:get-active-domain') {
-    void resolveTargetContentTab()
-      .then((tab) => {
-        if (!tab?.url) {
-          safeRespond({ hostname: null })
-          return
-        }
-        try {
-          safeRespond({ hostname: new URL(tab.url).hostname.toLowerCase() })
-        } catch {
-          safeRespond({ hostname: null })
-        }
-      })
-      .catch(() => safeRespond({ hostname: null }))
+  if (msg.type === 'browserpilot:set-site-access') {
+    void (async () => {
+      await bgState.workerReady
+      const tab = await resolveTargetContentTab()
+      const site = tab?.url ? new URL(tab.url) : null
+      if (!site || !/^https?:$/.test(site.protocol) || !tab?.id || tab.id !== msg.tabId || site.hostname !== msg.hostname ||
+          (tab.pendingUrl && new URL(tab.pendingUrl).hostname !== site.hostname) || typeof msg.enabled !== 'boolean') {
+        return { ok: false, changed: true }
+      }
+      const domainRules = setSiteAccess(site, bgState.config.domainRules, msg.enabled)
+      if (!domainRules) return { ok: false, changed: true }
+      await saveConfig({ domainRules })
+      return { ok: true }
+    })().then(safeRespond).catch(() => safeRespond({ ok: false }))
+    return true
+  }
+  if (msg.type === 'browserpilot:edit-site-rule') {
+    void (async () => {
+      await bgState.workerReady
+      const { list, domain, remove } = msg
+      if ((list !== 'blockedDomains' && list !== 'allowedDomains' && list !== 'trustedDomains') ||
+          typeof domain !== 'string' || typeof remove !== 'boolean') return { ok: false }
+      if (!remove && (list === 'trustedDomains' || normalizeDomainPattern(domain) !== domain)) return { ok: false }
+      // Re-read the current lists so an old panel cannot overwrite a newer trust decision.
+      const rules = bgState.config.domainRules
+      const entries = rules[list as keyof typeof rules] ?? []
+      const updated = remove ? entries.filter(d => d !== domain) : [...new Set([...entries, domain])]
+      await saveConfig({ domainRules: { ...rules, [list]: updated } })
+      return { ok: true }
+    })().then(safeRespond).catch(() => safeRespond({ ok: false }))
     return true
   }
   if (msg.type === 'browserpilot:organize-tabs') {
@@ -554,13 +647,15 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     } else {
       sendToBridge({ type: 'ping', ts: Date.now() })
     }
+    void releaseIdleTabs()
   }
 })
 
 // Boot sequence (restores debugger-attached tabs seamlessly across MV3 SW sleep/wake cycles)
 void chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {})
-bgState.workerReady = loadConfig().then(restoreAttachedTabsOnBoot).catch(() => {})
+bgState.workerReady = Promise.all([loadConfig().then(restoreAttachedTabsOnBoot), restoreTasks()]).then(() => {}).catch(() => {})
 void bgState.workerReady.then(() => {
+  scheduleIdleReleaseSweep()
   updateBadge()
   broadcastBannerToAttachedTabs()
   void connectBridge()

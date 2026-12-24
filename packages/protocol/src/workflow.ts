@@ -55,11 +55,15 @@ export function canPreviewAssertionText(value: unknown): value is string {
 export type ShortcutStreamEvent =
   | { type: 'start'; runId: string; actions: ShortcutAction[] }
   | { type: 'progress'; runId: string; status: ShortcutProgress; completed: number }
-  | { type: 'finish'; runId: string; status: 'done' | 'failed' | 'stopped' | 'unknown'; completed: number; reason?: ShortcutFailure; diagnostic?: AssertionDiagnostic; output?: string }
+  | { type: 'finish'; runId: string; status: 'done' | 'failed' | 'stopped' | 'unknown'; completed: number; reason?: ShortcutFailure; diagnostic?: AssertionDiagnostic; pageDigest?: string; output?: string }
 
 /** Kept open for SDK callers constructing legacy JSON. Validate before execution. */
 export interface ReplayFlowStep {
   action: string
+  /** Unbound saved input. Only the shortcut runner may substitute a value. */
+  inputName?: string
+  /** Captured actions must not write to a different site. */
+  expectedOrigin?: string
   url?: string
   target?: string
   value?: unknown
@@ -112,6 +116,11 @@ export function validateWorkflowSteps(input: unknown): Array<ReplayFlowStep & { 
     if (!action) throw new Error(`${label}: unsupported workflow step action "${raw.action}"`)
     const requireField = (condition: boolean, field: string) => {
       if (!condition) throw new Error(`${label} (${action}): missing or invalid "${field}"`)
+    }
+    if (raw.inputName !== undefined) throw new Error(`${label}: provide shortcut inputs before running this workflow.`)
+    if (raw.expectedOrigin !== undefined) {
+      requireField(nonempty(raw.expectedOrigin) && /^https?:\/\//.test(raw.expectedOrigin) &&
+        new URL(raw.expectedOrigin).origin === raw.expectedOrigin, 'expectedOrigin')
     }
     for (const key of ['tabId', 'clientId', 'sessionId']) {
       if (raw[key] !== undefined) throw new Error(`${label}: pass "${key}" when starting the workflow`)

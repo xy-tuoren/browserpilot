@@ -35,9 +35,10 @@
 ## Highlights
 
 - **Zero-Click Real Chrome (Pure CDP v1.3)** — Reuse your real logged-in browser, cookies, and extensions over Chrome Native Messaging without Playwright/Puppeteer runtime bloat, per-tab icon clicking, or `--autoConnect` popups.
-- **Built for AI Token Budgets** — Default 20-tool `core` MCP profile cuts upfront schema overhead by **64.9%** (`--full` unlocks all 59 tools); `snapshot -i --viewport` trims page context by **78%–98.7%** across open Shadow DOM and cross-origin OOPIF iframes.
-- **Live Visual Feedback & Instant Takeover** — Controlled tabs show a soft blue edge glow, an **AI in control** live action bar, and a 4-tab monochrome Side Panel (**Chat**, **Activity**, **Flows**, **Settings**). Click **Take over** anytime to halt waits and edit the page yourself, or try **Run local demo** with zero agent setup.
-- **100% Local-First Security & Privacy** — All traffic stays on `127.0.0.1` / Chrome Native Messaging with zero telemetry ([PRIVACY.md](./PRIVACY.md)). Auto-redacts passwords, cookies, and Bearer tokens, blocks profile-wide wipes, and supports per-site trust rules & prompt-injection boundaries.
+- **Compact context** — MCP exposes 22 tools by default and 60 with `--full`. Narrow a snapshot to the viewport, a search term, a section or an iframe.
+- **[Save AI tasks as flows](./docs/flows-and-recording.md)** — Choose **Flows → New → Do it once with AI** or **Save as flow** below a completed chat task. Review the steps, choose which inputs to request, then run the saved command without an agent.
+- **Live Visual Feedback & Instant Takeover** — Controlled tabs show a soft blue edge glow, an **AI in control** live action bar, and a 4-tab monochrome Side Panel (**Chat**, **Tasks**, **Flows**, **Settings**). Click **Take over** anytime to halt waits and edit the page yourself, or try **Flows → Run local demo** without setting up an agent.
+- **Local browser connection** — The extension talks to your local service. Set site access and review sensitive actions in the browser. Your chosen agent may send page content to its model provider. See [Privacy](./PRIVACY.md).
 
 ---
 
@@ -57,7 +58,7 @@ browserpilot setup
 browserpilot doctor --smoke
 ```
 
-`setup` creates the local daemon config and registers Chrome Native Messaging with the official Chrome Web Store extension ID (`mpgcgmlcjjgbjbbpliclpebjhkjkaebj`) pre-allowlisted — the extension pairs automatically with zero manual tokens, without modifying your AI client configs. You can also open the Side Panel and click **Run local demo** without configuring an agent. Preview changes first with `browserpilot setup --dry-run`.
+`setup` pairs the store extension using Native Messaging. `doctor --smoke` checks a temporary local page and closes it afterward. Try **Flows → Run local demo** without an agent. Preview installation with `browserpilot setup --dry-run`.
 
 ### 3. Connect your AI Agent
 
@@ -66,7 +67,7 @@ browserpilot doctor --smoke
   npx skills add xy-tuoren/browserpilot
   # Or copy the bundled skill folder printed by: browserpilot skill --path
   ```
-- **Option B — MCP Server over stdio** *(20-tool `core` default; add `--caps=interaction` for tracked `browser_batch`, or `--full` for all 59 tools)*
+- **Option B — MCP Server over stdio** *(21-tool `core` default; add `--caps=interaction` for tracked `browser_batch`, or `--full` for all 60 tools)*
   ```json
   {
     "mcpServers": {
@@ -91,7 +92,7 @@ browserpilot doctor --smoke
 ```bash
 git clone https://github.com/xy-tuoren/browserpilot.git && cd browserpilot
 pnpm install && pnpm build
-node packages/server/dist/cli.js setup
+node packages/server/dist/cli.js setup --unpacked
 browserpilot clients                                 # Inspect connected browsers/profiles
 browserpilot doctor --smoke --client <id>            # Smoke-test a specific browser (--check / --json)
 browserpilot setup --dry-run --show-token            # Reveal token for manual pairing (keep private)
@@ -103,30 +104,23 @@ browserpilot setup --dry-run --show-token            # Reveal token for manual p
 
 ## Why BrowserPilot?
 
-| Capability | Playwriter | Chrome DevTools MCP | Claude in Chrome | ChatGPT Ext | **BrowserPilot** |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| Real logged-in Chrome (cookies &amp; logins) | Yes | Yes | Yes | Yes | **Yes** |
-| Zero-click attach to open tabs | No | No | Partial | Yes | **Yes** |
-| Zero Playwright / Puppeteer dependency | No | No | Yes | Yes | **100% Pure CDP** |
-| Tiered low-token MCP + Streamable HTTP | Partial | No | Closed | Closed | **20 Core / 59 Full + HTTP** |
-| Fuzzy Find + Viewport/Shadow/OOPIF Snapshot | No | No | Partial | No | **EN/ZH · -98.7% tokens** |
-| Live action bar, Side Panel &amp; instant Takeover | No | No | Partial | Partial | **4-Tab UI + Edge Glow** |
-| Codegen, Replay, Zero-Dep GIF &amp; HTML Trace | No | No | GIF only | No | **Full Loop** |
-| Local `/shortcut`, Scheduler &amp; Site Memory | No | No | Partial | Memory | **All 3 · 100% Local** |
-| Per-site trust cards, redaction &amp; 3-OS CI | Partial | Partial | Partial | Partial | **Yes (macOS/Linux/Win)** |
+| What you want to do | Where to start | How to check the result |
+| --- | --- | --- |
+| Ask about an open page | Choose the page in **Chat** and edit the prompt | Follow progress in **Tasks** and return to the reply |
+| Repeat a verified task | Select **Save as flow**, or **Flows → ⋯ → Save as template** | Choose which fields to ask for and review the final check |
+| Fix a broken target | In **Tasks**, select **Ask AI to diagnose** | Review the suggested locator on the original page and save a separate copy |
+| Run a script | Start with `browserpilot snapshot -i --viewport --json` | Use the same browser and tab IDs for the action and a `wait` check |
+| Monitor an external agent | Open **Tasks** while the CLI or MCP is working | Go to the original page for approvals. Check unconfirmed results before retrying |
 
-### Measured Context, Latency & Footprint
+### Context measurements
 
-| Metric | Baseline | BrowserPilot Optimized | Delta |
-| :--- | :---: | :---: | :---: |
-| MCP upfront schema payload (`tools/list`) | 59 tools (`--full`): `35.9 KB` (~9,194 tokens) | 20-tool `core` default: `12.6 KB` (~3,231 tokens) | **-64.9% tokens** |
-| Hot-path interaction latency (real Chromium) | `click`: `73.6ms`, `fill`: `40.5ms` | Fused 2-rAF single-RPC: `click`: `54.1ms`, `fill`: `28.5ms` | **-26.5% / -29.6%** |
-| 11,000-node enterprise table snapshot | Full AXTree: `20,517` tokens | `snapshot -i --viewport`: `257` tokens (`scope`: `53`) | **-98.7% tokens** |
-| Real public pages (`GitHub` / `Wikipedia` / `MDN`) | `10.8k` / `22.4k` / `6.0k` tokens | `snapshot -i --viewport`: `1.4k` / `1.7k` / `1.3k` tokens | **-78% to -92%** |
-| Post-click observation round-trips | `click` + `snapshot` (2 calls) | `click --diff` / `returnDiff: true` (1 call) | **1 fewer call** |
-| Published npm package (`browserpilot-cdp`) | `3.2 MB` unpacked | `~950 KB` unpacked (ESM split + full `.d.ts` SDK) | **-70% size** |
+| Local check | Full output | Smaller output | Reduction |
+| --- | --- | --- | --- |
+| MCP tool definitions | 60 tools, 41,798 bytes with `--full` | 22 tools, 16,519 bytes by default | 60.5% |
+| Table with 11,000+ DOM nodes | About 20,517 tokens | About 242 tokens with `snapshot -i --viewport`, 53 with a targeted scope | 98.8% using the viewport |
+| Inspect the page after a click | `click` then `snapshot` | `click --diff` or `returnDiff: true` | One fewer tool call |
 
-*Reproduce locally with `node scripts/agent-eval.mjs`, `node scripts/agent-recovery.mjs`, and the paired methodology in [benchmarks/README.md](./benchmarks/README.md).*
+Run `node scripts/agent-eval.mjs` to reproduce the scripted local checks. Token estimates use UTF-8 bytes divided by four and depend on the page and viewport. For recovery checks, run `node scripts/agent-recovery.mjs`. See the [benchmark guide](./benchmarks/README.md) for the separate paired-agent methodology.
 
 ---
 
@@ -156,7 +150,7 @@ JS
 
 ```bash
 browserpilot open https://example.com --background --no-group --json  # Silent background tab + strict JSON
-browserpilot snapshot -i --viewport                                   # Compact viewport AXTree (-78% to -98.7% tokens)
+browserpilot snapshot -i --viewport --json                            # Inspect the viewport and get target IDs
 browserpilot snapshot --scope "#modal" --frame "iframe#outer >> iframe#inner"
 browserpilot click e3 --diff && browserpilot fill e4 "hello" --diff   # Trusted action + inline page diff
 browserpilot console --level error --since-last                       # Deduplicated incremental console errors
@@ -195,20 +189,20 @@ AI Coding Agents (Claude Code / Cursor / Codex / Antigravity / Custom SDK)
 
 ---
 
-## Complete MCP Tool Matrix (59 Tools)
+## Complete MCP Tool Matrix (60 Tools)
 
-Default `browserpilot mcp` advertises the **20-tool `core` profile** (`--caps=interaction,extraction,devtools,context,media` unlocks groups on demand; `--full` exposes all 59 tools):
+Default `browserpilot mcp` advertises the **22-tool `core` profile** (`--caps=interaction,extraction,devtools,context,media` unlocks groups on demand; `--full` exposes all 60 tools):
 
 <details>
-<summary><strong>Expand all 59 MCP tools across 6 capability groups</strong></summary>
+<summary><strong>Expand all 60 MCP tools across 6 capability groups</strong></summary>
 
 | Profile / Group | Tools |
 | :--- | :--- |
-| **`core` (Default — 20 tools)** | `browser_status`, `browser_tabs`, `browser_open_tab`, `browser_select_tab`, `browser_close_tab`, `browser_navigate`, `browser_snapshot` (`interactiveOnly`, `wrapUntrusted`, `frame`, `scope`, `search`), `browser_find` (EN/ZH fuzzy element finder across DOM/Shadow/OOPIF), `browser_screenshot` (`grid`, `zoom`, `clip`), `browser_labeled_screenshot`, `browser_click` (`returnDiff`), `browser_fill` (`returnDiff`, ProseMirror/Slate safe), `browser_select_option`, `browser_press_key`, `browser_scroll` (`untilTarget` virtual-scroll), `browser_wait`, `browser_handoff`, `browser_console`, `browser_network` (auto-redacted), `browser_exec` (Code Mode + `sandboxMode`) |
+| **`core` (Default — 22 tools)** | `browser_status`, `browser_tabs`, `browser_open_tab`, `browser_select_tab`, `browser_close_tab`, `browser_navigate`, `browser_bookmarks` (native `chrome.bookmarks` tree/search/batch-create with dedupe & account sync), `browser_shortcuts` (reusable `/shortcut` workflows; direct AI save from Side Panel), `browser_snapshot` (`interactiveOnly`, `wrapUntrusted`, `frame`, `scope`, `search`), `browser_find` (EN/ZH fuzzy element finder across DOM/Shadow/OOPIF), `browser_screenshot` (`grid`, `zoom`, `clip`), `browser_labeled_screenshot`, `browser_click` (`returnDiff`), `browser_fill` (`returnDiff`, ProseMirror/Slate safe), `browser_select_option`, `browser_press_key`, `browser_scroll` (`untilTarget` virtual-scroll), `browser_wait`, `browser_handoff`, `browser_console`, `browser_network` (auto-redacted), `browser_exec` (Code Mode + `sandboxMode`) |
 | **`interaction` (9 tools)** | `browser_check`, `browser_fill_form`, `browser_type`, `browser_hover`, `browser_drag` (Pointer + HTML5 `DataTransfer` + canvas `points`), `browser_touch` (`tap`/`swipe`), `browser_upload_file`, `browser_handle_dialog`, `browser_batch` |
 | **`extraction` (7 tools)** | `browser_tabs_context` (parallel multi-tab `read_all` + tab group `organize`/`group`/`ungroup`), `browser_frames`, `browser_clean_html`, `browser_markdown`, `browser_inspect_element`, `browser_pinned`, `browser_evaluate` |
 | **`devtools` (7 tools)** | `browser_network_intercept`, `browser_styles`, `browser_react_info`, `browser_debugger`, `browser_live_edit`, `browser_performance`, `browser_cdp` |
-| **`context` (11 tools)** | `browser_history`, `browser_clipboard`, `browser_pdf`, `browser_init_script`, `browser_permissions`, `browser_emulate`, `browser_cookies`, `browser_storage`, `browser_shortcuts` (reusable `/shortcut` workflows), `browser_schedule` (daemon recurring tasks), `browser_memory` (local per-site memory) |
+| **`context` (10 tools)** | `browser_history`, `browser_clipboard`, `browser_pdf`, `browser_init_script`, `browser_permissions`, `browser_emulate`, `browser_cookies`, `browser_storage`, `browser_schedule` (daemon recurring tasks), `browser_memory` (local per-site memory) |
 | **`media` (5 tools)** | `browser_record`, `browser_gif` (zero-dep animated GIF creator), `browser_downloads`, `browser_action_recorder`, `browser_trace` |
 
 </details>
@@ -217,7 +211,10 @@ Default `browserpilot mcp` advertises the **20-tool `core` profile** (`--caps=in
 
 ## Safety, Privacy & Documentation
 
-- **Per-Site Controls & Instant Takeover**: Configure domain allowlists/blocklists and approval modes (`BROWSERPILOT_APPROVAL_MODE=high-risk|strict`) in Side Panel **Settings**; pause all tabs or take over a single tab anytime.
+- **Website access** — In the side panel’s **Settings**, **Allow AI control** applies only to the current hostname. Manage blocked, allowed and trusted domains under **Website permissions**. Blocks, including patterns such as `*.example.com`, take priority. An empty allowed list permits all unblocked sites.
+- **Action approvals** — New installs default to **High risk**. Updates keep saved choices. Under **Security & permissions**, you can also select Automatic or Strict. Trusted sites skip routine prompts until you remove them. An explicit `BROWSERPILOT_APPROVAL_MODE` on the service (`off`, `high-risk`, or `strict`) overrides the panel selection.
+- **One-time approval** — When page interaction tools identify a payment, transfer, order or deletion, each one requires separate approval, even on trusted sites or in Automatic mode. Detection relies on cues such as control labels and cannot cover every site or arbitrary script. Check the account, amount and target before approving.
+- **Appearance & preferences** — Under **Control cues**, independently adjust edge glow, AI pointer, highlights, captions and animations. Pause and take over remain available with all cues off. Find automatic tab attachment, grouping and local connection settings under **More → Advanced settings**.
 - **Automatic Secret Redaction**: `Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, password inputs, Bearer tokens, and secret query parameters are redacted by default in HTML Traces and `browser_network` details.
 - **Prompt-Injection & Execution Guardrails**: Wrap external content with `--wrap-untrusted` (`<untrusted_page_content>`), enable `--restricted-sandbox` to block Node host modules in `browser_exec`, and rely on hard blocks against profile-wide cookie/cache wipes (`Network.clearBrowserCookies` / `Network.clearBrowserCache`).
 - **3-OS Zero-Error MV3 CI**: Automated CI across macOS, Linux, and Windows verifies `chrome://extensions` records **0** `manifestErrors`, `runtimeErrors`, and `runtimeWarnings`.

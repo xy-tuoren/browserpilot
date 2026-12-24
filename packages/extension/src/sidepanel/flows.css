@@ -1,6 +1,6 @@
 /* Flows share the main panel's type scale and light/dark palettes. */
 #workflows-section, #tabs-section { min-width: 0; flex: none; }
-#wf-shortcuts-list, #wf-history, #wf-run-strip {
+#wf-shortcuts-list, #task-current, #wf-history, #wf-run-strip {
   --flow-ink: var(--text);
   --flow-line: var(--border);
   --flow-error: var(--err);
@@ -8,6 +8,154 @@
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
+
+.controlled-tab { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding-block: 5px; gap: 8px; }
+.controlled-tab + .controlled-tab { border-top: 1px solid var(--divider); }
+.controlled-focus { background: transparent; border: 0; height: auto; padding: 5px 4px; justify-content: flex-start; text-align: left; }
+.controlled-focus > span { min-width: 0; }
+.controlled-focus strong, .controlled-focus small { display: block; font-size: 12px; overflow: hidden; text-overflow: ellipsis; line-height: 1.6; }
+.controlled-focus strong { font-weight: 550; }
+.controlled-focus small { color: var(--muted); }
+.controlled-tab .error { grid-column: 1 / -1; }
+.standalone-actions { border-top: 1px solid var(--divider); padding: 12px 0 8px; }
+.standalone-row { display: flex; gap: 10px; align-items: baseline; font-size: 12px; padding: 5px 0; }
+.standalone-row span:first-child { flex: 1; }
+.standalone-row time { color: var(--muted); font-variant-numeric: tabular-nums; }
+#activity-log summary::after { margin-left: auto; }
+
+/* Chat promotion and replay share the same compact, keyboard-accessible dialog. */
+.flow-create, #chat-flow-intent:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.flow-create button[hidden] { display: none; }
+.flow-create button { min-height: 34px; gap: 7px; }
+.flow-create h2 { margin: 0; font-size: 17px; font-weight: 600; }
+.flow-create #wf-sub-shortcuts { background: transparent; border-color: transparent; padding-inline: 0; color: var(--muted-strong); }
+#wf-new { min-width: 70px; font-size: 13px; }
+#workflows-section, #tabs-section, #feed-section { width: 100%; max-width: 620px; margin-inline: auto; }
+#workflows-section { padding: 5px 2px; }
+.flow-empty { padding: 34px 10px 30px; text-align: center; }
+.flow-empty strong { font-size: 15px; font-weight: 550; }
+.flow-empty p { color: var(--muted); margin: 7px auto 0; max-width: 290px; font-size: 12.5px; line-height: 1.65; }
+.flow-empty button { margin-top: 12px; }
+.flow-search {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 7px;
+  padding: 0 10px;
+  margin: 3px 0 4px;
+  height: 36px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 8px;
+  color: var(--muted);
+}
+.flow-search input { flex: 1; min-width: 0; height: 100%; background: transparent; border: none; outline: none; padding: 0; color: var(--text); font-size: 13px; }
+.flow-search input::placeholder { color: var(--muted); }
+.flow-search:focus-within { border-color: var(--focus); }
+.flow-search svg { width: 15px; height: 15px; }
+.flow-label strong small { color: var(--muted); font-size: 12px; flex: none; font-weight: 400; }
+.flow-scope { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; padding: 3px 0; }
+.flow-scope strong { color: var(--text-strong); }
+.flow-scope p { margin-top: 4px; }
+#chat-flow-intent:not([hidden]) {
+  margin: 0 2px 6px;
+  font-size: 12px;
+  color: var(--muted-strong);
+}
+#chat-flow-intent button { height: 26px; width: 26px; padding: 0; border: none; background: none; }
+#chat-flow-intent button:hover { background: var(--surface-hover); }
+.chat-bubble.assistant:has(> :is(.chat-save-shortcut-btn, .chat-review-repair, .chat-flow-saved)) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 8px;
+}
+.chat-bubble.assistant:has(> :is(.chat-save-shortcut-btn, .chat-review-repair, .chat-flow-saved)) > :not(.chat-steps, button, dialog),
+.chat-bubble.assistant > .chat-steps[open] { flex: 1 0 100%; min-width: 0; }
+.chat-bubble.assistant > :is(.chat-save-shortcut-btn, .chat-review-repair, .chat-flow-saved) {
+  max-width: 100%;
+  height: 30px;
+  margin: 5px 0 0 auto;
+  padding: 0 9px;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--surface);
+}
+.chat-bubble .chat-flow-saved bdi { overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); }
+.chat-bubble > :is(.chat-save-shortcut-btn, .chat-review-repair, .chat-flow-saved):hover { background: var(--surface-hover); }
+.chat-flow-hint { color: var(--muted); font-size: 12px; margin: 5px 0; }
+.flow-dialog {
+  margin: auto;
+  padding: 0;
+  width: min(408px, calc(100vw - 24px));
+  max-width: none;
+  max-height: none;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  box-shadow: var(--shadow-popover);
+  background: var(--surface);
+  color: var(--text);
+  line-height: 1.5;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.flow-dialog::backdrop { background: rgb(0 0 0 / 26%); }
+.flow-dialog form { display: flex; flex-direction: column; max-height: calc(100dvh - 32px); }
+.flow-dialog header { padding: 14px 16px 12px; border-bottom: 1px solid var(--divider); }
+.flow-dialog h2 { font-size: 14px; color: var(--text-strong); font-weight: 600; margin: 0; }
+.flow-dialog p, .flow-proof { font-size: 12px; font-weight: 400; color: var(--muted); margin: 0; }
+.flow-dialog-body { display: grid; gap: 13px; padding: 14px 16px; overflow-y: auto; overscroll-behavior: contain; }
+.flow-dialog-body > *, .flow-dialog label { min-width: 0; }
+.flow-dialog label { display: grid; gap: 5px; font-weight: 500; }
+.flow-dialog input, .flow-command {
+  width: 100%;
+  height: 34px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  font-size: 13px;
+  padding: 0 9px;
+  color: var(--text-strong);
+  font-weight: 400;
+  min-width: 0;
+}
+.flow-command { display: flex; align-items: center; gap: 3px; color: var(--muted); }
+.flow-command input, .flow-command input:focus {
+  padding: 0;
+  height: auto;
+  background: none;
+  border: none;
+  box-shadow: none;
+  outline: none;
+  font-family: var(--font-mono);
+}
+.flow-command:focus-within { border-color: var(--focus); }
+.flow-dialog strong { font-weight: 550; }
+.flow-draft { border-top: 1px solid var(--divider); padding-top: 12px; }
+.flow-draft p { margin-top: 3px; }
+.flow-draft ol { padding: 0; margin: 8px 0 0; }
+.flow-draft li { display: flex; gap: 9px; padding: 4px 0; align-items: baseline; }
+.flow-draft li span { flex: none; text-align: center; font: 12px/19px var(--font-mono); min-width: 19px; border-radius: 5px; color: var(--muted-strong); background: var(--surface-subtle); }
+.flow-draft bdi { min-width: 0; }
+.flow-param { border-top: 1px solid var(--divider); padding-top: 10px; }
+.flow-param label { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.flow-param select { width: auto; min-height: 30px; font-size: 12px; }
+.flow-param input { margin-top: 6px; }
+.flow-dialog footer { display: flex; justify-content: flex-end; padding: 12px 16px; border-top: 1px solid var(--divider); gap: 8px; }
+.flow-dialog footer button { height: 33px; min-width: 68px; }
+.copy-flow label.copy-option { display: flex; align-items: center; gap: 8px; }
+.copy-option input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--accent); margin: 0; flex: none; }
+.copy-option + p { margin: 4px 0 0 23px; overflow-wrap: anywhere; }
+.copy-step { width: 100%; min-width: 0; max-width: 100%; }
+.flow-note .flow-replace-target { display: block; margin-top: 8px; font-size: 12px; }
+.flow-save-error { margin: 0 16px 10px; font-size: 12px; color: var(--err); }
 
 .flow-target, .flow-heading, .flow-meter, .flow-actions, .flow-delete,
 .flow-entry summary, .flow-history-row, .flow-strip button {
@@ -62,29 +210,14 @@
 }
 
 /* A single library, with a disclosure for each saved sequence. */
-.flow-section-head { margin: 17px 1px 5px; }
-.flow-section-head h2, .flow-history h2 {
-  color: var(--detail);
-  font-size: 12px;
-  font-weight: 500;
-}
-.flow-section-head h2 span { margin-left: 3px; color: var(--muted); }
-.flow-section-head button, .flow-delete button, .flow-target button {
-  height: 28px;
-  padding: 0 6px;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-  color: var(--flow-ink);
-}
-.flow-section-head button:hover, .flow-target button:hover { background: var(--pill-on-bg); }
-.flow-library { border-top: 1px solid var(--divider); }
+.flow-history h2 { margin: 0; color: var(--muted-strong); font-weight: 550; }
+.flow-target button { background: var(--surface); }
 .flow-library:empty { display: none; }
 .flow-entry { position: relative; padding: 0 2px; }
 .flow-entry + .flow-entry, .flow-history-row + .flow-history-row { border-top: 1px solid var(--divider); }
 .flow-entry summary {
-  min-height: 67px;
-  margin-right: 88px;
+  min-height: 74px;
+  margin-right: 104px;
   padding: 9px 0;
   gap: 7px;
   list-style: none;
@@ -100,10 +233,17 @@
 }
 .flow-entry summary:hover strong, .flow-entry details[open] summary > svg { color: var(--flow-ink); }
 .flow-entry details[open] summary > svg { transform: rotate(90deg); }
+.flow-row-actions { display: flex; align-items: center; gap: 4px; position: absolute; top: 21px; right: 0; }
+.flow-more { width: 31px; background: transparent; border-color: transparent; color: var(--muted); padding: 0; }
+.flow-more svg { width: 17px; height: 17px; }
+.flow-more:hover:not(:disabled), .flow-more[aria-expanded="true"] { background: var(--surface-hover); }
+.flow-label > strong { font-size: 14px; font-weight: 550; }
+.flow-entry .flow-label > strong { display: flex; align-items: center; gap: 6px; }
+.flow-label strong bdi { min-width: 0; }
+.flow-label > span { color: var(--muted); margin-top: 5px; }
+.flow-pinned { display: inline-flex; align-items: center; flex: none; color: var(--muted); }
+.flow-pinned svg { width: 13px; height: 13px; }
 .flow-entry .wf-run-sc {
-  position: absolute;
-  top: 18px;
-  right: 2px;
   height: 32px;
   padding: 0 10px;
   font-weight: 400;
@@ -114,16 +254,10 @@
 }
 .wf-run-sc svg { width: 12px; }
 .flow-entry .wf-run-sc:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--border-strong); }
-.flow-delete {
-  padding: 4px 0 8px;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--muted-strong);
-}
-.flow-delete .wf-del-sc, .flow-delete .flow-cancel-delete { color: var(--muted-strong); }
-.flow-delete .wf-del-sc:hover, .flow-delete .flow-confirm-delete { color: var(--flow-error); background: var(--err-soft); }
+.flow-menu { width: 170px; }
+.flow-menu .wf-del-sc { color: var(--err); }
+.flow-menu .wf-del-sc:hover:not(:disabled) { color: var(--err); background: var(--err-soft); }
+.flow-menu .menu-item { width: 100%; }
 .flow-stepping {
   display: flex;
   align-items: center;
@@ -135,6 +269,10 @@
 .flow-stepping button { flex: none; box-shadow: none; }
 
 /* The timeline is the progress indicator, including the next unexecuted step. */
+.task-back { border: 0; background: none; color: var(--muted); padding: 0; gap: 4px; height: 27px; }
+.task-back svg { transform: rotate(180deg); }
+.flow-dialog label.command-label { color: var(--muted); font-size: 12px; }
+.flow-dialog label.command-label input { font-size: 12px; }
 .flow-task { padding: 7px 2px 10px; }
 .flow-heading, .flow-meter { justify-content: space-between; }
 .flow-heading h2 {
@@ -155,7 +293,48 @@
 :is(.is-paused, .is-pausing, .is-unknown) .flow-state { color: var(--pill-warn-text); }
 .is-failed .flow-state, .flow-note.is-error { color: var(--flow-error); }
 :is(.is-stopped, .is-stopping) .flow-state { color: var(--muted-strong); }
-.flow-task .flow-target { margin: 12px 0 17px; }
+.flow-task .flow-target { margin: 9px 0 14px; padding: 0; border: 0; background: none; }
+.flow-task .flow-target > svg { color: var(--muted); height: 15px; width: 15px; }
+.flow-task .flow-target > div { display: flex; gap: 6px; align-items: center; }
+.flow-task .flow-target > div > span { min-width: 0; margin: 0; }
+.flow-task .flow-target > div > span > span { display: none; }
+.flow-task .flow-target strong { max-width: 52%; font-weight: 400; font-size: 12px; color: var(--muted); }
+.task-kicker { display: flex; justify-content: space-between; align-items: center; color: var(--muted); margin-bottom: 10px; font-size: 12px; font-weight: 550; }
+.task-kicker > :first-child { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; margin-right: 8px; }
+.task-kicker .flow-state { flex: none; }
+.summary-info .task-chat { margin-left: 8px; }
+.task-host { display: inline-flex; max-width: 100%; background: transparent; border: none; color: var(--muted); padding: 0 2px; margin: 3px 0 10px; }
+.task-host bdi { overflow: hidden; text-overflow: ellipsis; }
+.task-progress { border-radius: 11px; padding: 13px; border: 1px solid var(--border); background: var(--surface); margin-bottom: 10px; }
+:is(.is-running,.is-starting) .task-progress { background: var(--ai-soft); border-color: var(--ai-line); }
+:is(.is-running,.is-starting) .flow-state, .flow-strip.is-running, .agent-task.is-approval .flow-state { color: var(--ai); }
+.flow-strip.is-running, .flow-strip.is-approval { background: var(--ai-soft); }
+.is-running .task-kicker .flow-state::before {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 12px;
+  background: var(--ai);
+  box-shadow: -4px 2px 0 -0.3px var(--ai), 4px 1px 0 -0.3px var(--ai);
+  margin: 0 10px 0 4px;
+  vertical-align: -1px;
+}
+.task-progress progress { width: 100%; display: block; margin-top: 10px; border: 0; height: 4px; border-radius: 4px; appearance: none; overflow: hidden; }
+.task-progress progress::-webkit-progress-bar { background: var(--border); }
+.task-progress progress::-webkit-progress-value { background: var(--muted); border-radius: 4px; }
+.is-running .task-progress progress::-webkit-progress-value { background: var(--ai); }
+.is-failed .task-progress progress::-webkit-progress-value { background: var(--err); }
+.task-progress .flow-meter { border: 0; padding: 0; gap: 8px; }
+.task-progress .flow-meter > span { color: var(--text-strong); font-size: 13px; font-weight: 550; }
+.task-progress p { margin-bottom: 0; color: var(--muted); font-size: 12px; }
+.task-log { margin-top: 8px; color: var(--muted); font-size: 12px; }
+.task-log summary { padding: 8px 0; }
+.task-log-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 9px; padding-block: 4px; align-items: baseline; }
+.task-log-row code { white-space: normal; overflow-wrap: anywhere; }
+.task-outcome { text-align: end; font-size: 12px; color: var(--muted); }
+.flow-history { margin: 9px 0 4px; }
+#task-current:not(:empty) + #wf-history .flow-history { padding-top: 10px; border-top: 1px solid var(--divider); }
+.agent-task.is-approval .task-progress, .agent-task.is-choice .task-progress { background: var(--pill-warn-bg); border-color: var(--pill-warn-border); }
 .flow-meter {
   padding-bottom: 8px;
   border-bottom: 1px solid var(--flow-line);
@@ -226,9 +405,10 @@
 }
 .flow-step.is-done + .flow-step::before { background: var(--pill-on-border); }
 .flow-step.is-active { color: var(--text-strong); font-weight: 500; }
+.is-running .flow-step.is-active { color: var(--ai); }
 .flow-step.is-active .flow-marker {
-  background: var(--accent-solid);
-  color: var(--on-accent);
+  background: var(--ai);
+  color: var(--ai-ink);
   border-color: transparent;
 }
 .is-paused .flow-step.is-active .flow-marker {
@@ -254,8 +434,9 @@
   color: var(--muted-strong);
   font-size: 12px;
 }
-.flow-example .wf-open-demo { color: var(--flow-ink); }
-.flow-example .welcome-error { width: 100%; margin: 0; color: var(--flow-error); }
+.flow-example .wf-open-demo { color: var(--muted); padding: 0 4px; border: none; background: transparent; }
+.flow-example .wf-open-demo:hover:not(:disabled) { color: var(--text-strong); background: var(--surface-subtle); }
+.flow-example .flow-demo-error { width: 100%; margin: 0; color: var(--flow-error); }
 .flow-practice { margin: 8px 0 0; color: var(--detail); }
 .flow-note, .flow-hint {
   padding: 10px 12px;
@@ -285,13 +466,6 @@
 }
 .flow-hint { padding: 0; background: none; color: var(--muted-strong); }
 .flow-actions { margin-top: 14px; }
-.flow-controls {
-  position: sticky;
-  bottom: -12px;
-  background: var(--bg);
-  padding-block: 10px;
-  border-top: 1px solid var(--divider);
-}
 .flow-actions button {
   flex: 1;
   min-width: 0;
@@ -327,8 +501,36 @@
 .flow-strip .flow-dismiss { width: 32px; flex: none; padding: 0; justify-content: center; }
 .flow-strip button span:first-child { flex: 1; }
 .flow-history .section-head { margin: 0; padding: 2px 0 4px; }
-.flow-history-row { white-space: normal; min-height: 56px; }
+.flow-history-row { white-space: normal; min-height: 60px; padding: 9px 1px; }
+.flow-history-row strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.flow-history-row .flow-label > span { flex-wrap: wrap; gap: 6px; }
+.flow-history-row .flow-label > span bdi { max-width: 100%; }
 .flow-history-row:hover:not(:disabled) { background: var(--surface-hover); }
+.task-summary { min-width: 0; }
+.task-summary.is-approval .flow-state { color: var(--pill-warn-text); }
+#chat-flow-intent:not([hidden]) + .chat-composer :is(#chat-ctx-toggle, #chat-local-toggle):disabled {
+  opacity: 1;
+  cursor: default;
+}
+.inspect-welcome p { max-width: 36em; }
+.task-summary[open] > summary > svg { transform: rotate(90deg); }
+.task-summary summary { cursor: pointer; list-style: none; }
+.task-summary summary::-webkit-details-marker { display: none; }
+.task-summary + :is(.flow-history-row, .task-summary), .flow-history-row + .task-summary { border-top: 1px solid var(--divider); }
+.summary-info { padding: 0 3px 10px; font-size: 12px; color: var(--muted-strong); overflow-wrap: anywhere; }
+.task-approval {
+  display: grid;
+  gap: 5px;
+  margin: 8px 0;
+  padding: 12px;
+  background: var(--pill-warn-bg);
+  color: var(--pill-warn-text);
+  border-radius: 9px;
+  font-size: 12px;
+}
+.task-approval > strong { font-size: 14px; }
+.task-approval > div { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 3px; }
+.task-approval time { font-variant-numeric: tabular-nums; }
 
 @media (max-width: 340px) {
   .flow-target { padding: 9px; gap: 6px; }

@@ -19,6 +19,7 @@ export function computeStableDomSelector(this: unknown, targetEl?: unknown): str
     ownerDocument?: DomLikeRoot | null
     getAttribute(name: string): string | null
     closest?(selector: string): DomLikeElement | null
+    querySelector?(selector: string): DomLikeElement | null
     getRootNode?(): DomLikeRoot
   }
 
@@ -172,6 +173,32 @@ export function computeStableDomSelector(this: unknown, targetEl?: unknown): str
         return rIdx >= 0 ? base + ' >> nth=' + rIdx : base
       } catch {
         return base
+      }
+    }
+
+    // Image links often have no innerText. Prefer a unique, query-free
+    // destination or image attribute over the position of an unrelated image.
+    if ((tag === 'img' || tag === 'a') && root.querySelectorAll) {
+      const unique = (selector: string) => {
+        try {
+          const matches = root.querySelectorAll!(selector)
+          return matches.length === 1 && matches[0] === el
+        } catch { return false }
+      }
+      const link = tag === 'a' ? el : el.closest?.('a[href]')
+      const href = link?.getAttribute('href') ?? ''
+      const anchor = /^(?:https?:\/\/|\/(?!\/)|\.{1,2}\/)[\w./~-]+$/i.test(href) &&
+        href.length <= 140 && !/[\w-]{28,}|token|secret|passw/i.test(href) ? 'a[href="' + href + '"]' : ''
+      if (anchor && unique(tag === 'a' ? anchor : anchor + ' img')) return tag === 'a' ? anchor : anchor + ' img'
+      const image = tag === 'img' ? el : el.querySelector?.('img')
+      const alt = image?.getAttribute('alt') ?? ''
+      const file = image?.getAttribute('src')?.split('/').pop() ?? ''
+      const candidates: string[] = []
+      if (/^[\p{L}\p{N} _.-]{1,60}$/u.test(alt)) candidates.push('img[alt="' + alt + '"]')
+      if (/^[\w.-]{1,60}\.(?:png|webp|jpe?g|gif|svg|avif)$/i.test(file)) candidates.push('img[src$="' + file + '"]')
+      for (const candidate of candidates) {
+        const css = tag === 'a' ? (anchor || 'a') + ':has(' + candidate + ')' : (anchor ? anchor + ' ' : '') + candidate
+        if (unique(css)) return css
       }
     }
 

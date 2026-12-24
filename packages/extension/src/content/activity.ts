@@ -1,7 +1,12 @@
 import type { BoundingBox, PageActivity } from '@browserpilot/protocol'
 
 type Point = { x: number; y: number }
-export type ActivityCue = PageActivity & { label?: string; showGhostCursor?: boolean }
+export type ActivityCue = PageActivity & {
+  label?: string
+  showGhostCursor?: boolean
+  showHighlights?: boolean
+  showActionCaptions?: boolean
+}
 
 const labels = {
   click: ['正在点击', 'Clicking'], dblclick: ['正在双击', 'Double-clicking'], rightClick: ['正在右键点击', 'Right-clicking'],
@@ -206,20 +211,26 @@ export function mountActivity(root: ParentNode, stack: HTMLElement, setActivity:
     pointerHint = setTimeout(clearTarget, 1600)
     window.addEventListener('resize', clearTarget, { passive: true })
     window.addEventListener('scroll', clearTarget, { capture: true, passive: true })
-    following = action === 'drag' || action === 'swipe'
-    outline.classList.toggle('visible', !!box)
-    if (box) {
+    following = cue.showActionCaptions !== false && (action === 'drag' || action === 'swipe')
+    outline.classList.toggle('visible', !!box && cue.showHighlights !== false)
+    if (box && cue.showHighlights !== false) {
       outline.style.left = box.x - 2 + 'px'
       outline.style.top = box.y - 2 + 'px'
       outline.style.width = box.width + 4 + 'px'
       outline.style.height = box.height + 4 + 'px'
     }
     avoidTarget(point, box)
-    const name = ['click', 'dblclick', 'rightClick', 'tap', 'hover'].includes(action) ? buttonName(point) : ''
-    const verb = status.replace(/^正在/, '')
-    text.textContent = name ? (english ? verb + ' “' + name + '”' : verb + '「' + name + '」') : verb
+    if (cue.showActionCaptions !== false) {
+      const name = ['click', 'dblclick', 'rightClick', 'tap', 'hover'].includes(action) ? buttonName(point) : ''
+      const verb = status.replace(/^正在/, '')
+      text.textContent = name ? (english ? verb + ' “' + name + '”' : verb + '「' + name + '」') : verb
+    } else {
+      caption.classList.remove('visible')
+      text.textContent = ''
+    }
     if (cue.showGhostCursor !== false) move(point.x, point.y)
     else hidePointer()
+    if (cue.showActionCaptions === false) return
     if (!following || cue.showGhostCursor === false) position(point, box)
     caption.classList.add('visible')
   }

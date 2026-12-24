@@ -6,6 +6,7 @@ import {
   BROWSERPILOT_VERSION,
   readAgentEventStream,
   type AgentChatRequest,
+  type AgentPermissionDecision,
   type AgentStreamEvent,
   type AgentTestResult,
   type BrowserClientInfo,
@@ -22,6 +23,7 @@ import {
   type DaemonConfigFile,
 } from './config.js'
 import type { ToolExecutionResult } from './tools.js'
+import type { ToolCallOptions } from './tools/types.js'
 import { invalidBatchControls } from './tools/batch-controls.js'
 
 const rawDir = path.dirname(fileURLToPath(import.meta.url))
@@ -89,7 +91,35 @@ function spawnDetachedDaemon(cfg: DaemonConfigFile): void {
   child.unref()
 }
 
+/** The daemon only switches to a line stream if a confirmation actually opens.
+ * The final, unterminated JSON document is mandatory even after valid notices. */
+async function readProgressResponse(response: Response, onApproval: NonNullable<ToolCallOptions['onApproval']>) {
+  const reader = response.body!.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      buffer += decoder.decode(value, { stream: !done })
+      let end: number
+      while ((end = buffer.indexOf('\n')) >= 0) {
+        const event = JSON.parse(buffer.slice(0, end))
+        buffer = buffer.slice(end + 1)
+        if (event.status !== 'waiting_for_approval' || !Number.isSafeInteger(event.tabId) ||
+            !Number.isSafeInteger(event.expiresAt) || typeof event.action !== 'string' ||
+            !/^[a-z_]{1,48}$/.test(event.action)) throw new Error('Invalid page approval notice')
+        onApproval({ status: 'waiting_for_approval', action: event.action, tabId: event.tabId, expiresAt: event.expiresAt })
+      }
+      if (done) return JSON.parse(buffer)
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
+
 export class DaemonClient {
+  toolOptions?: ToolCallOptions
   readonly config: DaemonConfigFile
 
   constructor(config: DaemonConfigFile) {
@@ -199,7 +229,7 @@ export class DaemonClient {
     method: string,
     route: string,
     body?: unknown,
-    options?: { timeoutMs?: number },
+    options?: { timeoutMs?: number; signal?: AbortSignal; onApproval?: ToolCallOptions['onApproval'] },
   ): Promise<T> {
     const serializedBody = body !== undefined ? JSON.stringify(body) : undefined
     const timeoutMs = options?.timeoutMs ?? 30_000
@@ -214,7 +244,9 @@ export class DaemonClient {
           ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         },
         body: serializedBody,
-        ...(timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
+        signal: timeoutMs > 0
+          ? AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(options?.signal ? [options.signal] : [])])
+          : options?.signal,
       })
     } catch (error) {
       const isTimeout =
@@ -234,7 +266,9 @@ export class DaemonClient {
     const rejected = [400, 401, 403, 404, 405, 413].includes(res.status)
     let data: T & { error?: string }
     try {
-      data = await res.json() as T & { error?: string }
+      data = options?.onApproval && res.headers.get('content-type')?.startsWith('application/x-ndjson')
+        ? await readProgressResponse(res, options.onApproval)
+        : await res.json() as T & { error?: string }
     } catch (error) {
       throw new DaemonRequestError(
         `Could not read daemon response for ${method} ${route} (HTTP ${res.status})`,
@@ -308,7 +342,7 @@ export class DaemonClient {
     return res.deleted
   }
 
-  async callTool(name: string, args: Record<string, unknown> = {}): Promise<ToolExecutionResult> {
+  async callTool(name: string, args: Record<string, unknown> = {}, captureId?: string, options = this.toolOptions): Promise<ToolExecutionResult> {
     if (name === 'browser_batch') {
       const invalid = invalidBatchControls(args)
       if (invalid) return invalid
@@ -331,8 +365,14 @@ export class DaemonClient {
     const route = tracked ? '/api/tool/batch' : '/api/tool'
     const batchAttempt = tracked && Array.isArray(args.steps) ? randomUUID() : undefined
     const send = async (input: Record<string, unknown>, timeout: number, attempt?: string) => {
+      // A receipt lookup is a read, never a new execution or approval request.
+      const execution = !tracked || !!attempt
       const result = await this.request<ToolExecutionResult | null>(
-        'POST', route, { name, args: input, batchAttempt: attempt }, { timeoutMs: timeout },
+        'POST', route, { name, args: input, batchAttempt: attempt, captureId, ...(execution && {
+          source: options?.source, progress: !!options?.onApproval,
+          deadline: Math.min(Date.now() + timeout, options?.deadline ?? Infinity),
+        }) },
+        { timeoutMs: timeout, signal: options?.signal, onApproval: options?.onApproval },
       )
       if (!result || !Array.isArray(result.content) || result.content.some((part) => !part || typeof part.type !== 'string')) {
         throw new DaemonRequestError(`Invalid tool result in daemon response for ${name}`, 'unknown')
@@ -342,7 +382,7 @@ export class DaemonClient {
     try {
       return await send(args, timeoutMs, batchAttempt)
     } catch (error) {
-      if (batchAttempt && error instanceof DaemonRequestError && error.delivery === 'unknown') {
+      if (!options?.signal?.aborted && batchAttempt && error instanceof DaemonRequestError && error.delivery === 'unknown') {
         // A lost response warrants one receipt lookup, never another copy of the steps.
         // A response from another request with this ID cannot confirm our own delivery.
         const { operationId, clientId, tabId, sessionId } = args
@@ -413,6 +453,11 @@ export class DaemonClient {
 
   async testAgent(agentId: string): Promise<AgentTestResult> {
     return await this.request<AgentTestResult>('POST', '/api/agents/test', { agentId })
+  }
+
+  async replyToPermission(decision: AgentPermissionDecision): Promise<boolean> {
+    const reply = await this.request<{ resolved: boolean }>('POST', '/api/agent/permission', decision, { timeoutMs: 5_000 })
+    return reply.resolved === true
   }
 
   async streamAgentChat(

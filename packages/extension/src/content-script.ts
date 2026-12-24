@@ -5,6 +5,7 @@
  */
 
 import { setSidePanelCodegenState } from './content/codegen.js'
+import type { ControlBanner, ControlPreferences } from './content/control-bar.js'
 import {
   moveGhostCursor,
   removeOrphanedOverlayHost,
@@ -40,7 +41,7 @@ function bootstrapContentScript(): void {
     setOverlayPreferences(msg)
     // The picker and recorder can start on tabs that have not received banner updates.
     if (msg.type === 'browserpilot:start-picker' || (msg.type === 'browserpilot:set-codegen' && msg.active)) {
-      void safeSendRuntimeMessage<{ theme?: 'dark' | 'light'; language?: 'zh' | 'en' }>({
+      void safeSendRuntimeMessage<ControlPreferences>({
         type: 'browserpilot:get-tab-banner',
       }).then((res) => { if (res) setOverlayPreferences(res) })
     }
@@ -77,12 +78,7 @@ function bootstrapContentScript(): void {
   })
 
   // Re-sync in-page control banner, language & live codegen state after navigation or on-demand injection
-  void safeSendRuntimeMessage<{
-    active?: boolean
-    status?: string
-    paused?: boolean
-    theme?: 'dark' | 'light'
-    language?: 'zh' | 'en'
+  void safeSendRuntimeMessage<Partial<ControlBanner> & {
     codegenActive?: boolean
     codegenAssertMode?: boolean
   }>({

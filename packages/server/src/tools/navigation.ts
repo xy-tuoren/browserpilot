@@ -25,7 +25,7 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['read_all', 'group', 'ungroup', 'organize'], description: 'Action (default read_all)' },
-        tabIds: { type: 'array', items: { type: 'number' }, description: 'Optional specific tab IDs' },
+        tabIds: { type: 'array', items: { type: 'number' }, description: 'Optional specific tab IDs. Without IDs, organize skips already grouped tabs.' },
         tabGroup: { type: 'string', description: 'Filter read_all by Chrome Tab Group name' },
         urlContains: { type: 'string', description: 'Filter read_all by URL or title substring' },
         mode: { type: 'string', enum: ['summary', 'markdown', 'snapshot'], description: 'Content mode for read_all (default summary)' },
@@ -53,10 +53,6 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
         viewportOnly: { type: 'boolean', description: 'Only return elements visible in the current viewport' },
         includeIframes: { type: 'boolean', description: 'Search cross-origin OOPIF iframes too (default true)' },
         tabId: { type: 'number' },
-        tabGroup: {
-          type: 'string',
-          description: 'Short task name for the Chrome Tab Group (e.g. "调试看板", "Checkout QA", 2-5 words)',
-        },
         sessionId: { type: 'string' },
       },
       required: ['query'],
@@ -80,8 +76,8 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
         returnSnapshot: { type: 'boolean', description: 'Include the initial page and refs (up to 8000 chars)' },
         active: { type: 'boolean', description: 'Focus the new tab (default true)' },
         background: { type: 'boolean', description: 'Open in background without stealing window focus (alias for active: false)' },
-        noGroup: { type: 'boolean', description: 'Do not place the new tab into a Chrome Tab Group' },
-        tabGroup: { type: 'string', description: 'Optional Chrome Tab Group name' },
+        noGroup: { type: 'boolean', description: 'Do not place the tab into a Chrome Tab Group' },
+        tabGroup: { type: 'string', description: 'Short task name for the Chrome Tab Group (default "browserpilot")' },
         tabGroupColor: { type: 'string', description: 'Optional Tab Group color' },
         sessionId: { type: 'string' },
       },
@@ -104,10 +100,8 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
       properties: {
         tabId: { type: 'number' },
         urlContains: { type: 'string' },
-        tabGroup: {
-          type: 'string',
-          description: 'Short task name for the Chrome Tab Group (e.g. "调试看板", "Checkout QA", 2-5 words)',
-        },
+        tabGroup: { type: 'string', description: 'Short task name for the Chrome Tab Group' },
+        noGroup: { type: 'boolean', description: 'Skip grouping when attaching' },
         sessionId: { type: 'string' },
       },
     },
@@ -120,10 +114,6 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
       properties: {
         url: { type: 'string' },
         tabId: { type: 'number' },
-        tabGroup: {
-          type: 'string',
-          description: 'Short task name for the Chrome Tab Group (e.g. "调试看板", "Checkout QA", 2-5 words)',
-        },
         sessionId: { type: 'string' },
         returnSnapshot: { type: 'boolean', description: 'Include the new page and refs (up to 8000 chars)' },
         waitUntil: { type: 'string', enum: ['none', 'domcontentloaded', 'load', 'networkidle'] },
@@ -154,10 +144,6 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
       type: 'object',
       properties: {
         tabId: { type: 'number' },
-        tabGroup: {
-          type: 'string',
-          description: 'Short task name for the Chrome Tab Group (e.g. "调试看板", "Checkout QA", 2-5 words)',
-        },
         sessionId: { type: 'string' },
         search: { type: 'string', description: 'Filter lines by substring/regex' },
         scope: { type: 'string', description: 'Selector or ref to scope subtree' },
@@ -181,6 +167,8 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
           type: 'boolean',
           description: 'Wrap output in <untrusted_page_content> boundary',
         },
+        tabGroup: { type: 'string', description: 'Short task name for the Chrome Tab Group' },
+        noGroup: { type: 'boolean', description: 'Skip grouping when attaching' },
       },
     },
   },
@@ -453,10 +441,13 @@ export async function executeNavigationTool(
         assertBrowserOnlyUrl(target?.url ?? '')
       }
       await manager.getTransport().activateTab(targetId)
-      const tab = await manager.getOrAttachTab(
-        targetId,
-        ctx.tabGroup ? { tabGroup: ctx.tabGroup, tabGroupColor: ctx.tabGroupColor } : undefined,
-      )
+      const selectNoGroup = Boolean(args.noGroup)
+      const selectAttachOpts = selectNoGroup
+        ? { noGroup: true }
+        : ctx.tabGroup || ctx.tabGroupColor
+          ? { tabGroup: ctx.tabGroup, tabGroupColor: ctx.tabGroupColor }
+          : undefined
+      const tab = await manager.getOrAttachTab(targetId, selectAttachOpts)
       await ctx.validateTab?.(tab)
       if (sessionId) manager.getOrCreateSession(sessionId).activeTabId = tab.tabId
       const meta = await tab.page.getUrlAndTitle()
