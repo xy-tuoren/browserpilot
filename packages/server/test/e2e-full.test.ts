@@ -348,12 +348,18 @@ describe('@browserpilot/server full stack: Daemon, Native Host, MCP stdio, CLI &
       expect(wrappedText).toContain('<untrusted_page_content kind="snapshot"')
       expect(wrappedText).toContain('</untrusted_page_content>')
 
-      await new Promise((r) => setTimeout(r, 150))
-      const evalRes = await client.callTool({
-        name: 'browser_evaluate',
-        arguments: { expression: 'document.getElementById("out").textContent' },
-      })
-      expect((evalRes.content as Array<{ text?: string }>)[0]?.text).toBe('ok:mcp-power')
+      await expect
+        .poll(
+          async () => {
+            const evalRes = await client.callTool({
+              name: 'browser_evaluate',
+              arguments: { expression: 'document.getElementById("out").textContent' },
+            })
+            return (evalRes.content as Array<{ text?: string }>)[0]?.text
+          },
+          { timeout: 5_000 },
+        )
+        .toBe('ok:mcp-power')
 
       // Network & Styles via MCP
       const netRes = await client.callTool({ name: 'browser_network', arguments: { search: '/api/search' } })
