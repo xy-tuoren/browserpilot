@@ -1285,7 +1285,7 @@ export class SidePanelChatController {
               ? [task.tabId]
               : []
           if (releaseIds.length) {
-            void safeSendMessage({ type: 'browserpilot:auto-release-tabs', tabIds: releaseIds })
+            void safeSendMessage({ type: 'browserpilot:auto-release-tabs', tabIds: releaseIds, requestedAt: Date.now() })
           }
         }
         void this.refreshActiveTabBadge()

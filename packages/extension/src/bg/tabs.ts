@@ -313,13 +313,14 @@ export async function releaseIdleTabs(idleMs = IDLE_AUTO_RELEASE_MS): Promise<nu
 }
 
 /** Releases specific tabs immediately after a Side Panel chat turn or shortcut run completes. */
-export async function autoReleaseTabs(tabIds: number[]): Promise<number[]> {
+export async function autoReleaseTabs(tabIds: number[], requestedAt?: number): Promise<number[]> {
   if (bgState.config.autoRelease === false || bgState.config.paused) return []
   const unique = Array.from(new Set(tabIds.filter((id) => Number.isInteger(id) && id >= 0)))
   const released: number[] = []
   for (const tabId of unique) {
     const rec = bgState.attachedTabs.get(tabId)
     if (!rec || !canAutoReleaseTab(tabId, rec)) continue
+    if (requestedAt && (rec.lastCommandAt > requestedAt || rec.attachedAt > requestedAt)) continue
     await detachTab(tabId)
     released.push(tabId)
   }

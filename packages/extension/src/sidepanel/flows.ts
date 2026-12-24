@@ -546,7 +546,7 @@ export class PanelFlows {
           void safeSendMessage({ type: 'browserpilot:task-history', task: summary, replaceId })
         }
         if (task.status === 'done' && mode.kind !== 'step' && !task.flow.demo) {
-          void safeSendMessage({ type: 'browserpilot:auto-release-tabs', tabIds: [task.target.tabId] })
+          void safeSendMessage({ type: 'browserpilot:auto-release-tabs', tabIds: [task.target.tabId], requestedAt: Date.now() })
         }
         const previous = root ? this.recent.filter(entry => (entry.original ?? entry) !== root) : this.recent
         this.recent = [task, ...previous].slice(0, 8)

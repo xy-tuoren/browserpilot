@@ -301,10 +301,19 @@ export class PageInputDriver {
     for (let c = 1; c <= clicks; c++) {
       // Pipeline mousePressed + mouseReleased back-to-back over ordered CDP FIFO so fast DOM
       // re-render timers (React/Vue remounts) cannot split mousedown and mouseup across detached nodes.
-      await Promise.all([
+      const [downRes, upRes] = await Promise.allSettled([
         this.mouseDown(x, y, { button, clickCount: c, modifiers: opts.modifiers }),
         this.mouseUp(x, y, { button, clickCount: c, modifiers: opts.modifiers }),
       ])
+      if (downRes.status === 'rejected') throw downRes.reason
+      if (upRes.status === 'rejected') {
+        const msg = upRes.reason instanceof Error ? upRes.reason.message : String(upRes.reason)
+        // Clicking a self-closing OAuth/consent button (window.close() inside click) can detach the
+        // target before Chromium returns the mouseReleased ack, especially on Windows.
+        if (!/aborted: target (?:detached|closed)|Target closed|Session closed/i.test(msg)) {
+          throw upRes.reason
+        }
+      }
     }
   }
 

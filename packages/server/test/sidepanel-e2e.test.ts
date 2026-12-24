@@ -651,7 +651,7 @@ it.skipIf(!chrome)('allows sidepanel AI in browser-only mode to directly save ca
       await panel.click('#chat-new')
       await page.evaluate('document.querySelector("#apply").textContent="0"; document.querySelector("#total").textContent="Ready"; document.querySelector("#apply").onclick=function(){ this.textContent=String(Number(this.textContent)+1); document.querySelector("#total").textContent="Done" }')
       await send('Click and verify')
-      await panel.wait('!!document.querySelector(".chat-save-shortcut-btn")?.checkVisibility()')
+      await panel.wait('!!document.querySelector(".chat-save-shortcut-btn")?.checkVisibility() && !document.querySelector("#chat-send").classList.contains("danger")')
       await send('save previous as shortcut')
       await panel.wait('!!document.querySelector(".chat-flow-saved")?.innerText.includes("/follow-up-flow")')
       const followUp = (await listShortcuts()).find(sc => sc.name === 'follow-up-flow')
@@ -1428,6 +1428,7 @@ it.skipIf(!chrome)('keeps primary actions and checked switches legible in both m
 
 it.skipIf(!chrome)('runs a real MV3 side panel flow through takeover, failed check, and confirmed replay', async () => {
   await withPanel(async ({ browser, url, page, panel }) => {
+    await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:update-config",patch:{autoRelease:false}})')
     await saveShortcut({ name: 'orders', steps: [
       { action: 'click', target: '#apply' },
       { action: 'wait', selector: '#gate', timeoutMs: 10_000 },

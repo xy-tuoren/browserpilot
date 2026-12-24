@@ -554,9 +554,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       return false
     }
     const rawIds = Array.isArray(msg.tabIds) ? (msg.tabIds as unknown[]).map(Number).filter(Number.isInteger) : []
+    const requestedAt = typeof msg.requestedAt === 'number' && Number.isFinite(msg.requestedAt) ? msg.requestedAt : undefined
     void (async () => {
       await bgState.workerReady
-      const released = await autoReleaseTabs(rawIds)
+      const released = await autoReleaseTabs(rawIds, requestedAt)
       safeRespond({ ok: true, released })
     })().catch(() => safeRespond({ ok: false }))
     return true
