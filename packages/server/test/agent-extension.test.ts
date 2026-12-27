@@ -62,7 +62,9 @@ it.skipIf(!chrome)('recovers a browser-only ask task on a real extension without
   const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'bp-agent-extension-')))
   vi.stubEnv('BROWSERPILOT_HOME', home)
   vi.stubEnv('BROWSERPILOT_APPROVAL_MODE', 'off')
-  const site = http.createServer((_req, res) => {
+  let pageRequested = false
+  const site = http.createServer((req, res) => {
+    if (req.url === '/booking') pageRequested = true
     res.setHeader('Content-Type', 'text/html; charset=utf-8')
     res.end(`<title>Booking</title><button id="refresh" onclick="city.replaceWith(city.cloneNode(true))">Refresh</button>
       <input id="city" aria-label="City" oninput="edits.textContent++">
@@ -86,7 +88,16 @@ it.skipIf(!chrome)('recovers a browser-only ask task on a real extension without
       ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
       '--disable-extensions-except=' + extension, '--load-extension=' + extension, url,
     ], { stdio: 'ignore' })
-    const connection = await poll(async () => daemon.listClients().find(c => c.transport === 'extension-ws'), 'extension client')
+    // Budget for Chrome startup, the native handshake deadline and a socket retry.
+    // Keep CDP disabled and surface a browser exit separately from pairing failure.
+    const connection = await poll(async () => {
+      if (proc?.exitCode != null || proc?.signalCode != null) {
+        throw new Error('Chrome exited before extension pairing: ' + (proc.exitCode ?? proc.signalCode))
+      }
+      return daemon.listClients().find(c => c.transport === 'extension-ws')
+    }, 'extension client', 30_000).catch(error => {
+      throw new Error(`${error.message} (booking page requested: ${pageRequested})`, { cause: error })
+    })
     const manager = daemon.getManager(connection.clientId)
     const tab = await poll(async () => (await manager.listTabs()).find(t => t.url === url), 'booking tab')
     const script = path.join(home, 'control.mjs')
@@ -110,4 +121,4 @@ it.skipIf(!chrome)('recovers a browser-only ask task on a real extension without
     vi.unstubAllEnvs()
     await fs.rm(home, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })
   }
-}, 36_000)
+}, 65_000)

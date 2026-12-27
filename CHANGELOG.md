@@ -29,6 +29,7 @@ All notable changes to **BrowserPilot** (`browserpilot-cdp`) are documented in t
 - Disable Send for blank drafts while keeping Stop reachable during an agent run. In the popup, preserve unsaved settings across state updates and confirm saves and clipboard copies only on success.
 - Match iframe targets through clipped and transformed ancestors. Recheck the parent frames after a person reviews an action. Stop when a frame cannot be projected safely.
 - Wait for the daemon handshake before showing Connected. Clear the stale client identity on a native bridge restart and ignore late messages from the old connection.
+- Use a paired WebSocket when the initial native handshake stalls or returns a localized error. Keep retrying the same native bridge after a previously successful connection.
 - Keep page prompts from interrupting a key press, mouse drag or touch gesture. A separately approved key release still works in strict mode.
 - Reject scoped searches, exact checks and on-page choices when a legacy daemon would ignore the required option.
 - Keep unsent drafts separate when switching conversations. A failed continuation no longer silently opens a new agent session.

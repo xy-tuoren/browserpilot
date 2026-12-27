@@ -41,9 +41,11 @@ function beginHandshake() {
   handshakeTimer = setTimeout(() => {
     if (bgState.bridgeReady) return
     logActivity('bridge.timeout', 'error', 'Daemon handshake timed out')
+    const wasNative = bgState.transportMode === 'native'
     disconnectTransport()
     broadcastUiUpdate()
-    scheduleConnect(2_000)
+    if (wasNative) retryNativeHandshake(2_000)
+    else scheduleConnect(2_000)
   }, 12_000)
   updateBadge()
   broadcastUiUpdate()
@@ -175,13 +177,25 @@ export function scheduleConnect(delayMs: number): void {
 }
 
 function hasWebSocketToken(): boolean {
-  if (bgState.config.authToken.trim()) return true
   try {
     const url = new URL(bgState.config.daemonUrl)
-    return Boolean(url.searchParams.get('token')?.trim())
+    return /^(?:wss?|https?):$/.test(url.protocol) &&
+      Boolean(bgState.config.authToken.trim() || url.searchParams.get('token')?.trim())
   } catch {
     return false
   }
+}
+
+// Chrome may localize the native error or leave the port open without a reply.
+// Only use an explicitly paired socket before the first native handshake.
+function retryNativeHandshake(delay: number): void {
+  if (!nativeEverConnected && hasWebSocketToken()) {
+    nativeRetryAfter = Date.now() + 60_000
+    void connectWebSocket()
+    return
+  }
+  nativeRetryAfter = 0
+  scheduleConnect(nativeEverConnected ? 1_500 : delay)
 }
 
 function handleTransportDisconnected(source: 'native' | 'websocket', wsOpened = true): void {
@@ -336,14 +350,7 @@ export async function connectBridge(): Promise<void> {
           updateBadge()
           broadcastUiUpdate()
           const nativeHostMissing = Boolean(err && /not found|forbidden|invalid/i.test(err))
-          if (nativeHostMissing && !nativeEverConnected && hasWebSocketToken()) {
-            nativeRetryAfter = Date.now() + 60_000
-            void connectWebSocket()
-          } else {
-            const delay = nativeEverConnected ? 1_500 : nativeHostMissing ? 10_000 : 3_000
-            nativeRetryAfter = Date.now() + delay
-            scheduleConnect(delay)
-          }
+          retryNativeHandshake(nativeHostMissing ? 10_000 : 3_000)
           return
         }
         handleTransportDisconnected('native')
@@ -353,7 +360,9 @@ export async function connectBridge(): Promise<void> {
       if (nativePort === port) startHeartbeat()
       return
     } catch {
-      nativeRetryAfter = Date.now() + 60_000
+      if (nativePort) disconnectTransport()
+      retryNativeHandshake(10_000)
+      return
     }
   }
 

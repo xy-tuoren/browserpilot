@@ -31,10 +31,12 @@ jobs:
           test -x "$CHROME_BIN"
           echo "BROWSERPILOT_CHROME_BIN=$CHROME_BIN" >> "$GITHUB_ENV"
           echo "Using Chrome for Testing: $CHROME_BIN"
-      - name: Install ffmpeg & Chrome for Testing (macOS)
+      - name: Install FFmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: bash .github/scripts/install-macos-ffmpeg.sh
+      - name: Install Chrome for Testing (macOS)
         if: runner.os == 'macOS'
         run: |
-          command -v ffmpeg >/dev/null 2>&1 || brew install ffmpeg
           CHROME_OUT=$(npx --yes @puppeteer/browsers install chrome@stable --path "$HOME/.cache/browserpilot-chrome")
           CHROME_BIN=$(echo "$CHROME_OUT" | tail -n 1 | sed 's/^[^ ]* //')
           test -x "$CHROME_BIN"
