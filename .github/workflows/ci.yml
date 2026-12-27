@@ -68,4 +68,4 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
       - name: Run unit & real Chromium + MV3 Extension E2E tests
-        run: pnpm -r --workspace-concurrency=1 test --maxWorkers=${{ runner.os == 'Windows' && 1 || 2 }} --minWorkers=1
+        run: pnpm -r --workspace-concurrency=1 test --maxWorkers=${{ runner.os == 'Linux' && 2 || 1 }} --minWorkers=1

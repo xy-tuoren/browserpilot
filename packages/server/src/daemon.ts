@@ -24,6 +24,7 @@ import {
 import { AgentRunner } from './agent/index.js'
 import { openInspection } from './agent/inspection.js'
 import { AgentReplies } from './agent/replies.js'
+import { compareSemver } from './client.js'
 import { loadOrCreateDaemonConfig, writeDaemonRuntimeInfo, type DaemonConfigFile } from './config.js'
 import { handleExtendedDaemonRoutes } from './daemon-routes.js'
 import { DemoSessions } from './demo-sessions.js'
@@ -72,6 +73,7 @@ export class BrowserPilotDaemon {
   private startedAt = 0
   private hostedTraces = new Map<string, { html: string; createdAt: number }>()
   private autoReloadAttempted = new Set<string>()
+  private managedExtensionId?: string
   private allowedExtensionIds = new Set<string>()
   private maxBodyBytes = DEFAULT_MAX_HTTP_BODY_BYTES
   private scheduler: DaemonScheduler | null = null
@@ -89,8 +91,12 @@ export class BrowserPilotDaemon {
     this.browserOnlyToken = crypto.randomBytes(32).toString('hex')
     this.maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_HTTP_BODY_BYTES
     this.allowedExtensionIds.clear()
+    this.autoReloadAttempted.clear()
+    this.managedExtensionId = undefined
     try {
-      this.allowedExtensionIds.add(computeChromeExtensionId(getStableExtensionDir()).toLowerCase())
+      const dir = getStableExtensionDir()
+      this.managedExtensionId = computeChromeExtensionId(await fs.realpath(dir).catch(() => dir))
+      this.allowedExtensionIds.add(this.managedExtensionId)
     } catch {}
     for (const id of options.allowedExtensionIds ?? []) {
       const normalized = id.trim().toLowerCase()
@@ -316,8 +322,12 @@ export class BrowserPilotDaemon {
       // Seamless idle hot-reload: if the connected unpacked extension in Chrome memory is on an older
       // version than this daemon AND ~/.browserpilot/extension/manifest.json on disk is already updated,
       // ask the extension to call chrome.runtime.reload() once while idle (zero manual chrome://extensions clicks).
-      if (hello?.extensionVersion && hello.extensionVersion !== BROWSERPILOT_VERSION) {
-        const reloadKey = `${hello.extensionId ?? 'ext'}:${hello.extensionVersion}->${BROWSERPILOT_VERSION}`
+      if (this.managedExtensionId && hello?.extensionId === this.managedExtensionId &&
+          typeof hello.extensionVersion === 'string' && compareSemver(hello.extensionVersion, BROWSERPILOT_VERSION) < 0) {
+        // Chrome profiles loading the same directory share an extension ID.
+        // Allow one attempt per connected copy without looping on a stale reconnect.
+        const copies = [...this.backends.values()].filter(b => b.info.extensionId === this.managedExtensionId).length
+        const reloadKey = `${this.managedExtensionId}:${hello.extensionVersion}:${copies}`
         if (!this.autoReloadAttempted.has(reloadKey)) {
           this.autoReloadAttempted.add(reloadKey)
           void this.maybeAutoReloadStaleExtension(transport)
@@ -368,10 +378,14 @@ export class BrowserPilotDaemon {
     }
   }
 
-  async reloadConnectedExtensions(force = false): Promise<Array<{ clientId: string; reloaded: boolean; reason?: string }>> {
+  async reloadConnectedExtensions(force = false, managedOnly = false): Promise<Array<{ clientId: string; reloaded: boolean; reason?: string }>> {
     const out: Array<{ clientId: string; reloaded: boolean; reason?: string }> = []
-    for (const [id, backend] of this.backends.entries()) {
+    // A reloaded extension can reconnect under a new client ID during this loop.
+    for (const [id, backend] of [...this.backends]) {
       if (!backend.transport.reloadExtension) continue
+      if (managedOnly && (!this.managedExtensionId || backend.info.extensionId !== this.managedExtensionId ||
+          typeof backend.info.extensionVersion !== 'string' ||
+          compareSemver(backend.info.extensionVersion, BROWSERPILOT_VERSION) > 0)) continue
       try {
         const res = await backend.transport.reloadExtension({ force })
         out.push({ clientId: id, reloaded: res.reloaded, reason: res.reason })
@@ -790,6 +804,12 @@ export class BrowserPilotDaemon {
         if (res.destroyed) return
         if (res.headersSent) res.end(JSON.stringify(result))
         else this.sendJson(res, 200, result)
+        return
+      }
+
+      if (method === 'POST' && url.pathname === '/api/reload-managed-extension') {
+        const results = await this.reloadConnectedExtensions(false, true)
+        this.sendJson(res, 200, { ok: true, results })
         return
       }
 

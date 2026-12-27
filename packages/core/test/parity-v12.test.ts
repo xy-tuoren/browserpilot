@@ -63,6 +63,7 @@ describe('v1.2.0 unit tests: ActionRecorder compression & Smart Demo Segments', 
 describe.skipIf(!chromeBin)('v1.2.0 real Chromium E2E: Downloads, Action Recorder & Smart Idle/Audio Video Recording', () => {
   let server: http.Server
   let baseUrl = ''
+  let csvRequests = 0
   let chromeProc: ChildProcess | null = null
   let userDataDir = ''
   let transport: DirectCDPTransport | null = null
@@ -73,11 +74,14 @@ describe.skipIf(!chromeBin)('v1.2.0 real Chromium E2E: Downloads, Action Recorde
     const httpPort = await getFreePort()
     server = http.createServer((req, res) => {
       if (req.url === '/download/report.csv') {
+        csvRequests++
+        const csv = 'id,name,score\n1,BrowserPilot,100\n'
         res.writeHead(200, {
           'Content-Type': 'text/csv; charset=utf-8',
           'Content-Disposition': 'attachment; filename="report.csv"',
+          'Content-Length': Buffer.byteLength(csv),
         })
-        res.end('id,name,score\n1,BrowserPilot,100\n')
+        res.end(csv)
         return
       }
       if (req.url === '/done') {
@@ -91,7 +95,7 @@ describe.skipIf(!chromeBin)('v1.2.0 real Chromium E2E: Downloads, Action Recorde
       <head><meta charset="utf-8" /><title>Parity Lab</title></head>
       <body style="padding:24px;font-family:sans-serif;">
         <h1>Parity v1.2 Lab</h1>
-        <a id="dl-link" href="/download/report.csv">Download CSV</a>
+        <a id="dl-link" download="report.csv" href="/download/report.csv">Download CSV</a>
         <div style="margin-top:16px;">
           <input id="user" placeholder="User" />
           <input id="pass" type="password" placeholder="Password" />
@@ -167,9 +171,14 @@ describe.skipIf(!chromeBin)('v1.2.0 real Chromium E2E: Downloads, Action Recorde
     // 1. Download tracking & clean filename resolution
     const dlDir = path.join(userDataDir, 'downloads')
     await tab.downloads.configure(dlDir)
-    const dlPromise = tab.downloads.waitForDownload({ filenamePattern: 'report.csv', timeoutMs: 10_000 })
-    await tab.page.click('#dl-link')
-    const dl = await dlPromise
+    const [dl] = await Promise.all([
+      tab.downloads.waitForDownload({ filenamePattern: 'report.csv', timeoutMs: 30_000 }),
+      tab.page.click('#dl-link'),
+    ]).catch(async error => {
+      const events = (await tab.downloads.list()).map(d => [d.suggestedFilename, d.state, d.receivedBytes])
+      throw new Error(`${error.message} (CSV requests: ${csvRequests}, download events: ${JSON.stringify(events)})`, { cause: error })
+    })
+    expect(csvRequests).toBe(1)
     expect(dl.state).toBe('completed')
     expect(dl.suggestedFilename).toBe('report.csv')
     expect(dl.filePath).toBeTruthy()
@@ -218,5 +227,5 @@ describe.skipIf(!chromeBin)('v1.2.0 real Chromium E2E: Downloads, Action Recorde
     expect(recorded.skillMarkdown).toContain('# Recorded BrowserPilot Workflow')
 
     await manager.closeTab(tab.tabId)
-  }, 45_000)
+  }, 65_000)
 })

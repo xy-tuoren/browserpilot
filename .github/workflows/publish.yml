@@ -68,7 +68,7 @@ jobs:
           pnpm version:check
           pnpm build
           pnpm typecheck
-          pnpm -r --workspace-concurrency=1 test --maxWorkers=${{ runner.os == 'Windows' && 1 || 2 }} --minWorkers=1
+          pnpm -r --workspace-concurrency=1 test --maxWorkers=${{ runner.os == 'Linux' && 2 || 1 }} --minWorkers=1
 
   publish:
     needs: verify

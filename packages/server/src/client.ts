@@ -21,6 +21,7 @@ import {
   loadOrCreateDaemonConfig,
   probeDaemonHealth,
   type DaemonConfigFile,
+  type DaemonHealthProbe,
 } from './config.js'
 import type { ToolExecutionResult } from './tools.js'
 import type { ToolCallOptions } from './tools/types.js'
@@ -131,6 +132,7 @@ export class DaemonClient {
     options?: {
       previousClientCount?: number
       reconnectTimeoutMs?: number
+      reconnected?: (clients: NonNullable<DaemonHealthProbe['clients']>) => boolean
       spawnFn?: (cfg: DaemonConfigFile) => void
     },
   ): Promise<DaemonClient> {
@@ -164,7 +166,8 @@ export class DaemonClient {
       const deadline = Date.now() + (options?.reconnectTimeoutMs ?? 3_000)
       while (Date.now() < deadline) {
         const probe = await probeDaemonHealth(cfg)
-        if ((probe?.clients?.length ?? 0) > 0) break
+        const clients = probe?.clients ?? []
+        if (options?.reconnected ? options.reconnected(clients) : clients.length > 0) break
         await new Promise((r) => setTimeout(r, 150))
       }
     }
@@ -424,6 +427,11 @@ export class DaemonClient {
       { timeoutMs: 10_000 },
     )
     return res.results ?? []
+  }
+
+  /** Use a distinct endpoint so older daemons cannot accidentally reload every extension. */
+  async reloadManagedExtension(): Promise<void> {
+    await this.request('POST', '/api/reload-managed-extension', {}, { timeoutMs: 10_000 })
   }
 
   async notifyTurnEnded(

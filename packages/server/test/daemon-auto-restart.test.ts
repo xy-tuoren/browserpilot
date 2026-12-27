@@ -1,13 +1,16 @@
 import { spawn } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
+import { once } from 'node:events'
 import os from 'node:os'
 import type { AddressInfo } from 'node:net'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import WebSocket from 'ws'
 import { BROWSERPILOT_VERSION } from '@browserpilot/protocol'
 import { resolveCrossPlatformSpawn } from '../src/agent/spawn-args.js'
 import { compareSemver, DaemonClient } from '../src/client.js'
+import { BrowserPilotDaemon } from '../src/daemon.js'
 import { runCli } from './helpers/cli.js'
 import { detectSystemLocale } from '../src/cli/locale.js'
 import { reconcileRunningDaemonForSetup } from '../src/cli/setup-doctor.js'
@@ -16,6 +19,7 @@ import {
   buildNativeHostWrapperScript,
   buildSetupAllowedExtensionIds,
   CHROME_WEB_STORE_EXTENSION_ID,
+  computeChromeExtensionId,
   installNativeHost,
   syncExtensionToHome,
 } from '../src/native-install.js'
@@ -137,7 +141,7 @@ describe('stale daemon auto-restart on setup and idle connectOrStart', () => {
     expect(reload).not.toHaveBeenCalled()
     expect(restart).not.toHaveBeenCalled()
 
-    // 4. Stale daemon: reloads extensions, restarts, and reports upgraded version
+    // 4. Never ask a legacy daemon to broadcast a reload before restarting.
     const restarted = await reconcileRunningDaemonForSetup(TEST_CFG, {
       synced: true,
       expectedVersion: '0.5.1',
@@ -153,7 +157,7 @@ describe('stale daemon auto-restart on setup and idle connectOrStart', () => {
       currentVersion: '0.5.1',
       clients: 1,
     })
-    expect(reload).toHaveBeenCalledTimes(1)
+    expect(reload).not.toHaveBeenCalled()
     expect(restart).toHaveBeenCalledWith(TEST_CFG, 1)
 
     // 5. Restart failure: degrades cleanly without throwing
@@ -191,6 +195,80 @@ describe('stale daemon auto-restart on setup and idle connectOrStart', () => {
     }
     expect(restart).not.toHaveBeenCalled()
     expect(reloadExtensions).not.toHaveBeenCalled()
+  })
+
+  it('only reloads the managed copy, leaving store, separate unpacked and newer clients connected', async () => {
+    const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'bp-reload-')))
+    vi.stubEnv('BROWSERPILOT_HOME', home)
+    const daemon = new BrowserPilotDaemon()
+    const sockets: WebSocket[] = []
+    try {
+      const dir = path.join(home, 'extension')
+      await fs.mkdir(dir)
+      await fs.writeFile(path.join(dir, 'manifest.json'), JSON.stringify({ version: BROWSERPILOT_VERSION }))
+      const managed = computeChromeExtensionId(dir)
+      const cfg = await daemon.start({ host: '127.0.0.1', port: 0, persistRuntime: false })
+      const reloaded: string[] = []
+      const attach = async (name: string, extensionId: string, extensionVersion: string) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${cfg.port}/extension?token=${cfg.token}`)
+        sockets.push(ws)
+        await once(ws, 'open')
+        ws.on('message', raw => {
+          const msg = JSON.parse(raw.toString())
+          if (msg.method !== 'extension.reload') return
+          reloaded.push(name)
+          ws.send(JSON.stringify({ type: 'response', id: msg.id, ok: true, result: { reloaded: true } }))
+        })
+        ws.send(JSON.stringify({ type: 'hello', transport: 'websocket', browser: 'Chrome', extensionId, extensionVersion }))
+        await once(ws, 'message')
+      }
+      await attach('store', CHROME_WEB_STORE_EXTENSION_ID, '0.5.8')
+      await attach('separate', computeChromeExtensionId(path.join(home, 'manual')), '0.5.8')
+      await attach('newer', managed, '9.0.0')
+      await attach('managed', managed, '0.5.8')
+      await attach('second profile', managed, '0.5.8')
+      await vi.waitFor(() => expect(reloaded).toContain('second profile'), { timeout: 3_000 })
+      expect(reloaded.sort()).toEqual(['managed', 'second profile'])
+      reloaded.length = 0
+      await reconcileRunningDaemonForSetup(cfg, { synced: true, syncedExtensionId: managed })
+      expect(reloaded.sort()).toEqual(['managed', 'second profile'])
+      expect(daemon.listClients()).toHaveLength(5)
+    } finally {
+      for (const socket of sockets) socket.terminate()
+      await daemon.stop()
+      await fs.rm(home, { recursive: true, force: true, maxRetries: 4 })
+    }
+  }, 12_000)
+
+  it('does not mistake another connected profile or a stale worker for the upgraded extension', async () => {
+    const managed = 'a'.repeat(32)
+    for (const returned of [
+      { extensionId: 'b'.repeat(32), extensionVersion: BROWSERPILOT_VERSION, attachedTabCount: 0 },
+      { extensionId: managed, extensionVersion: '0.5.8', attachedTabCount: 0 },
+    ]) {
+      const result = await reconcileRunningDaemonForSetup(TEST_CFG, {
+        synced: true, syncedExtensionId: managed,
+        deps: {
+          probe: async () => ({ ok: true, version: '0.5.8', clients: [{ extensionId: managed, extensionVersion: '0.5.8', attachedTabCount: 0 }] }),
+          restart: async () => ({ ok: true, version: BROWSERPILOT_VERSION, clients: [returned] }),
+        },
+      })
+      expect(result).toMatchObject({ status: 'restarted', reconnectPending: true })
+    }
+  })
+
+  it('waits for both managed profiles if only one returned after an upgrade', async () => {
+    const managed = 'a'.repeat(32)
+    const client = { extensionId: managed, extensionVersion: '0.5.8', attachedTabCount: 0 }
+    const result = await reconcileRunningDaemonForSetup(TEST_CFG, {
+      synced: true, syncedExtensionId: managed,
+      deps: {
+        probe: async () => ({ ok: true, version: '0.5.8', clients: [client, { ...client }] }),
+        restart: async () => ({ ok: true, version: BROWSERPILOT_VERSION,
+          clients: [{ ...client, extensionVersion: BROWSERPILOT_VERSION }] }),
+      },
+    })
+    expect(result).toMatchObject({ status: 'restarted', clients: 1, reconnectPending: true })
   })
 
   it('only reports a successful restart after confirming the replacement version', async () => {

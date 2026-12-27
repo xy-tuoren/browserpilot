@@ -380,6 +380,7 @@ export async function reconcileRunningDaemonForSetup(
   options: {
     dryRun?: boolean
     synced?: boolean
+    syncedExtensionId?: string
     expectedVersion?: string
     deps?: {
       probe?: (cfg: DaemonConfigFile) => Promise<DaemonHealthProbe | null>
@@ -396,18 +397,13 @@ export async function reconcileRunningDaemonForSetup(
   const deferred = deferredUpdate(health, expectedVersion)
   if (deferred) return deferred
 
-  const reloadExtensions =
-    options.deps?.reloadExtensions ??
-    (async (c: DaemonConfigFile) => {
-      await new DaemonClient(c).reloadExtensions(false).catch(() => {})
-    })
-  if (!dryRun && options.synced) {
-    await reloadExtensions(cfg)
-  }
-
   const runningVersion = health.version ?? expectedVersion
   const previousClients = health.clients?.length ?? 0
   if (runningVersion === expectedVersion) {
+    if (!dryRun && options.synced) {
+      if (options.deps?.reloadExtensions) await options.deps.reloadExtensions(cfg)
+      else await new DaemonClient(cfg).reloadManagedExtension().catch(() => {})
+    }
     return { status: 'up-to-date', currentVersion: runningVersion, clients: previousClients }
   }
 
@@ -415,12 +411,20 @@ export async function reconcileRunningDaemonForSetup(
     return { status: 'would-restart', previousVersion: runningVersion, targetVersion: expectedVersion }
   }
 
+  // A legacy daemon can only broadcast reloads. Let the replacement reload a
+  // stale managed copy on first contact, and wait through that second handshake.
+  const managedId = options.synced ? options.syncedExtensionId : undefined
+  const managedCount = managedId ? (health.clients ?? []).filter(c => c.extensionId === managedId &&
+    c.extensionVersion && compareSemver(c.extensionVersion, expectedVersion) <= 0).length : 0
+  const reconnected = (clients: NonNullable<DaemonHealthProbe['clients']>) => managedCount > 0
+    ? clients.filter(c => c.extensionId === managedId && c.extensionVersion === expectedVersion).length >= managedCount
+    : clients.length > 0
   const restart =
     options.deps?.restart ??
     (async (c: DaemonConfigFile, prevClients: number) => {
       // The freshly reloaded worker can hit the port while the service is
       // restarting. Its first WebSocket retry runs after five seconds.
-      await DaemonClient.restartLocalDaemon(c, { previousClientCount: prevClients, reconnectTimeoutMs: 8_000 })
+      await DaemonClient.restartLocalDaemon(c, { previousClientCount: prevClients, reconnectTimeoutMs: 8_000, reconnected })
       return await probe(c)
     })
 
@@ -434,7 +438,7 @@ export async function reconcileRunningDaemonForSetup(
       previousVersion: runningVersion,
       currentVersion: nextHealth.version,
       clients: nextHealth.clients?.length ?? 0,
-      ...(previousClients > 0 && !nextHealth.clients?.length && { reconnectPending: true as const }),
+      ...(previousClients > 0 && !reconnected(nextHealth.clients ?? []) && { reconnectPending: true as const }),
     }
   } catch (err) {
     return {
@@ -460,7 +464,9 @@ export async function runSetupCommand(flags: CliFlags): Promise<void> {
   const apply = !dryRun && plan.status !== 'deferred'
   const synced = await syncExtensionToHome(extDist, { dryRun: !apply, expectedVersion: BROWSERPILOT_VERSION })
   const cfg = apply ? await loadOrCreateDaemonConfig() : previous
-  const daemonState = apply && cfg ? await reconcileRunningDaemonForSetup(cfg, { synced: synced.synced }) : plan
+  const daemonState = apply && cfg
+    ? await reconcileRunningDaemonForSetup(cfg, { synced: synced.synced, syncedExtensionId: synced.extensionId })
+    : plan
   const discovered = await discoverInstalledExtensionIds()
   const bundledReal = await fs.realpath(extDist).catch(() => path.resolve(extDist))
   const bundledExtId = computeChromeExtensionId(bundledReal)
@@ -480,8 +486,8 @@ export async function runSetupCommand(flags: CliFlags): Promise<void> {
   const native = skipNative ? null : await installNativeHost({ extensionIds: allExtIds, dryRun: !apply || daemonState.status === 'deferred' })
   const mcp = { mcpServers: { browserpilot: { command: process.execPath, args: [cliBin, 'mcp'] } } }
   const extension = extensionGuide(discovered, synced.extensionId, synced.extensionDir, flags, zh)
-  const connected = 'clients' in daemonState && daemonState.clients > 0
   const reconnectPending = daemonState.status === 'restarted' && daemonState.reconnectPending
+  const connected = !reconnectPending && 'clients' in daemonState && daemonState.clients > 0
   if (reconnectPending) {
     extension.instructions = (extension.channel === 'unpacked'
       ? zh ? '请在 chrome://extensions 确认开发者模式和本地扩展保持启用。'
