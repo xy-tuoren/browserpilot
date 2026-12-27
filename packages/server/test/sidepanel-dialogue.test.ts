@@ -203,7 +203,7 @@ it.skipIf(!chrome)('keeps keyboard navigation, focus and the live section in syn
 
 it.skipIf(!chrome)('withdraws a frame approval when a parent covers it and then acts on the unblocked target exactly once', async () => {
   await withPanel(async ({ browser, daemon, panel, page }) => {
-    await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:update-config",patch:{language:"en"}})')
+    await setPanelLanguage(panel, 'en')
     const tabId = await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:get-active-tab-context"}).then(t=>t.tabId)')
     await page.evaluate(`(() => {
       window.coverHits = 0
@@ -400,7 +400,7 @@ it.skipIf(!chrome)('clears a stale page decision when the local service disconne
 
 it.skipIf(!chrome)('keeps the reviewed button visible, clears a stale marker and never acts on a moved target', async () => {
   await withPanel(async ({ browser, page, panel, daemon }) => {
-    await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:update-config",patch:{language:"en"}})')
+    await setPanelLanguage(panel, 'en')
     const tabId = await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:get-active-tab-context"}).then(t=>t.tabId)')
     const client = new DaemonClient(daemon.getConfig())
     await browser.send('Emulation.setDeviceMetricsOverride', { width: 448, height: 538, deviceScaleFactor: 1, mobile: false }, page.sessionId)
@@ -454,7 +454,7 @@ it.skipIf(!chrome)('keeps the reviewed button visible, clears a stale marker and
 
 it.skipIf(!chrome)('keeps one manual handoff on the original page until a real user gesture and frees the tab afterwards', async () => {
   await withPanel(async ({ daemon, browser, panel, page }) => {
-    await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:update-config",patch:{language:"en"}})')
+    await setPanelLanguage(panel, 'en')
     const tabId = await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:get-active-tab-context"}).then(t=>t.tabId)')
     const client = new DaemonClient(daemon.getConfig())
     const control = new AbortController()
@@ -689,7 +689,7 @@ it.skipIf(!chrome)('keeps replies on the original tab and agent across a panel r
     await withPanel(async ({ browser, panel, url, daemon }) => {
       const write = async (text: string) => panel.fill('#chat-input', text)
       const changeAgent = (id: string) => panel.evaluate('(()=>{const el=document.getElementById("chat-agent");el.value="' + id + '";el.dispatchEvent(new Event("change"))})()')
-      await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:update-config",patch:{language:"zh"}})')
+      await setPanelLanguage(panel, 'zh')
       await panel.wait('document.querySelector("#chat-agent").value==="alpha" && document.documentElement.lang==="zh-CN"')
       const initial = await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:get-active-tab-context"}).then(t=>t.tabId)')
       const id = await panel.evaluate('chrome.tabs.create({active:false,url:' + JSON.stringify(url + '-second') + '}).then(t=>t.id)')

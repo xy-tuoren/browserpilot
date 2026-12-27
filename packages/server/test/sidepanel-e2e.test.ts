@@ -7,7 +7,7 @@ import { writeDaemonRuntimeInfo } from '../src/config.js'
 import { monoContrast } from '../../../scripts/test-contrast.js'
 import { poll } from '../../extension/test/helpers/browser-cdp.js'
 import { DaemonClient, executeTool, listShortcuts, saveShortcut } from '../src/index.js'
-import { attach, chrome, clickCardButton, switchLanguage, withPanel } from './helpers/sidepanel.js'
+import { attach, chrome, clickCardButton, setPanelLanguage, switchLanguage, withPanel } from './helpers/sidepanel.js'
 
 it.skipIf(!chrome)('uses the settings approval mode for real page input, including trust and revocation', async () => {
   await withPanel(async ({ browser, daemon, page, panel }) => {
@@ -768,7 +768,7 @@ it.skipIf(!chrome)('positions quick menus before the next pointer press and lets
 it.skipIf(!chrome)('streams the real CLI page decision to stderr before the single JSON result and never clicks on denial', async () => {
   await withPanel(async ({ daemon, page, panel, browser }) => {
     await writeDaemonRuntimeInfo(daemon.getConfig())
-    await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:update-config",patch:{language:"en"}})')
+    await setPanelLanguage(panel, 'en')
     const id = await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:get-active-tab-context"}).then(t=>t.tabId)')
     await page.evaluate('window.count=0;document.querySelector("#apply").textContent="Pay now";document.querySelector("#apply").onclick=()=>window.count++')
     const cli = spawn(process.execPath, [path.resolve(import.meta.dirname, '../dist/cli.js'),
@@ -800,7 +800,7 @@ it.skipIf(!chrome)('shows the live approval target and keeps redacted CLI and MC
   await withPanel(async ({ daemon, panel, page, browser }) => {
     const client = new DaemonClient(daemon.getConfig())
     const tabId = await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:get-active-tab-context"}).then(t=>t.tabId)')
-    await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:update-config",patch:{language:"en"}})')
+    await setPanelLanguage(panel, 'en')
     await panel.click('#tab-activity')
     const fill = await client.callTool('browser_fill', { tabId, target: '#notes', value: 'not-for-history' }, undefined, { source: 'cli' })
     expect(fill.isError).toBeFalsy()
@@ -1003,7 +1003,7 @@ it.skipIf(!chrome)('confirms destinations and never redirects a selected slash f
     const home = new URL(url).origin
     await saveShortcut({ name: 'other-site', steps: [{ action: 'navigate', url: 'https://example.org/private?key=private-query' }] })
     await saveShortcut({ name: 'apply', steps: [{ action: 'click', target: '#apply', expectedOrigin: home }] })
-    await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:update-config",patch:{language:"zh"}})')
+    await setPanelLanguage(panel, 'zh')
     await panel.click('#tab-workflows')
     await panel.wait('document.querySelectorAll(".wf-run-sc:enabled").length === 2')
     await panel.click('.flow-entry:nth-child(2) .wf-run-sc')
@@ -1059,7 +1059,7 @@ it.skipIf(!chrome)('stops the actual panel agent, releases just its starting tab
       const ctx = daemon.createToolContext()
       const manager = ctx.getManager(ctx.listClients()[0].clientId)
       const other = await manager.openTab({ url: url + '-other', active: false })
-      await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:update-config",patch:{language:"zh"}})')
+      await setPanelLanguage(panel, 'zh')
       await panel.wait('document.querySelector("#chat-agent").value === "waiting" && !!document.querySelector(".quick-chip")')
       await panel.fill('#chat-input', 'Read the page and wait for takeover')
       await panel.click('#chat-send')
@@ -1095,7 +1095,7 @@ it.skipIf(!chrome)('stops the actual panel agent, releases just its starting tab
 
 it.skipIf(!chrome)('previews window groups, rejects a stale plan and undoes only its unmodified groups', async () => {
   await withPanel(async ({ panel, url }) => {
-    await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:update-config",patch:{language:"zh"}})')
+    await setPanelLanguage(panel, 'zh')
     const pages = await panel.evaluate(`(async () => {
       const create = (n, pinned = false) => chrome.tabs.create({url:${JSON.stringify(url)} + n, active:false, pinned}).then(t => t.id)
       const selected = await create('selected')
@@ -1123,11 +1123,13 @@ it.skipIf(!chrome)('previews window groups, rejects a stale plan and undoes only
     await close()
     await open()
     await panel.evaluate('chrome.tabs.update(' + pages.selected + ',{pinned:true})')
+    await panel.wait('chrome.tabs.get(' + pages.selected + ').then(t => t.pinned)')
     await panel.click('.group-preview[open] [data-choice=group]')
     await panel.wait('document.querySelector(".panel-dialog[open] h2")?.innerText.includes("未完成")')
     expect(await groupOf(pages.selected)).toBe(-1)
     await close()
     await panel.evaluate('chrome.tabs.update(' + pages.selected + ',{pinned:false})')
+    await panel.wait('chrome.tabs.get(' + pages.selected + ').then(t => !t.pinned)')
     for (const renamed of [false, true]) {
       await open()
       await panel.click('.group-preview[open] [data-choice=group]')
@@ -1151,7 +1153,7 @@ it.skipIf(!chrome)('manages an eight-step flow from its collapsed row without re
       ...Array.from({ length: 6 }, () => ({ action: 'click', target: '#apply' }))]
     const saved = await saveShortcut({ name: '1', steps })
     await saveShortcut({ name: '0', steps: [{ action: 'click', target: '#apply' }] })
-    await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:update-config",patch:{language:"zh"}})')
+    await setPanelLanguage(panel, 'zh')
     const row = '.flow-entry:nth-child(2) '
     await panel.click('#tab-workflows')
     await panel.wait('document.querySelectorAll(".flow-entry").length === 2')
@@ -1210,7 +1212,7 @@ it.skipIf(!chrome)('edits suggestions without sending, targets a chosen tab once
   try {
     await withPanel(async ({ browser, panel, url }) => {
       const draft = () => panel.evaluate('document.querySelector("#chat-input").value')
-      await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:update-config",patch:{language:"zh"}})')
+      await setPanelLanguage(panel, 'zh')
       await panel.wait('document.querySelectorAll(".quick-chip").length === 3 && document.documentElement.lang==="zh-CN"')
       await panel.click('.quick-chip')
       const first = await draft()
