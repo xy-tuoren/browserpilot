@@ -282,16 +282,18 @@ describe.skipIf(!findTestChrome())('Review regressions: sensitive input recordin
     const trace = path.join(tempHome, 'failed.html')
     await fs.writeFile(file, batch)
     const replay = ['run', file, '--headless']
-    const good = await runCli(tempHome, replay)
+    // Each CLI invocation launches its own Chrome (15s startup budget), then
+    // verifies the recording and shuts the temporary browser down.
+    const good = await runCli(tempHome, replay, 25_000)
     expect(good.code, good.stderr).toBe(0)
     expect(good.stdout).toMatch(/passed: 2\/2/i)
     sku = 'wrong'
-    const bad = await runCli(tempHome, [...replay, '--trace', trace], 18_000)
+    const bad = await runCli(tempHome, [...replay, '--trace', trace], 25_000)
     expect(bad.code, bad.stdout).toBe(1)
     expect(bad.stderr).toMatch(/step 2\/2.*assert_value.*#sku/i)
     expect(bad.stdout).not.toContain('Workflow passed')
     expect(await fs.readFile(trace, 'utf8')).toContain('assert_value')
-  }, 30_000)
+  }, 60_000)
 
   it('refuses to guess between multiple tabs in a standalone CDP connection', async () => {
     await openTab()

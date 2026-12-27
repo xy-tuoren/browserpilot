@@ -799,8 +799,10 @@ describe.skipIf(!findTestChrome())('workflows on browsers with overlapping tab I
       node.id = 'result'
       node.textContent = '  待处理    4 笔  '
       document.body.append(node)`)
+    // Both diagnostic tests need at least one completed browser observation
+    // before the intentionally failing assertion reaches its deadline.
     await saveShortcut({ name: 'diff', steps: [
-      { action: 'assert_text', target: '#result', value: '待处理 3 笔', timeoutMs: 160 },
+      { action: 'assert_text', target: '#result', value: '待处理 3 笔', timeoutMs: 600 },
     ] })
     const run = await openPanelRun('diff')
     expect(await run.next()).toMatchObject({ type: 'start', actions: ['assert_text'] })
@@ -827,7 +829,7 @@ describe.skipIf(!findTestChrome())('workflows on browsers with overlapping tab I
       '<div id="public"><input type="password" value="hidden">account panel</div>',
     ]
     await saveShortcut({ name: 'private-diff', steps: [
-      { action: 'assert_text', target: '#public', value: 'expected text', timeoutMs: 100 },
+      { action: 'assert_text', target: '#public', value: 'expected text', timeoutMs: 500 },
     ] })
     for (const html of samples) {
       await tab.page.evaluate(`document.querySelector('#example')?.remove(); {
@@ -839,7 +841,7 @@ describe.skipIf(!findTestChrome())('workflows on browsers with overlapping tab I
       expect(end.status).toBe('failed')
       expect(end.diagnostic, html.slice(0, 60)).toEqual({ kind: 'text', problem: 'mismatch' })
     }
-  })
+  }, 15_000)
 
   async function requestDemo(body: Record<string, unknown>) {
     const { host, port, token } = client.config

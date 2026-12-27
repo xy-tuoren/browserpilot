@@ -1,4 +1,5 @@
 import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { poll } from '../../extension/test/helpers/browser-cdp.js'
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { promisify } from 'node:util'
 import fs from 'node:fs/promises'
@@ -10,7 +11,7 @@ import path from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { encodeNativeMessage, NativeMessageDecoder } from '@browserpilot/protocol'
+import { BROWSERPILOT_VERSION, encodeNativeMessage, NativeMessageDecoder } from '@browserpilot/protocol'
 import {
   DaemonClient,
   BrowserPilotDaemon,
@@ -491,18 +492,18 @@ describe('@browserpilot/server full stack: Daemon, Native Host, MCP stdio, CLI &
       { stdio: 'ignore' },
     )
 
-    // Wait for real MV3 extension to register with Daemon
+    // Cold Chrome startup and the first native handshake can both precede WS
+    // registration. Identify this test profile by its unpacked extension ID.
     const client = new DaemonClient({ host: '127.0.0.1', port: daemonPort, token: daemonToken })
-    let connectedClient: { extensionId?: string; clientId: string } | undefined
-    for (let i = 0; i < 40; i++) {
-      const h = await client.health()
-      connectedClient = h.clients.find((c) => c.transport === 'extension-ws')
-      if (connectedClient) break
-      await new Promise((r) => setTimeout(r, 150))
-    }
-    expect(connectedClient).toBeTruthy()
-    const canonicalExtDir = await fs.realpath(tempExtDir)
-    expect(connectedClient?.extensionId).toBe(computeChromeExtensionId(canonicalExtDir))
+    const extensionId = computeChromeExtensionId(tempExtDir)
+    const connectedClient = await poll(async () => {
+      if (chromeExtProc?.exitCode != null || chromeExtProc?.signalCode != null) {
+        throw new Error('Chrome exited before MV3 registration: ' + (chromeExtProc.exitCode ?? chromeExtProc.signalCode))
+      }
+      const { clients } = await client.health()
+      return clients.find(c => c.transport === 'extension-ws' && c.extensionId === extensionId)
+    }, 'the test extension to register with the daemon', 30_000)
+    expect(connectedClient).toMatchObject({ extensionId, extensionVersion: BROWSERPILOT_VERSION })
 
     // Run real CLI binary against the daemon using isolated BROWSERPILOT_HOME
     const cliHome = await fs.mkdtemp(path.join(os.tmpdir(), 'browserpilot-cli-home-'))
@@ -552,12 +553,12 @@ describe('@browserpilot/server full stack: Daemon, Native Host, MCP stdio, CLI &
     expect(doctor.extensionBuilt).toBe(true)
     expect(doctor.daemonRunning).toBe(true)
     expect(doctor.connectedBrowsers).toBeGreaterThanOrEqual(1)
-    const demo = JSON.parse(await runCli('doctor', '--smoke', '--client', connectedClient!.clientId, '--json'))
+    const demo = JSON.parse(await runCli('doctor', '--smoke', '--client', connectedClient.clientId, '--json'))
     expect(demo).toMatchObject({
-      ready: true, stage: 'verified', extensionConnected: true, selectedClientId: connectedClient!.clientId,
+      ready: true, stage: 'verified', extensionConnected: true, selectedClientId: connectedClient.clientId,
       pageRead: { status: 'passed', title: 'BrowserPilot Demo' },
     })
-    expect(await runCli('tabs', '--client', connectedClient!.clientId)).not.toContain('BrowserPilot Demo')
+    expect(await runCli('tabs', '--client', connectedClient.clientId)).not.toContain('BrowserPilot Demo')
 
     const setupOutEn = await runCli('setup', '--dry-run', '--lang', 'en')
     expect(setupOutEn).toContain('com.browserpilot.bridge')
@@ -643,5 +644,5 @@ describe('@browserpilot/server full stack: Daemon, Native Host, MCP stdio, CLI &
     const launchStopped = JSON.parse(launchStopOut) as { stopped: boolean; cleanedProfile: boolean }
     expect(launchStopped.stopped).toBe(true)
     expect(launchStopped.cleanedProfile).toBe(true)
-  }, 50_000)
+  }, 80_000)
 })
