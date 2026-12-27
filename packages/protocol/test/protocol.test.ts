@@ -1,5 +1,5 @@
 import vm from 'node:vm'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   BridgeChunkReassembler,
   classifyActionRisk,
@@ -131,7 +131,7 @@ describe('@browserpilot/protocol', () => {
       expect(assembled).toEqual(hugePayload)
     })
 
-    it('reassembles interleaved out-of-order concurrent chunk streams, ignores duplicates, and evicts stale chunks', async () => {
+    it('reassembles interleaved out-of-order concurrent chunk streams and ignores duplicates', () => {
       const msgA = { type: 'request' as const, id: 'stream-a', method: 'eval', params: { data: 'A'.repeat(1_300_000) } }
       const msgB = { type: 'request' as const, id: 'stream-b', method: 'eval', params: { data: 'B'.repeat(1_300_000) } }
       const msgC = { type: 'request' as const, id: 'stream-c', method: 'eval', params: { data: '汉'.repeat(450_000) } }
@@ -154,7 +154,7 @@ describe('@browserpilot/protocol', () => {
         if (chunksC[i]) interleaved.push(chunksC[i])
       }
 
-      const reassembler = new BridgeChunkReassembler(50)
+      const reassembler = new BridgeChunkReassembler()
       const completed: unknown[] = []
       for (const ch of interleaved) {
         const res = reassembler.push(ch)
@@ -167,22 +167,28 @@ describe('@browserpilot/protocol', () => {
       expect(completed).toContainEqual(msgC)
       expect(reassembler.pendingCount).toBe(0)
 
-      // Verify stale incomplete chunk streams are evicted cleanly after TTL
-      expect(
-        reassembler.push({ type: 'chunk', chunkId: 'stale-1', index: 0, total: 3, data: '{"partial":' }),
-      ).toBeNull()
-      expect(reassembler.pendingCount).toBe(1)
-
-      await new Promise((r) => setTimeout(r, 70))
-      // Pushing any new chunk triggers TTL cleanup of stale-1
-      const fresh = reassembler.push({ type: 'chunk', chunkId: 'fresh-1', index: 0, total: 1, data: '{"type":"ping","ts":1}' })
-      expect(fresh).toEqual({ type: 'ping', ts: 1 })
-      expect(reassembler.pendingCount).toBe(0)
-
       // Invalid chunk bounds must fail loudly rather than corrupting memory
       expect(() =>
         reassembler.push({ type: 'chunk', chunkId: 'bad-1', index: 5, total: 2, data: 'x' }),
       ).toThrow(/Invalid bridge chunk bounds/)
+    })
+
+    it('keeps a partial stream through its TTL and evicts it on the first chunk after expiry', () => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+      try {
+        const reassembler = new BridgeChunkReassembler(50)
+        expect(reassembler.push({ type: 'chunk', chunkId: 'stale', index: 0, total: 3, data: '{"partial":' })).toBeNull()
+        expect(reassembler.pendingCount).toBe(1)
+        const ping = { type: 'chunk' as const, index: 0, total: 1, data: '{"type":"ping","ts":1}' }
+        clock.mockReturnValue(1_050)
+        expect(reassembler.push({ ...ping, chunkId: 'at-limit' })).toEqual({ type: 'ping', ts: 1 })
+        expect(reassembler.pendingCount).toBe(1)
+        clock.mockReturnValue(1_051)
+        expect(reassembler.push({ ...ping, chunkId: 'past-limit' })).toEqual({ type: 'ping', ts: 1 })
+        expect(reassembler.pendingCount).toBe(0)
+      } finally {
+        clock.mockRestore()
+      }
     })
   })
 

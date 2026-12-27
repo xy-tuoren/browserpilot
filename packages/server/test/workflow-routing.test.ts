@@ -20,6 +20,8 @@ import { addSchedule, executeScheduledTask } from '../src/scheduler.js'
 import { runCli } from './helpers/cli.js'
 
 describe.skipIf(!findTestChrome())('workflows on browsers with overlapping tab IDs', () => {
+  // A third Chrome can take up to 15s to start, before the workflow and profile cleanup.
+  const extraBrowserTimeoutMs = 35_000
   const daemon = new BrowserPilotDaemon()
   const site = http.createServer((req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8')
@@ -396,7 +398,7 @@ describe.skipIf(!findTestChrome())('workflows on browsers with overlapping tab I
     } finally {
       await third.close()
     }
-  }, 15_000)
+  }, extraBrowserTimeoutMs)
 
   it('demands a choice for unpinned multi-browser workflows before applying any change', async () => {
     const unpinned = new BrowserPilotDaemon()
@@ -677,7 +679,7 @@ describe.skipIf(!findTestChrome())('workflows on browsers with overlapping tab I
     } finally {
       await run.cancel()
     }
-  }, 12_000)
+  }, extraBrowserTimeoutMs)
 
   it('can advance a quick flow one action at a time without racing the next click', async () => {
     const target = targets[0]
@@ -758,7 +760,7 @@ describe.skipIf(!findTestChrome())('workflows on browsers with overlapping tab I
       slow.closeAllConnections()
       await new Promise<void>((resolve) => slow.close(() => resolve()))
     }
-  }, 20_000)
+  }, extraBrowserTimeoutMs)
 
   it('does not leave an abandoned panel timer blocking the tab after a disconnect', async () => {
     await saveShortcut({ name: 'orphan', steps: [
