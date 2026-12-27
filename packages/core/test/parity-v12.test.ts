@@ -66,6 +66,8 @@ describe.skipIf(!chromeBin)('v1.2.0 real Chromium E2E: Downloads, Action Recorde
   let csvRequests = 0
   let chromeProc: ChildProcess | null = null
   let userDataDir = ''
+  let downloadDir = ''
+  const downloadLog: string[] = []
   let transport: DirectCDPTransport | null = null
   let manager: SessionManager | null = null
 
@@ -129,18 +131,27 @@ describe.skipIf(!chromeBin)('v1.2.0 real Chromium E2E: Downloads, Action Recorde
 
     const debugPort = await getFreePort()
     userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'browserpilot-v12-e2e-'))
+    // Use a real, dedicated destination outside the browser profile. macOS
+    // runners may resolve system temp paths through a different symlink.
+    downloadDir = await fs.realpath(await fs.mkdtemp(path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'bp-csv-')))
     chromeProc = spawnTestChrome(
       chromeBin,
       [
         '--disable-gpu',
         '--autoplay-policy=no-user-gesture-required',
-        ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
+        ...(process.env.CI && process.platform === 'linux' ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
+        '--enable-logging=stderr', '--vmodule=download_item_impl=1,download_target_determiner=1,download_file_impl=1',
         `--remote-debugging-port=${debugPort}`,
         `--user-data-dir=${userDataDir}`,
         'about:blank',
       ],
-      { stdio: 'ignore' },
+      { stdio: ['ignore', 'ignore', 'pipe'] },
     )
+    chromeProc.stderr?.on('data', chunk => {
+      const lines = String(chunk).split('\n').filter(line => /download|quarantine/i.test(line))
+      downloadLog.push(...lines.map(line => line.slice(-240)))
+      if (downloadLog.length > 10) downloadLog.splice(0, downloadLog.length - 10)
+    })
 
     const endpoint = `http://127.0.0.1:${debugPort}`
     for (let i = 0; i < 100; i++) {
@@ -160,6 +171,7 @@ describe.skipIf(!chromeBin)('v1.2.0 real Chromium E2E: Downloads, Action Recorde
     await stopTestChrome(chromeProc)
     if (server) await new Promise<void>((r) => server.close(() => r()))
     if (userDataDir) await fs.rm(userDataDir, { recursive: true, force: true }).catch(() => {})
+    if (downloadDir) await fs.rm(downloadDir, { recursive: true, force: true, maxRetries: 4 })
   })
 
   it('tracks downloads to disk, records multi-step user actions across navigation, and generates smart idle-sped demo videos with audio tap', async () => {
@@ -169,19 +181,19 @@ describe.skipIf(!chromeBin)('v1.2.0 real Chromium E2E: Downloads, Action Recorde
     await tab.page.navigate(baseUrl, { waitUntil: 'load' })
 
     // 1. Download tracking & clean filename resolution
-    const dlDir = path.join(userDataDir, 'downloads')
-    await tab.downloads.configure(dlDir)
+    await tab.downloads.configure(downloadDir)
     const [dl] = await Promise.all([
       tab.downloads.waitForDownload({ filenamePattern: 'report.csv', timeoutMs: 30_000 }),
       tab.page.click('#dl-link'),
     ]).catch(async error => {
       const events = (await tab.downloads.list()).map(d => [d.suggestedFilename, d.state, d.receivedBytes])
-      throw new Error(`${error.message} (CSV requests: ${csvRequests}, download events: ${JSON.stringify(events)})`, { cause: error })
+      const files = await fs.readdir(downloadDir)
+      throw new Error(`${error.message} ${JSON.stringify({ csvRequests, events, files, downloadLog })}`, { cause: error })
     })
     expect(csvRequests).toBe(1)
     expect(dl.state).toBe('completed')
     expect(dl.suggestedFilename).toBe('report.csv')
-    expect(dl.filePath).toBeTruthy()
+    expect(dl.filePath).toBe(path.join(downloadDir, 'report.csv'))
     const csvContent = await fs.readFile(dl.filePath!, 'utf8')
     expect(csvContent).toContain('1,BrowserPilot,100')
 
