@@ -25,13 +25,14 @@ All notable changes to **BrowserPilot** (`browserpilot-cdp`) are documented in t
 ### Fixed
 - Search virtual lists with overlapping viewports by default. A miss reports whether scrolling reached an edge, stopped moving or hit the step limit.
 - Accept named inputs in CLI shortcut files. Keep unbound parameters out of direct replay and batch execution. Validate native dates before replacing an existing value.
-- Defer service upgrades when a browser has attached tabs. Preserve newer services, stage the unpacked extension before replacing it and verify the restarted version.
+- Defer service upgrades when a browser has attached tabs. Preserve newer services, stage the unpacked extension before replacing it, verify the restarted version and distinguish a pending browser reconnect from a new install.
 - Disable Send for blank drafts while keeping Stop reachable during an agent run. In the popup, preserve unsaved settings across state updates and confirm saves and clipboard copies only on success.
 - Match iframe targets through clipped and transformed ancestors. Recheck the parent frames after a person reviews an action. Stop when a frame cannot be projected safely.
 - Wait for the daemon handshake before showing Connected. Clear the stale client identity on a native bridge restart and ignore late messages from the old connection.
 - Keep page prompts from interrupting a key press, mouse drag or touch gesture. A separately approved key release still works in strict mode.
 - Reject scoped searches, exact checks and on-page choices when a legacy daemon would ignore the required option.
 - Keep unsent drafts separate when switching conversations. A failed continuation no longer silently opens a new agent session.
+- Restore the original title and conversation link when task history loads before saved chats.
 
 ## [0.5.6] - 2026-12-17
 

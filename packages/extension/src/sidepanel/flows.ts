@@ -127,6 +127,12 @@ export class PanelFlows {
     this.render()
   }
 
+  // Session task summaries and local conversations load independently. The
+  // reply link and its title can appear even when no pending questions changed.
+  refreshArchivedChats(): void {
+    if (this.summaries.some(item => item.source === 'chat')) this.render()
+  }
+
   forgetChat(conversationId: string): void {
     this.summaries = this.summaries.filter(item => item.conversationId !== conversationId)
     void safeSendMessage({ type: 'browserpilot:task-history', clear: true, conversationId })

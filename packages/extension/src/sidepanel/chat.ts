@@ -334,6 +334,7 @@ export class SidePanelChatController {
       }
     }
     this.renderHistorySelect()
+    this.flows.refreshArchivedChats()
   }
 
   private switchDraft(to: string | null): void {

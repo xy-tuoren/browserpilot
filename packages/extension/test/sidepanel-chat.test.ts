@@ -1,7 +1,9 @@
 import { Window } from 'happy-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as chatApi from '../src/sidepanel/api.js'
+import { PanelFlows } from '../src/sidepanel/flows.js'
 import {
+  STORAGE_CONVERSATIONS_KEY,
   extractAgentQuestions,
   formatAgentQuestionReply,
   readStoredConversations,
@@ -234,6 +236,29 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
     expect(list.textContent).toContain('Denied')
     expect(list.textContent).toContain('Allowed')
     expect(pending.children).toHaveLength(0)
+  })
+
+  it('restores the link in an expanded task when its conversation loads after the activity list', async () => {
+    document.body.insertAdjacentHTML('beforeend', '<div id="wf-history"></div>')
+    const panel = new PanelFlows()
+    const chat = new SidePanelChatController(panel)
+    panel.setActivities([], 0, [{
+      runId: 'chat-1', source: 'chat', action: 'ask', status: 'done',
+      conversationId: 'conversation-1', replyId: 'answer-1', startedAt: 10, finishedAt: 20,
+    }])
+    const summary = document.querySelector<HTMLDetailsElement>('.task-summary')!
+    summary.open = true
+    expect(summary.querySelector('.task-chat')).toBeNull()
+    localStorage.setItem(STORAGE_CONVERSATIONS_KEY, JSON.stringify({
+      activeConversationId: null,
+      conversations: [{ id: 'conversation-1', title: 'Archived', updatedAt: 20, messages: [
+        { id: 'question-1', role: 'user', text: 'Review inventory' },
+        { id: 'answer-1', instructionId: 'question-1', role: 'assistant', text: 'Done' },
+      ] }],
+    }))
+    await chat.restorePersistedConversations()
+    expect(summary.textContent).toContain('Review inventory')
+    expect(document.querySelector('.task-summary[open] .task-chat')).toBeTruthy()
   })
 
   it.each(['switch', 'return', 'delete'] as const)('routes a late permission acknowledgement after %s without reviving an active request', async (action) => {

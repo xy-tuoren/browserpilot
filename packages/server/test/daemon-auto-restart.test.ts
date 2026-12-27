@@ -201,6 +201,17 @@ describe('stale daemon auto-restart on setup and idle connectOrStart', () => {
     }
   })
 
+  it('distinguishes a restarted service from a browser that has not returned yet', async () => {
+    const result = await reconcileRunningDaemonForSetup(TEST_CFG, {
+      expectedVersion: '0.6.0',
+      deps: {
+        probe: async () => ({ ok: true, version: '0.5.8', clients: [{ clientId: 'old', attachedTabCount: 0 }] }),
+        restart: async () => ({ ok: true, version: '0.6.0', clients: [] }),
+      },
+    })
+    expect(result).toMatchObject({ status: 'restarted', clients: 0, reconnectPending: true })
+  })
+
   it('preserves the working extension when staging an incomplete update', async () => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'bp-stage-'))
     try {
@@ -227,7 +238,8 @@ describe('stale daemon auto-restart on setup and idle connectOrStart', () => {
       } finally { swap.mockRestore() }
       const installed = await syncExtensionToHome(bundled)
       expect(installed).toMatchObject({ synced: true, extensionId: preview.extensionId, version: BROWSERPILOT_VERSION })
-      expect(await fs.readFile(path.join(dest, 'background.js'))).toEqual(await fs.readFile(path.join(bundled, 'background.js')))
+      const expected = await fs.readFile(path.join(bundled, 'background.js'))
+      expect((await fs.readFile(path.join(dest, 'background.js'))).equals(expected)).toBe(true)
       expect((await fs.readdir(home)).sort()).toEqual(['broken', 'extension'])
     } finally { await fs.rm(home, { recursive: true, force: true }) }
   })

@@ -279,8 +279,10 @@ describe.skipIf(!chromeBin)('@browserpilot/core v1.6 Codegen & Interactive Trace
       await viewerTab.session.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
       await viewerTab.page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))')
     }
-    await resizeViewer(1360, 800)
+    // The new tab can still be on its initial blank document. Evaluate the
+    // animation frames only after the saved viewer has taken over the tab.
     await viewerTab.page.waitForLocator('#hdr-title')
+    await resizeViewer(1360, 800)
 
     // 1. Verify </script> payload did NOT execute XSS or corrupt the JSON blob!
     expect(await viewerTab.page.evaluate('globalThis.__traceXss')).toBeUndefined()

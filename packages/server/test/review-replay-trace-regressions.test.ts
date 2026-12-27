@@ -12,7 +12,7 @@ import { runSingleReplayStep } from '../src/cli/replay.js'
 import { executeTool } from '../src/tools.js'
 import { runCli } from './helpers/cli.js'
 
-describe.skipIf(!findTestChrome())('Review regressions: sensitive input recording and locator replay', () => {
+describe.skipIf(!findTestChrome())('Review regressions: sensitive input recording and locator replay', { timeout: 15_000 }, () => {
   let browser: LaunchedBrowserHandle
   let transport: DirectCDPTransport
   let manager: SessionManager

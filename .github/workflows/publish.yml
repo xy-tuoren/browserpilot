@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-26-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -66,7 +66,7 @@ jobs:
           pnpm version:check
           pnpm build
           pnpm typecheck
-          pnpm -r --workspace-concurrency=1 test --maxWorkers=2 --minWorkers=1
+          pnpm -r --workspace-concurrency=1 test --maxWorkers=${{ runner.os == 'Windows' && 1 || 2 }} --minWorkers=1
 
   publish:
     needs: verify

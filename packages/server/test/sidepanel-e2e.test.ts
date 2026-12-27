@@ -1279,6 +1279,7 @@ it.skipIf(!chrome)('edits suggestions without sending, targets a chosen tab once
       await panel.wait('document.querySelectorAll(".task-summary").length===3')
       expect(await panel.evaluate('document.querySelector("#wf-history").innerText')).toMatch(/history-test/)
       await panel.click('.task-summary[data-source="chat"] summary')
+      await panel.wait('!!document.querySelector(".task-summary[open] .task-chat:enabled")')
       await panel.click('.task-summary[open] .task-chat')
       await panel.wait('document.querySelector("#tab-chat.active") && document.querySelector("#chat-messages").innerText.includes("Check timing")')
     })

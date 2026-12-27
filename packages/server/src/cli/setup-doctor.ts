@@ -354,7 +354,7 @@ export type SetupDaemonReconcileResult =
   | { status: 'deferred'; reason: 'busy' | 'newer'; attachedTabCount: number; currentVersion: string; targetVersion: string; clients: number }
   | { status: 'up-to-date'; currentVersion: string; clients: number }
   | { status: 'would-restart'; previousVersion: string; targetVersion: string }
-  | { status: 'restarted'; previousVersion: string; currentVersion: string; clients: number }
+  | { status: 'restarted'; previousVersion: string; currentVersion: string; clients: number; reconnectPending?: true }
   | { status: 'restart-failed'; previousVersion: string; targetVersion: string; error: string }
 
 function deferredUpdate(health: DaemonHealthProbe, targetVersion: string) {
@@ -418,8 +418,10 @@ export async function reconcileRunningDaemonForSetup(
   const restart =
     options.deps?.restart ??
     (async (c: DaemonConfigFile, prevClients: number) => {
-      await DaemonClient.restartLocalDaemon(c, { previousClientCount: prevClients })
-      return await probeDaemonHealth(c)
+      // The freshly reloaded worker can hit the port while the service is
+      // restarting. Its first WebSocket retry runs after five seconds.
+      await DaemonClient.restartLocalDaemon(c, { previousClientCount: prevClients, reconnectTimeoutMs: 8_000 })
+      return await probe(c)
     })
 
   try {
@@ -432,6 +434,7 @@ export async function reconcileRunningDaemonForSetup(
       previousVersion: runningVersion,
       currentVersion: nextHealth.version,
       clients: nextHealth.clients?.length ?? 0,
+      ...(previousClients > 0 && !nextHealth.clients?.length && { reconnectPending: true as const }),
     }
   } catch (err) {
     return {
@@ -478,6 +481,14 @@ export async function runSetupCommand(flags: CliFlags): Promise<void> {
   const mcp = { mcpServers: { browserpilot: { command: process.execPath, args: [cliBin, 'mcp'] } } }
   const extension = extensionGuide(discovered, synced.extensionId, synced.extensionDir, flags, zh)
   const connected = 'clients' in daemonState && daemonState.clients > 0
+  const reconnectPending = daemonState.status === 'restarted' && daemonState.reconnectPending
+  if (reconnectPending) {
+    extension.instructions = (extension.channel === 'unpacked'
+      ? zh ? '请在 chrome://extensions 确认开发者模式和本地扩展保持启用。'
+        : 'Check that Developer mode and the unpacked extension are enabled in chrome://extensions. '
+      : '') + (zh ? '本地服务已更新，浏览器尚未重连。请检查原连接并运行 browserpilot doctor --check。'
+        : 'Service updated. Waiting for the browser to reconnect. Check the existing connection with browserpilot doctor --check.')
+  }
   const setupCommand = 'browserpilot setup' + (flags.unpacked ? ' --unpacked' : '') + (skipNative ? ' --no-native-host' : '')
   const nextStep = daemonState.status === 'deferred' ? updateGuidance(daemonState, zh, setupCommand)
     : daemonState.status === 'restart-failed' ? 'browserpilot daemon restart'
@@ -522,6 +533,7 @@ export async function runSetupCommand(flags: CliFlags): Promise<void> {
 
   if (daemonState.status === 'restart-failed') return
   if (dryRun || !connected) console.log(extension.instructions)
+  if (reconnectPending) return
   if (dryRun) console.log((zh ? '应用配置  ' : 'Apply changes  ') + nextStep)
   say('连接后打开侧栏，选择「快捷流 → 运行本地示例」核对 3 笔虚构订单，无需 Agent。',
     'Open the side panel and choose “Flows → Run local demo” to check 3 sample orders without an agent.')

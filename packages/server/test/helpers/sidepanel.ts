@@ -3,12 +3,26 @@ import fs from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { vi } from 'vitest'
+import { afterAll, beforeAll, vi } from 'vitest'
 import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../../scripts/test-chrome.js'
 import { BrowserCDP, poll } from '../../../extension/test/helpers/browser-cdp.js'
-import { BrowserPilotDaemon } from '../../src/index.js'
+import { BrowserPilotDaemon, computeChromeExtensionId } from '../../src/index.js'
 
 export const chrome = findTestChrome(true)
+
+// Compile once per file. Each case gets a fresh Chrome profile, service and
+// pairing. Credentials are written to that profile only, never to the bundle.
+let extension: string | undefined
+beforeAll(async () => {
+  if (!chrome) return
+  extension = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'bp-panel-build-')))
+  execFileSync(process.execPath, [path.resolve(import.meta.dirname, '../../../extension/build.mjs')], {
+    env: { ...process.env, BROWSERPILOT_OUT_DIR: extension, BROWSERPILOT_DAEMON_URL: '', BROWSERPILOT_AUTH_TOKEN: '' },
+  })
+}, 30_000)
+afterAll(async () => {
+  if (extension) await fs.rm(extension, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+})
 
 export async function attach(browser: BrowserCDP, targetId: string) {
   const { sessionId } = await browser.send<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true })
@@ -19,8 +33,16 @@ export async function attach(browser: BrowserCDP, targetId: string) {
     if (exceptionDetails) throw new Error(result.description || expression)
     return result.value
   }
-  const wait = async (expression: string) =>
-    poll(async () => await evaluate(expression) ? true : undefined, expression, 6_000)
+  const wait = async (expression: string, timeoutMs = 6_000) =>
+    poll(async () => {
+      try {
+        return await evaluate(expression) ? true : undefined
+      } catch (error) {
+        // A just-opened or reloaded view may exist before its JS context.
+        // Retry only the readiness check, never a click or other action.
+        if (!/Cannot find default execution context|Execution context was destroyed/.test(String(error))) throw error
+      }
+    }, expression, timeoutMs)
   const click = (selector: string) => evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()')
   const fill = (selector: string, value: string) => evaluate(`(() => {
     const field = document.querySelector(${JSON.stringify(selector)})
@@ -32,11 +54,15 @@ export async function attach(browser: BrowserCDP, targetId: string) {
 
 /** Chrome requires a user gesture. Use a click in our own test popup to open the real side panel.
  * Loading sidepanel.html in an ordinary tab would (correctly) be denied daemon access. */
-async function openPanel(browser: BrowserCDP, extensionId: string) {
+async function openPanel(browser: BrowserCDP, extensionId: string, pairing: { daemonUrl: string; authToken: string }) {
   const root = 'chrome-extension://' + extensionId
   const { targetId } = await browser.send<{ targetId: string }>('Target.createTarget', { url: root + '/popup.html' })
   const popup = await attach(browser, targetId)
-  await popup.wait('document.readyState === "complete" && !!chrome.sidePanel')
+  await popup.wait(`location.href === "${root}/popup.html" && document.readyState === "complete" && !!chrome.sidePanel`, 15_000)
+  const paired = await popup.evaluate(`chrome.runtime.sendMessage({
+    type: 'browserpilot:update-config', patch: ${JSON.stringify(pairing)}
+  }).then(r => r.ok)`)
+  if (!paired) throw new Error('Unable to pair the isolated test extension')
   const windowId = await popup.evaluate('chrome.windows.getCurrent().then(w => w.id)')
   await popup.evaluate(`document.addEventListener('click', (event) => {
     event.preventDefault()
@@ -117,14 +143,8 @@ export async function withPanel(check: (context: {
     await new Promise<void>((resolve) => site.listen(0, '127.0.0.1', resolve))
     const url = 'http://127.0.0.1:' + (site.address() as { port: number }).port + '/orders?section=private-query'
     const { host, port, token } = await daemon.start({ port: 0, persistRuntime: false })
-    const extension = path.join(root, 'unpacked')
+    if (!extension) throw new Error('Missing test extension')
     const profile = path.join(root, 'profile')
-    execFileSync(process.execPath, [path.resolve(import.meta.dirname, '../../../extension/build.mjs')], {
-      env: {
-        ...process.env, BROWSERPILOT_OUT_DIR: extension,
-        BROWSERPILOT_DAEMON_URL: 'ws://' + host + ':' + port + '/extension', BROWSERPILOT_AUTH_TOKEN: token,
-      },
-    })
     proc = spawnTestChrome(chrome, [
       '--disable-gpu', '--remote-debugging-port=0', '--window-size=1280,870',
       ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
@@ -135,11 +155,14 @@ export async function withPanel(check: (context: {
       return Number(text.split('\n')[0]) || undefined
     }, 'Chrome test profile')
     const browser = cdp = await BrowserCDP.connect(debugPort)
-    const extensionId = await poll(async () =>
-      daemon.createToolContext().listClients().find((client) => client.transport === 'extension-ws')?.extensionId, 'connected extension')
+    const extensionId = computeChromeExtensionId(extension)
+    await poll(async () => (await browser.targets()).find(t =>
+      t.type === 'service_worker' && t.url === `chrome-extension://${extensionId}/background.js`), 'extension worker')
     const target = await poll(async () => (await browser.targets()).find((t) => t.url === url), 'orders page')
     const page = await attach(browser, target.targetId)
-    const panel = await openPanel(browser, extensionId)
+    const panel = await openPanel(browser, extensionId, { daemonUrl: `ws://${host}:${port}/extension`, authToken: token })
+    await poll(async () => daemon.createToolContext().listClients()
+      .find(c => c.transport === 'extension-ws' && c.extensionId === extensionId), 'connected extension')
     await panel.wait('document.querySelector("#sp-status.on")')
     await check({
       browser, daemon, url, page, panel,

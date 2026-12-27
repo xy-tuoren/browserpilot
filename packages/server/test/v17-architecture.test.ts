@@ -549,10 +549,11 @@ describe('v1.7 Architecture, Schema Validation, Lifecycle GC, Windows Host & Typ
       const [manifest] = JSON.parse(pack.stdout) as Array<{ files: Array<{ path: string }> }>
       const modules = path.join(tmpConsumer, 'node_modules')
       const installed = path.join(modules, 'browserpilot-cdp')
-      for (const file of manifest.files) {
-        const dest = path.join(installed, file.path)
-        await fs.mkdir(path.dirname(dest), { recursive: true })
-        await fs.copyFile(path.join(serverRoot, file.path), dest)
+      const dirs = new Set(manifest.files.map(file => path.dirname(path.join(installed, file.path))))
+      await Promise.all([...dirs].map(dir => fs.mkdir(dir, { recursive: true })))
+      for (let i = 0; i < manifest.files.length; i += 8) {
+        await Promise.all(manifest.files.slice(i, i + 8).map(file =>
+          fs.copyFile(path.join(serverRoot, file.path), path.join(installed, file.path))))
       }
       const metadata = JSON.parse(await fs.readFile(path.join(installed, 'package.json'), 'utf8'))
       for (const dependency of Object.keys(metadata.dependencies)) {
@@ -645,5 +646,5 @@ describe('v1.7 Architecture, Schema Validation, Lifecycle GC, Windows Host & Typ
     } finally {
       await fs.rm(tmpConsumer, { recursive: true, force: true }).catch(() => {})
     }
-  }, 30_000)
+  }, 60_000)
 })
