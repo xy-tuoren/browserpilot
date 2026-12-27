@@ -6,7 +6,7 @@ import path from 'node:path'
 import { afterAll, beforeAll, vi } from 'vitest'
 import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../../scripts/test-chrome.js'
 import { BrowserCDP, poll } from '../../../extension/test/helpers/browser-cdp.js'
-import { BrowserPilotDaemon, computeChromeExtensionId } from '../../src/index.js'
+import { BROWSERPILOT_VERSION, BrowserPilotDaemon, computeChromeExtensionId } from '../../src/index.js'
 
 export const chrome = findTestChrome(true)
 
@@ -58,7 +58,14 @@ async function openPanel(browser: BrowserCDP, extensionId: string, pairing: { da
   const root = 'chrome-extension://' + extensionId
   const { targetId } = await browser.send<{ targetId: string }>('Target.createTarget', { url: root + '/popup.html' })
   const popup = await attach(browser, targetId)
-  await popup.wait(`location.href === "${root}/popup.html" && document.readyState === "complete" && !!chrome.sidePanel`, 15_000)
+  // An idle MV3 worker need not appear in Target.getTargets. The popup's read
+  // wakes it and verifies the running build before sending pairing credentials.
+  await popup.wait(`location.href === "${root}/popup.html" && document.readyState === "complete" &&
+    chrome.runtime?.id === "${extensionId}" && !!chrome.sidePanel &&
+    chrome.runtime.sendMessage({ type: 'browserpilot:get-state' }).then(
+      state => state?.extensionId === "${extensionId}" && state.version === "${BROWSERPILOT_VERSION}",
+      () => false
+    )`, 15_000)
   const paired = await popup.evaluate(`chrome.runtime.sendMessage({
     type: 'browserpilot:update-config', patch: ${JSON.stringify(pairing)}
   }).then(r => r.ok)`)
@@ -156,8 +163,6 @@ export async function withPanel(check: (context: {
     }, 'Chrome test profile')
     const browser = cdp = await BrowserCDP.connect(debugPort)
     const extensionId = computeChromeExtensionId(extension)
-    await poll(async () => (await browser.targets()).find(t =>
-      t.type === 'service_worker' && t.url === `chrome-extension://${extensionId}/background.js`), 'extension worker')
     const target = await poll(async () => (await browser.targets()).find((t) => t.url === url), 'orders page')
     const page = await attach(browser, target.targetId)
     const panel = await openPanel(browser, extensionId, { daemonUrl: `ws://${host}:${port}/extension`, authToken: token })
