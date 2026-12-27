@@ -412,6 +412,25 @@ export async function probeAndScrollPage(
   }
 }
 
+// Scroll events are delivered in a rendering step. Start the host-side settle
+// delay after the target document has had a chance to run its scroll handlers.
+// A background tab may suspend animation frames entirely.
+export const WAIT_FOR_SCROLL_PAINT = `function() {
+  const doc = this.ownerDocument;
+  const win = doc?.defaultView;
+  if (!this.isConnected || doc?.hidden || !win?.requestAnimationFrame) return;
+  return new Promise(resolve => {
+    let frame;
+    const finish = () => {
+      win.clearTimeout(timer);
+      win.cancelAnimationFrame(frame);
+      resolve();
+    };
+    const timer = win.setTimeout(finish, 180);
+    frame = win.requestAnimationFrame(() => { frame = win.requestAnimationFrame(finish); });
+  });
+}`
+
 export async function scrollPageUntilTarget(
   deps: {
     revealTarget: (target: string, settleMs: number) => Promise<boolean>

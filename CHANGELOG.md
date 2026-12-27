@@ -24,6 +24,7 @@ All notable changes to **BrowserPilot** (`browserpilot-cdp`) are documented in t
 
 ### Fixed
 - Search virtual lists with overlapping viewports by default. A miss reports whether scrolling reached an edge, stopped moving or hit the step limit.
+- After scrolling to a row, wait for a rendered element to survive the settling interval before returning. A stale snapshot reference still requires a fresh snapshot.
 - Accept named inputs in CLI shortcut files. Keep unbound parameters out of direct replay and batch execution. Validate native dates before replacing an existing value.
 - Defer service upgrades when a browser has attached tabs. Preserve newer services, stage the unpacked extension before replacing it, verify the restarted version and distinguish a pending browser reconnect from a new install.
 - Restrict setup and automatic reloads to the managed unpacked extension, and wait for its profiles to reconnect. Leave store installations, other unpacked directories and newer extensions alone.

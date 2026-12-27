@@ -25,6 +25,7 @@ import {
   readPageClipboard,
   resetBrowserPermissions,
   scrollPageUntilTarget,
+  WAIT_FOR_SCROLL_PAINT,
   setPageCookie,
   setPageViewport,
   setWebStorage,
@@ -783,11 +784,21 @@ export class PageController {
           if (!isSnapshotRefSyntax(sel) && !(await locator.isVisible())) return false
           const renderBudget = Math.max(400, Math.min(settleMs * 4, 1_500))
           try {
-            const match = await this.resolveElement(sel, renderBudget)
-            releaseResolvedElement(this.session, match)
-            await sleep(settleMs)
-            return await waitForCondition(() => locator.isVisible(), {
-              timeoutMs: renderBudget, intervalMs: 40, description: 'the revealed row to render',
+            return await waitForCondition(async () => {
+              const match = await this.resolveElement(sel, 0)
+              try {
+                await this.readElementProperty(match, WAIT_FOR_SCROLL_PAINT)
+                await sleep(settleMs)
+                // A replacement may match the selector but still be mid-render.
+                // Require one node to survive the whole interval before returning.
+                const connected = await this.readElementProperty<boolean>(match, 'function() { return this.isConnected }')
+                return connected && await locator.isVisible()
+              } finally {
+                releaseResolvedElement(this.session, match)
+              }
+            }, {
+              timeoutMs: renderBudget + settleMs, intervalMs: 40, description: 'the revealed row to render',
+              signal: this.session.takeoverSignal,
             })
           } catch (error) {
             if (error instanceof WaitTimeoutError) return false

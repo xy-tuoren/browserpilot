@@ -212,6 +212,44 @@ describe.skipIf(!chromeBin)('project review core regressions', () => {
     expect(await page.locator('button').innerText()).toBe('1')
   })
 
+  it('waits for the rendered row after a scroll handler queues work across paint frames', async () => {
+    await page.navigate(origin + '/blank', { waitUntil: 'load' })
+    await page.evaluate(`document.body.innerHTML = '<div id="list" style="height:120px;overflow:auto">' +
+      '<div style="height:480px"></div><button>Pin row</button></div>'
+      const list = document.getElementById('list')
+      list.addEventListener('scroll', () => requestAnimationFrame(() => requestAnimationFrame(() => {
+        const row = list.querySelector('button')
+        row.replaceWith(row.cloneNode(true))
+        setTimeout(() => {
+          const next = list.querySelector('button').cloneNode(true)
+          next.onclick = () => { document.body.dataset.saved = 'once' }
+          list.querySelector('button').replaceWith(next)
+          document.body.dataset.ready = 'yes'
+        }, 25)
+      })), { once: true })`)
+    const result = await page.scrollUntil('role=button[name="Pin row"]', { container: '#list', maxScrolls: 1, delayMs: 20 })
+    expect(result).toMatchObject({ found: true, attempts: 0 })
+    expect(await page.evaluate('document.body.dataset.ready')).toBe('yes')
+    const { refs } = await page.snapshotEngine.capture(session, { interactiveOnly: true })
+    const ref = Object.keys(refs).find(key => refs[key].name === 'Pin row')
+    expect(ref).toBeTruthy()
+    await page.click(ref!)
+    expect(await page.evaluate('document.body.dataset.saved')).toBe('once')
+  })
+
+  it('does not redirect an explicit scroll reference to a new row with the same name', async () => {
+    await page.navigate(origin + '/blank', { waitUntil: 'load' })
+    await page.evaluate(`document.body.innerHTML = '<div style="height:2000px"></div><button>Pin</button>'
+      window.addEventListener('scroll', () => {
+        const row = document.querySelector('button')
+        row.replaceWith(row.cloneNode(true))
+      }, { once: true })`)
+    const { refs } = await page.snapshotEngine.capture(session, { interactiveOnly: true })
+    const ref = Object.keys(refs).find(key => refs[key].name === 'Pin')
+    expect(ref).toBeTruthy()
+    await expect(page.scrollUntil(ref!, { maxScrolls: 1 })).rejects.toThrow(/stale|expired/i)
+  })
+
   it('gives receipts their own refs inside nested cross-origin frames without inflating interactive snapshots', async () => {
     await page.navigate(origin + '/nested-main', { waitUntil: 'load' })
     await page.waitForLocator('#outer >> #inner >> #target', { timeoutMs: 2900 })
