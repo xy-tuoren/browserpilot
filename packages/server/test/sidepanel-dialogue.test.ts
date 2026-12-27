@@ -7,7 +7,7 @@ import * as agentRegistry from '../src/agent/index.js'
 import { writeDaemonRuntimeInfo } from '../src/config.js'
 import { DaemonClient, executeTool, listShortcuts } from '../src/index.js'
 import { runCli } from './helpers/cli.js'
-import { chrome, clickCardButton, withPanel } from './helpers/sidepanel.js'
+import { chrome, clickCardButton, setPanelLanguage, withPanel } from './helpers/sidepanel.js'
 
 it.skipIf(!chrome)('keeps the real panel in connecting state until a live daemon acknowledges the current connection', async () => {
   const stub = new WebSocketServer({ host: '127.0.0.1', port: 0 })
@@ -18,6 +18,7 @@ it.skipIf(!chrome)('keeps the real panel in connecting state until a live daemon
   }])
   try {
     await withPanel(async ({ panel }) => {
+      await setPanelLanguage(panel, 'zh')
       await panel.wait('document.querySelector("#chat-agent").value==="local"')
       const port = (stub.address() as { port: number }).port
       await panel.evaluate(`(async () => {
@@ -54,6 +55,7 @@ it.skipIf(!chrome)('keeps the real panel in connecting state until a live daemon
 
 it.skipIf(!chrome)('explains an external check failure and returns to its tab without storing values or repeating the action', async () => {
   await withPanel(async ({ daemon, panel, page, url }) => {
+    await setPanelLanguage(panel, 'zh')
     const client = new DaemonClient(daemon.getConfig())
     const tabId = await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:get-active-tab-context"}).then(t=>t.tabId)') as number
     await panel.click('#tab-activity')
@@ -499,6 +501,7 @@ it.skipIf(!chrome).each(['choice', 'manual'])('distinguishes a page %s when savi
         ...agent, args: [path.join(import.meta.dirname, 'fixtures/panel-flow-agent.mjs'), url, '{{prompt}}'],
       })
       await panel.wait('document.querySelector("#chat-agent").value==="choice"')
+      await setPanelLanguage(panel, 'zh')
       const prompt = mode === 'manual' ? '手动核对清单范围' : '请核对清单范围'
       await panel.fill('#chat-input', prompt)
       await panel.click('#chat-send')
@@ -547,6 +550,7 @@ it.skipIf(!chrome)('keeps a verified flow and the action history together across
         return nodes.some(n => n.role?.value === 'group' && n.name?.value?.startsWith('BrowserPilot ·'))
       }
       await panel.wait('document.querySelector("#chat-agent").value==="phased"')
+      await setPanelLanguage(panel, 'zh')
       await page.evaluate('window.edits=0; document.getElementById("notes").oninput=()=>++window.edits')
       await panel.fill('#chat-input', '整理订单并核对结果')
       await panel.click('#chat-send')

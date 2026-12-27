@@ -54,6 +54,15 @@ async function openPanel(browser: BrowserCDP, extensionId: string) {
 
 type View = Awaited<ReturnType<typeof attach>>
 
+/** Set both the page controls and the side panel locale before testing localized text. */
+export async function setPanelLanguage(panel: View, language: 'zh' | 'en') {
+  const saved = await panel.evaluate(`chrome.runtime.sendMessage({
+    type: "browserpilot:update-config", patch: { language: ${JSON.stringify(language)} }
+  }).then(r => r.ok)`)
+  if (!saved) throw new Error('Test profile did not accept the language change')
+  await panel.wait(`document.documentElement.lang === "${language === 'zh' ? 'zh-CN' : 'en'}"`)
+}
+
 // Exercise the visible buttons inside the closed shadow root with real mouse input.
 export async function clickCardButton(browser: BrowserCDP, page: View, name: string) {
   const id = await poll(async () => {

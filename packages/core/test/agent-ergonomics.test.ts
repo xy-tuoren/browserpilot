@@ -89,7 +89,9 @@ describe('agent ergonomics unit checks', () => {
   })
 })
 
-describe.skipIf(!chromeBin)('agent ergonomics headless Chrome integration', () => {
+// Each scenario creates fresh renderers and exercises multiple navigations.
+// Keep the explicit fast-failure assertions independent of the suite deadline.
+describe.skipIf(!chromeBin)('agent ergonomics headless Chrome integration', { timeout: 15_000 }, () => {
   let chrome: ChildProcess | undefined
   let profile: string | undefined
   let server: http.Server | undefined

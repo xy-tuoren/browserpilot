@@ -66,4 +66,4 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
       - name: Run unit & real Chromium + MV3 Extension E2E tests
-        run: pnpm -r --workspace-concurrency=1 test
+        run: pnpm -r --workspace-concurrency=1 test --maxWorkers=2 --minWorkers=1
