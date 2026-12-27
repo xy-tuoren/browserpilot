@@ -28,6 +28,7 @@ import {
 } from './api.js'
 import {
   archivedPermission,
+  extractAgentQuestions,
   filterAgentsForPicker,
   isNearBottom,
   isQuestionTool,
@@ -47,7 +48,9 @@ import {
 } from './chat-utils.js'
 import { choose, confirmAction } from './components/PanelDialog.js'
 import { choosePage, type PageChoice } from './components/TabActions.js'
-import { taskTitle, updateAgentActions, type AgentTask } from './task-model.js'
+import { questionPage, rememberQuestion } from './question-context.js'
+import { ChatDrafts } from './chat-drafts.js'
+import { earlierActions, taskTitle, updateAgentActions, type AgentTask } from './task-model.js'
 import { renderChatMessages } from './components/ChatMessages.js'
 import { renderAttachmentChips, renderPermissionMenu, renderSlashPopover } from './components/ChatOverlays.js'
 import {
@@ -72,11 +75,13 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 export class SidePanelChatController {
   private lang: ExtensionLanguage = 'zh'
   private connected = false
+  private connecting = false
   private agents: DetectedAgentInfo[] = []
   private shortcuts: FlowPreview[] = []
   private selectedAgentId = lastAgentId()
   private conversations: PersistedConversation[] = []
   private currentConvId: string | null = null
+  private readonly drafts = new ChatDrafts()
   private sessionId: string | undefined
   private messages: ChatMessage[] = []
   private activeAbort: AbortController | null = null
@@ -119,13 +124,19 @@ export class SidePanelChatController {
     this.flows.archivedTitle = task => {
       const conversation = this.conversations.find(conv => conv.id === task.conversationId)
       const reply = conversation?.messages.findIndex(msg => msg.id === task.replyId) ?? -1
-      const prior = conversation?.messages[reply - 1]
+      const instructionId = conversation?.messages[reply]?.instructionId
+      const prior = instructionId ? conversation?.messages.find(msg => msg.id === instructionId) : conversation?.messages[reply - 1]
       return prior?.role === 'user' ? taskTitle(prior.text, this.lang) : undefined
     }
     this.flows.openChat = task => {
       if (this.activeRunId && this.activeRunId !== task.runId) return
       if (this.currentConvId !== task.conversationId) this.switchConversation(task.conversationId)
       $('tab-chat')?.click()
+      if (this.messages.at(-1)?.id === task.replyId) {
+        $('chat-pending')?.querySelector<HTMLButtonElement>('.chat-q-resume')?.click()
+        const title = $('chat-pending')?.querySelector<HTMLElement>('.chat-q-prompt')
+        title?.focus({ preventScroll: true })
+      }
       const list = $('chat-messages')
       const reply = list?.querySelector<HTMLElement>('[data-msg-id="' + task.replyId + '"]')
       if (reply) reply.scrollIntoView({ block: 'nearest' })
@@ -279,7 +290,7 @@ export class SidePanelChatController {
 
     const input = $<HTMLTextAreaElement>('chat-input')
     input?.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault()
         if (!this.activeRunId) void this.sendFromInput()
       }
@@ -290,6 +301,7 @@ export class SidePanelChatController {
         this.draftIssue = undefined
         this.renderControls()
       }
+      this.syncSendState()
       syncTextareaHeight(input)
       this.updateSlashPopover(input.value)
     })
@@ -324,14 +336,35 @@ export class SidePanelChatController {
     this.renderHistorySelect()
   }
 
-  startNewConversation(): void {
+  private switchDraft(to: string | null): void {
+    const input = $<HTMLTextAreaElement>('chat-input')
+    if (!input || to === this.currentConvId) return
+    const draft = this.drafts.switch(this.currentConvId, to, {
+      text: this.inspection?.draft ?? input.value,
+      page: this.inspection?.previous ?? this.pageChoice,
+      createShortcut: this.creatingShortcut,
+    })
     this.endInspection()
-    this.creatingShortcut = false
+    this.pageChoice = draft.page
+    this.creatingShortcut = draft.createShortcut
+    this.attachPageErrors = false
+    this.agentRequested = false
     this.draftIssue = undefined
+    this.updateSlashPopover('')
+    input.value = draft.text
+    syncTextareaHeight(input)
+    void this.refreshActiveTabBadge()
+  }
+
+  startNewConversation(): void {
     this.stopCurrentRun()
+    this.switchDraft(null)
+    this.endInspection()
+    this.draftIssue = undefined
     this.currentConvId = null
     this.sessionId = undefined
     this.messages = []
+    this.renderControls()
     this.renderMessages()
     this.renderHistorySelect()
     void writeStoredConversations({ activeConversationId: null, conversations: this.conversations })
@@ -355,12 +388,15 @@ export class SidePanelChatController {
       if (this.conversations.length > 0) {
         this.loadConversationIntoView(this.conversations[0])
       } else {
+        this.switchDraft(null)
         this.currentConvId = null
         this.sessionId = undefined
         this.messages = []
+        this.renderControls()
         this.renderMessages()
       }
     }
+    this.drafts.forget(convId)
     this.renderHistorySelect()
     void writeStoredConversations({
       activeConversationId: this.currentConvId,
@@ -369,8 +405,8 @@ export class SidePanelChatController {
   }
 
   private loadConversationIntoView(conv: PersistedConversation): void {
+    this.switchDraft(conv.id)
     this.endInspection()
-    this.creatingShortcut = false
     this.currentConvId = conv.id
     // History and CLI discovery load independently. Remember the intended agent
     // even when its executable has not yet been resolved.
@@ -382,6 +418,9 @@ export class SidePanelChatController {
     this.renderControls()
     this.messages = conv.messages.map((m) => ({
       ...m,
+      // An archived prompt without a verified target can still be edited as a
+      // draft. It must not silently continue on whichever tab happens to be open.
+      ...(m.role === 'assistant' && { questionContext: m.questionContext ?? null }),
       thinking: m.thinking ?? '',
       tools: (m.tools ?? []).map((t) => ({ ...t })),
       permissions: (m.permissions ?? []).map(archivedPermission),
@@ -411,7 +450,7 @@ export class SidePanelChatController {
     else this.conversations.unshift(entry)
     this.conversations.sort((a, b) => b.updatedAt - a.updatedAt)
     if (this.conversations.length > MAX_CONVERSATIONS) {
-      this.conversations.length = MAX_CONVERSATIONS
+      for (const old of this.conversations.splice(MAX_CONVERSATIONS)) this.drafts.forget(old.id)
     }
     this.renderHistorySelect()
     void writeStoredConversations({
@@ -421,7 +460,22 @@ export class SidePanelChatController {
   }
 
   private renderHistorySelect(): void {
-    $('chat-section')?.classList.toggle('offline-welcome', !this.connected && !this.messages.length && !this.conversations.length)
+    // The transcript survives a worker restart and clearing "Recent tasks".
+    // Only a chat's latest unanswered turn can have a live reply button.
+    const pending = this.conversations.flatMap(conv => {
+      const msg = conv.messages.at(-1)
+      const context = msg?.questionContext
+      if (!context || msg?.role !== 'assistant' || msg.streaming || msg.error || msg.interrupted || msg.cancelled) return []
+      const prompt = extractAgentQuestions(msg)
+      if (!prompt) return []
+      const instruction = conv.messages.find(m => m.id === msg.instructionId && m.role === 'user')
+      return [{
+        runId: context.runId, conversationId: conv.id, replyId: msg.id, agent: msg.agentName,
+        title: taskTitle(instruction?.text ?? '', this.lang), questions: prompt.questions.length,
+      }]
+    })
+    this.flows.setPendingReplies(pending)
+    $('chat-section')?.classList.toggle('offline-welcome', !this.connected && !this.connecting && !this.messages.length && !this.conversations.length)
     const row = $('chat-history-row')
     const sel = $<HTMLSelectElement>('chat-history')
     const delBtn = $('chat-del-conv')
@@ -451,7 +505,8 @@ export class SidePanelChatController {
       opt.value = conv.id
       opt.textContent = `${conv.title} (${conv.messages.length})`
       opt.dataset.label = conv.title
-      opt.dataset.badge = String(conv.messages.length)
+      opt.dataset.badge = pending.some(reply => reply.conversationId === conv.id)
+        ? this.lang === 'zh' ? '待回答' : 'Reply' : String(conv.messages.length)
       if (conv.id === this.currentConvId) opt.selected = true
       sel.appendChild(opt)
     }
@@ -465,13 +520,14 @@ export class SidePanelChatController {
     }
   }
 
-  onStateChanged(lang: ExtensionLanguage, connected: boolean, issues?: PageIssuesSummary): void {
+  onStateChanged(lang: ExtensionLanguage, connected: boolean, issues?: PageIssuesSummary, connecting = false): void {
     this.flows.setLanguage(lang)
     const langChanged = this.lang !== lang
-    const connectionChanged = this.connected !== connected
+    const connectionChanged = this.connected !== connected || this.connecting !== connecting
     const reconnected = connectionChanged && connected
     this.lang = lang
     this.connected = connected
+    this.connecting = connecting
     if (connectionChanged && !connected) {
       this.agentRequest++
       this.shortcutRequest++
@@ -555,6 +611,7 @@ export class SidePanelChatController {
     const input = $<HTMLTextAreaElement>('chat-input')
     if (!input || this.activeRunId) return
     const original = input.value
+    const messages = this.messages
     if (original.trim() && original !== prompt) {
       const zh = this.lang === 'zh'
       const action = await choose(zh ? '输入框已有草稿' : 'You have an unsent draft',
@@ -562,7 +619,7 @@ export class SidePanelChatController {
           { id: 'append', label: zh ? '追加到草稿' : 'Append to draft' },
           { id: 'replace', label: zh ? '替换为新指令' : 'Replace draft' },
         ], { description: prompt, className: 'draft-choice' })
-      if (!action || input.value !== original || this.activeRunId) {
+      if (!action || messages !== this.messages || input.value !== original || this.activeRunId) {
         input.focus()
         return
       }
@@ -583,6 +640,7 @@ export class SidePanelChatController {
     const input = $<HTMLTextAreaElement>('chat-input')
     if (!input) return
     input.value = prompt
+    this.syncSendState()
     this.updateSlashPopover('')
     if (!this.activeRunId) void this.sendFromInput()
   }
@@ -737,7 +795,7 @@ export class SidePanelChatController {
     if (!this.agents.length) {
       const opt = document.createElement('option')
       opt.value = ''
-      opt.textContent = !this.connected ? t.statusOffline : this.agentStatus === 'loading' ? '…'
+      opt.textContent = this.connecting ? t.statusConnecting : !this.connected ? t.statusOffline : this.agentStatus === 'loading' ? '…'
         : this.agentStatus === 'failed' ? 'Agent' : t.chatNotInstalled
       sel.appendChild(opt)
       syncCustomSelect(sel)
@@ -766,6 +824,14 @@ export class SidePanelChatController {
       sel.appendChild(opt)
     }
     syncCustomSelect(sel)
+  }
+
+  private syncSendState(): void {
+    const button = $<HTMLButtonElement>('chat-send')
+    if (!button) return
+    // A running conversation uses the same control for Stop, even with an empty draft.
+    const blank = !$<HTMLTextAreaElement>('chat-input')?.value.trim()
+    button.disabled = !this.activeRunId && (blank || !this.connected || this.flows.busy)
   }
 
   private renderControls(): void {
@@ -862,7 +928,7 @@ export class SidePanelChatController {
 
     const sendBtn = $<HTMLButtonElement>('chat-send')
     if (sendBtn) {
-      sendBtn.disabled = (!this.connected || this.flows.busy) && !this.activeRunId
+      this.syncSendState()
       const label = this.activeRunId ? t.chatStop : this.flows.busy ? t.wfRunning : t.chatSend
       setButtonLabel(sendBtn, label)
       sendBtn.title = label
@@ -892,7 +958,9 @@ export class SidePanelChatController {
 
     const input = $<HTMLTextAreaElement>('chat-input')
     if (input) {
-      input.placeholder = !this.connected
+      input.placeholder = this.connecting
+        ? zh ? '可以先写任务，连接后再发送' : 'Draft a task while connecting'
+        : !this.connected
         ? this.lang === 'zh' ? '重连后即可发送' : 'Reconnect to send'
         : this.agentStatus === 'missing' || this.agentStatus === 'failed'
           ? this.lang === 'zh' ? '输入 / 运行快捷流，或先设置 Agent' : 'Type / for flows or set up an agent'
@@ -903,7 +971,7 @@ export class SidePanelChatController {
 
     const banner = $('chat-banner')
     if (banner) {
-      banner.classList.toggle('is-help', this.connected)
+      banner.classList.toggle('is-help', this.connected || this.connecting)
       if (this.draftIssue && this.connected) {
         banner.style.display = ''
         banner.textContent = this.draftIssue === 'page' ? t.wfTargetMissing
@@ -913,7 +981,9 @@ export class SidePanelChatController {
         banner.textContent = ''
       } else if (!this.connected) {
         banner.style.display = ''
-        banner.textContent = t.chatOfflineHint
+        banner.textContent = this.connecting
+          ? zh ? '正在连接本地服务，草稿已保留。' : 'Connecting to BrowserPilot. Your draft is safe.'
+          : t.chatOfflineHint
       } else if (this.agentStatus === 'missing' || this.agentStatus === 'failed') {
         banner.style.display = ''
         banner.textContent = this.agentStatus === 'failed' ? t.chatAgentsFailed : this.agentRequested
@@ -941,6 +1011,7 @@ export class SidePanelChatController {
         const inp = $<HTMLTextAreaElement>('chat-input')
         if (inp) {
           inp.value = ''
+          this.syncSendState()
           syncTextareaHeight(inp)
         }
         void this.runShortcutInline(name)
@@ -961,6 +1032,7 @@ export class SidePanelChatController {
       tools: [],
       permissions: [],
     }
+    if (this.currentConvId) this.drafts.forget(this.currentConvId)
     this.messages.push(userMsg)
     this.renderMessages({ forceScroll: true })
 
@@ -1082,19 +1154,29 @@ export class SidePanelChatController {
     this.renderControls()
   }
 
-  private async sendFromInput(): Promise<void> {
+  private async sendFromInput(answer?: { message: ChatMessage; text: string; titles: string[]; values: string[] }): Promise<void> {
     const input = $<HTMLTextAreaElement>('chat-input')
-    const raw = input?.value.trim() || ''
+    const raw = answer ? answer.text.trim() : input?.value.trim() || ''
+    const ensureCanAnswer = () => {
+      if (!answer) return
+      if (this.inspection || this.creatingShortcut) {
+        throw new Error(this.lang === 'zh' ? '请先退出快捷流编辑或排查，再回答。' : 'Exit flow setup or inspection before replying.')
+      }
+      if (!this.connected || this.activeRunId || this.flows.busy || answer.message !== this.messages.at(-1)) {
+        throw new Error(this.lang === 'zh' ? '当前对话暂时无法接收回答，请稍后再试。' : 'This conversation cannot receive your reply right now.')
+      }
+    }
+    ensureCanAnswer()
     if (!raw || !this.connected || this.activeRunId || this.flows.busy) return
     const requestMessages = this.messages
     const request = this.agentRequest
-    this.draftIssue = undefined
+    if (!answer) this.draftIssue = undefined
     const stillCurrent = () => this.connected && this.agentRequest === request && this.messages === requestMessages &&
-      !this.activeRunId && !this.flows.busy && raw === input?.value.trim()
-    this.updateSlashPopover('')
+      !this.activeRunId && !this.flows.busy && (answer ? this.messages.at(-1) === answer.message : raw === input?.value.trim())
+    if (!answer) this.updateSlashPopover('')
 
     // A saved flow is independent of CLI discovery, even on the first keystroke.
-    if (!this.inspection && raw.startsWith('/') && !raw.includes(' ')) {
+    if (!answer && !this.inspection && raw.startsWith('/') && !raw.includes(' ')) {
       if (this.loading) {
         await this.loading.shortcuts
         if (!stillCurrent()) return
@@ -1108,6 +1190,7 @@ export class SidePanelChatController {
         this.updateSlashPopover('')
         if (input) {
           input.value = ''
+          this.syncSendState()
           syncTextareaHeight(input)
         }
         await this.runShortcutInline(scName)
@@ -1127,24 +1210,36 @@ export class SidePanelChatController {
     if (this.agentStatus === 'failed' || this.agentStatus === 'missing') {
       this.agentRequested = true
       this.renderControls()
+      if (answer) throw new Error(this.lang === 'zh' ? '原 Agent 不可用，回答未发送。' : 'The original agent is unavailable. Answer not sent.')
       return
     }
     const reviewed = this.activeTabCtx
     const choice = this.pageChoice
-    await this.refreshActiveTabBadge()
+    const context = answer?.message.questionContext
+    const replyTab = context !== undefined ? await questionPage(context, this.lang === 'zh') : undefined
+    if (!replyTab) await this.refreshActiveTabBadge()
+    ensureCanAnswer()
     if (!stillCurrent() || choice !== this.pageChoice) return
-    const rawTab = this.activeTabCtx
-    if (rawTab?.tabId === undefined || (reviewed && (rawTab.tabId !== reviewed.tabId || rawTab.url !== reviewed.url))) {
+    if (context && context.agentId !== this.selectedAgentId) {
+      throw new Error(this.lang === 'zh' ? `请切回 ${context.agentId} 再回答。` : `Switch back to ${context.agentId} to reply.`)
+    }
+    if (context && context.permissionMode !== this.permissionMode) {
+      throw new Error(this.lang === 'zh' ? '权限已改变。请切回原权限或将回答放入草稿。'
+        : 'Permissions changed. Restore the previous mode or edit your answer in the composer.')
+    }
+    const rawTab = replyTab ?? this.activeTabCtx
+    if (rawTab?.tabId === undefined || (!replyTab && reviewed && (rawTab.tabId !== reviewed.tabId || rawTab.url !== reviewed.url))) {
       this.draftIssue = 'page'
       this.renderControls()
       return
     }
-    if (input) {
+    if (!answer && input) {
       input.value = ''
       syncTextareaHeight(input)
     }
-    const pinnedKey = this.getEffectivePinnedKey(rawTab)
-    const activeTab: AgentActiveTabContext = this.includePageContext
+    const pinnedKey = !answer && this.getEffectivePinnedKey(rawTab)
+    const includePageContext = this.includePageContext && context?.includePageContext !== false
+    const activeTab: AgentActiveTabContext = includePageContext
       ? {
           tabId: rawTab.tabId,
           title: rawTab.title,
@@ -1155,7 +1250,7 @@ export class SidePanelChatController {
         }
       : { tabId: rawTab.tabId }
 
-    const diagBlock = this.buildDiagnosticsAttachment()
+    const diagBlock = answer ? '' : this.buildDiagnosticsAttachment()
     if (diagBlock) {
       this.attachPageErrors = false
     }
@@ -1166,9 +1261,9 @@ export class SidePanelChatController {
     const inspectedPage = inspection?.checkedPage ?? inspection?.target
     const permissionMode = inspection ? 'browser-only' : this.permissionMode
     const selectedAgentId = this.selectedAgentId
-    const sessionId = inspection ? undefined : this.sessionId
-    const createShortcut = this.creatingShortcut
-    this.creatingShortcut = false
+    const sessionId = inspection ? undefined : context ? context.sessionId : this.sessionId
+    const createShortcut = !answer && this.creatingShortcut
+    if (!answer) this.creatingShortcut = false
     const runId = `sp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
     const abort = new AbortController()
     this.activeRunId = runId
@@ -1177,16 +1272,20 @@ export class SidePanelChatController {
     const userMsg: ChatMessage = {
       id: `u_${Date.now()}`,
       role: 'user',
-      text: raw,
+      // The adapter needs the original option indices. History uses the labels reviewed by the user.
+      text: answer ? answer.values.map(value => value.replace(/[\r\n]+/g, ' ')).join('\n') : raw,
+      ...(answer && { answerTitles: answer.titles }),
       thinking: '',
       tools: [],
       permissions: [],
     }
+    if (this.currentConvId) this.drafts.forget(this.currentConvId)
     this.messages.push(userMsg)
     this.renderMessages({ forceScroll: true })
 
     const assistantMsg: ChatMessage = {
       id: `a_${Date.now() + 1}`,
+      instructionId: answer?.message.instructionId ?? userMsg.id,
       role: 'assistant',
       text: '',
       thinking: '',
@@ -1200,13 +1299,15 @@ export class SidePanelChatController {
     this.renderControls()
     this.renderMessages({ forceScroll: true })
     this.persistCurrentConversation()
+    const original = this.messages.find(message => message.id === assistantMsg.instructionId)
     const task: AgentTask = {
-      runId, agent: agent?.name, startedAt: Date.now(), title: taskTitle(raw, this.lang),
+      runId, previousRunId: context?.runId, agent: agent?.name, startedAt: Date.now(), title: taskTitle(original?.text ?? '', this.lang),
       tabId: rawTab.tabId, host: hostOf(rawTab.url),
       conversationId: this.currentConvId!, replyId: assistantMsg.id, status: 'running', actions: [],
+      ...(answer && { earlier: earlierActions(this.messages, answer.message) }),
     }
     const previous = this.flows.agentHistory.find(t => t.conversationId === task.conversationId)
-    if (previous?.status === 'choice') {
+    if (previous?.status === 'choice' && !task.previousRunId) {
       previous.status = 'done'
       this.flows.updateAgent(previous)
     }
@@ -1216,12 +1317,13 @@ export class SidePanelChatController {
     try {
       const connection = await getDaemonConnection()
       if (this.activeRunId !== runId || abort.signal.aborted) return
+      if (context && connection?.clientId !== context.clientId) throw new Error(MESSAGES[this.lang].wfTargetMissing)
       if (inspectedPage && (connection?.clientId !== inspectedPage.clientId || rawTab.tabId !== inspectedPage.tabId || !inspectedPage.pageDigest)) {
         throw new Error(MESSAGES[this.lang].wfTargetMissing)
       }
       task.clientId = connection?.clientId
-      const latestShortcut = !inspectedPage
-        ? [...this.messages].reverse().find((m) => m.role === 'assistant' && m.shortcut)?.shortcut
+      const latestShortcut = !inspectedPage && !answer
+        ? [...this.messages].reverse().find((m) => m.role === 'assistant' && m.shortcut && !m.tools.some(isQuestionTool))?.shortcut
         : undefined
       const previousShortcutSteps =
         latestShortcut && 'steps' in latestShortcut && latestShortcut.steps.length
@@ -1238,7 +1340,9 @@ export class SidePanelChatController {
           sessionId,
           runId,
           activeTab,
-          includePageContext: this.includePageContext,
+          includePageContext,
+          ...(context && { replyPageDigest: context.pageDigest }),
+          ...(context && answer?.message.shortcut && { replyRunId: context.runId }),
           permissionMode,
           allowLocalTools: permissionMode !== 'browser-only',
         },
@@ -1259,6 +1363,11 @@ export class SidePanelChatController {
         abort.signal,
         this.lang,
       )
+      if (!abort.signal.aborted && extractAgentQuestions(assistantMsg)) {
+        assistantMsg.questionContext = inspection || !agent?.supportsResume ? null : await rememberQuestion(connection, rawTab.tabId, {
+          runId, agentId: selectedAgentId, permissionMode, includePageContext, sessionId: this.sessionId,
+        }).catch(() => null)
+      }
     } catch (err) {
       if (!abort.signal.aborted) {
         assistantMsg.error = err instanceof Error ? err.message : String(err)
@@ -1269,10 +1378,10 @@ export class SidePanelChatController {
       if (this.activeRunId === runId) {
         this.activeRunId = null
         this.endInspection()
-        if (typeof this.pageChoice === 'object') this.pageChoice = 'follow'
+        if (!answer && typeof this.pageChoice === 'object') this.pageChoice = 'follow'
         task.finishedAt = Date.now()
         task.status = uncertain ? 'unknown' : assistantMsg.cancelled ? 'stopped'
-          : assistantMsg.error || assistantMsg.interrupted ? 'failed' : assistantMsg.tools.some(isQuestionTool) ? 'choice' : 'done'
+          : assistantMsg.error || assistantMsg.interrupted ? 'failed' : extractAgentQuestions(assistantMsg) ? 'choice' : 'done'
         if (inspection && task.status === 'done') offerRepair(this.flows, inspection, assistantMsg)
         if (assistantMsg.shortcut && 'steps' in assistantMsg.shortcut && task.title === taskTitle('', this.lang)) {
           task.title = suggestShortcut(assistantMsg.shortcut.steps, this.lang, []).title
@@ -1436,6 +1545,7 @@ export class SidePanelChatController {
       messages: this.messages,
       panel: this.flows,
       connected: this.connected,
+      connecting: this.connecting,
       busy: Boolean(this.activeRunId || this.flows.busy),
       agentStatus: this.agentStatus,
       pageHost: this.includePageContext ? hostOf(this.activeTabCtx?.url) : '',
@@ -1445,13 +1555,16 @@ export class SidePanelChatController {
       inspectingFlow: this.inspection?.run.flow.name,
       onFlowExample: (prompt) => void this.insertSuggestion(prompt),
       onQuickPrompt: (prompt) => void this.insertSuggestion(prompt),
-      onAnswerQuestion: (answer) => this.sendPromptText(answer),
+      onAnswerQuestion: (message, text, titles, values) => this.sendFromInput({ message, text, titles, values }),
+      questionDraft: replyId => this.drafts.answer(this.currentConvId, replyId),
+      onEditAnswer: text => void this.insertSuggestion(text),
       onResolvePermission: (msg, perm, option) => void this.resolvePermission(msg, perm, option),
       shortcutNames: this.shortcuts.map(s => s.name),
       onViewShortcuts: () => this.flows.back(),
       onSaveShortcut: async (msg, name, description, steps) => {
         try {
-          const result = await daemonFetchJson<{ ok: boolean; name: string }>('/api/shortcuts/from-chat', {
+          const route = '/api/shortcuts/from-chat' + (steps.some(step => step.datePreset) ? '/dated' : '')
+          const result = await daemonFetchJson<{ ok: boolean; name: string }>(route, {
             method: 'POST', body: { name, description, steps },
           })
           if (!result.ok || result.name !== name) throw new Error(MESSAGES[this.lang].wfUnknown)

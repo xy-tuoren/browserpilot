@@ -1,5 +1,6 @@
 import {
   isWorkflowAssertion,
+  shortcutInputNames,
   type ActivityLogEntry,
   type AgentActiveTabContext,
   type ExtensionLanguage,
@@ -11,7 +12,7 @@ import { MESSAGES } from '../i18n.js'
 import { DaemonHttpError, daemonFetchJson, getActiveTabContext, getChosenPage, getDaemonConnection, runPanelShortcut, safeSendMessage, type PanelRunMode } from './api.js'
 import { demoOpenError, openDemo } from './demo.js'
 import { askFlowInputs } from './components/FlowInputs.js'
-import type { AgentTask } from './task-model.js'
+import type { AgentTask, PendingReply } from './task-model.js'
 import { renderFlows } from './components/FlowView.js'
 import { runMessage, runStatus } from './flow-copy.js'
 import {
@@ -27,6 +28,7 @@ export class PanelFlows {
   current?: PanelRun
   agentTask?: AgentTask
   agentHistory: AgentTask[] = []
+  pendingReplies: PendingReply[] = []
   activities: ActivityLogEntry[] = []
   summaries: TaskSummary[] = []
   approvals: PageApproval[] = []
@@ -101,6 +103,10 @@ export class PanelFlows {
 
   updateAgent(task: AgentTask): void {
     if (!task.finishedAt && this.agentTask !== task) {
+      if (task.previousRunId) {
+        this.agentHistory = this.agentHistory.filter(t => t.runId !== task.previousRunId)
+        this.summaries = this.summaries.filter(t => t.runId !== task.previousRunId)
+      }
       this.current = undefined
       this.unread = false
       this.agentTask = task
@@ -115,7 +121,7 @@ export class PanelFlows {
           action: 'chat',
           status: status === 'approval' || status === 'running' ? 'unknown' : status,
         }
-        void safeSendMessage({ type: 'browserpilot:task-history', task: summary })
+        void safeSendMessage({ type: 'browserpilot:task-history', task: summary, replaceId: task.previousRunId })
       }
     }
     this.render()
@@ -134,8 +140,14 @@ export class PanelFlows {
 
   get runningAgent() { return this.agentRunning }
 
+  setPendingReplies(replies: PendingReply[]): void {
+    if (JSON.stringify(replies) === JSON.stringify(this.pendingReplies)) return
+    this.pendingReplies = replies
+    this.render()
+  }
+
   get hasTask() {
-    return this.busy || this.agentRunning || this.unread || this.agentTask?.status === 'choice' ||
+    return this.busy || this.agentRunning || this.unread || this.pendingReplies.length > 0 || this.agentTask?.status === 'choice' ||
       this.approvals.length > 0 || this.summaries.some(s => s.status === 'running')
   }
 
@@ -445,7 +457,8 @@ export class PanelFlows {
       } else {
         flow = requested
       }
-      const names = Array.from(new Set(flow.steps.flatMap(step => step.inputName ? [step.inputName] : [])))
+      const relevant = mode.kind === 'recheck' ? flow.steps.slice(mode.index, mode.index + 1) : flow.steps
+      const names = shortcutInputNames(relevant)
       const chosen = expected && 'tab' in expected && expected.fixed ? expected.tab : undefined
       const origin = expected && 'tab' in expected ? originOf(expected.tab?.url) : expected?.origin
       const start = flow.steps[0]?.expectedOrigin
@@ -456,7 +469,7 @@ export class PanelFlows {
       const sites = flowOrigins(flow)
       const crossesSite = mode.kind !== 'recheck' && sites.some(site => site !== origin)
       const inputs = names.length || crossesSite || chosen
-        ? await askFlowInputs(flow, names, this.lang, mode.kind === 'recheck', crossesSite ? sites : [], chosen ? origin : undefined)
+        ? await askFlowInputs({ ...flow, steps: relevant }, names, this.lang, mode.kind === 'recheck', crossesSite ? sites : [], chosen ? origin : undefined)
         : undefined
       if (inputs === null) throw new DOMException(this.lang === 'zh' ? '已取消，未执行操作。' : 'Cancelled before running.', 'AbortError')
       const [conn, tab] = await Promise.all([getDaemonConnection(), getActiveTabContext()])

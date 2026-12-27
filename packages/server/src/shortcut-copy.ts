@@ -17,7 +17,7 @@ async function repairStep(steps: ReplayFlowStep[], raw: unknown, context: ToolRu
     throw new HttpRequestError(400, 'Choose a browser, tab and step.')
   }
   const step = steps[index]
-  if (!step || !['click', 'dblclick', 'assert_visible', 'assert_text'].includes(step.action) ||
+  if (!step || !['click', 'dblclick', 'assert_visible', 'assert_text', 'assert_text_exact'].includes(step.action) ||
       shortcutStepIssue({ action: step.action, target: selector }) || /(?:^|>>)\s*(?:pinned|globalThis\.)/i.test(selector)) {
     throw new HttpRequestError(400, 'Use a stable locator for a click or visible/text check.')
   }
@@ -47,11 +47,12 @@ async function repairStep(steps: ReplayFlowStep[], raw: unknown, context: ToolRu
 }
 
 export async function copyShortcut(body: Record<string, unknown>, context: ToolRuntimeContext) {
-  const { name, revision, newName, description, fromCurrentPage, askForValues, repair } = body
+  const { name, revision, newName, description, fromCurrentPage, askForValues, dateFields, repair } = body
   if (typeof name !== 'string' || !/^[a-z0-9_-]+$/.test(name) || !isChatCommandName(newName) ||
       typeof description !== 'string' || !description.trim() || description.length > 64 ||
       typeof revision !== 'string' || (askForValues !== undefined && typeof askForValues !== 'boolean') ||
-      (fromCurrentPage !== undefined && typeof fromCurrentPage !== 'boolean')) {
+      (fromCurrentPage !== undefined && typeof fromCurrentPage !== 'boolean') ||
+      (dateFields !== undefined && !Array.isArray(dateFields))) {
     throw new HttpRequestError(400, 'Invalid shortcut copy request.')
   }
   const readOrigin = async () => {
@@ -65,7 +66,7 @@ export async function copyShortcut(body: Record<string, unknown>, context: ToolR
   try {
     const steps = original.map(step => ({ ...step }))
     if (repair !== undefined) await repairStep(steps, repair, context)
-    const template = reusableShortcut(steps, { fromCurrentPage, askForValues })
+    const template = reusableShortcut(steps, { fromCurrentPage, askForValues, dateFields })
     await readOrigin()
     return await saveShortcut({ name: newName, description, steps: template, createOnly: true })
   } catch (error) {

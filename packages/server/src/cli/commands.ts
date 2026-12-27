@@ -2,7 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { DaemonClient } from '../client.js'
 import { getBrowserPilotHomeDir } from '../config.js'
-import { parseWorkflowPayload } from '../workflow.js'
+import { parseWorkflowPayload, validateShortcutTemplate } from '@browserpilot/protocol'
 import { parseRect, printToolOutput as printText, type CliFlags } from './args.js'
 import { printDirectResult, printObservation } from './output.js'
 import { runBatchCommand, runWaitCommand } from './control.js'
@@ -251,10 +251,12 @@ export async function runDirectToolShortcutCommand(
     }
     case 'find': {
       const query = positional.slice(1).join(' ').trim()
-      if (!query) throw new Error('Usage: browserpilot find "<query>" [--limit N] [--viewport]')
+      if (!query || flags.frame === true) throw new Error('Usage: browserpilot find "<query>" [--frame <selector> | --main-only] [--limit N] [--viewport]')
       printObservation(
         await callTool('browser_find', {
           query,
+          frame: typeof flags.frame === 'string' ? flags.frame : undefined,
+          includeIframes: flags['main-only'] ? false : undefined,
           limit: typeof flags.limit === 'string' ? Number(flags.limit) : undefined,
           viewportOnly: Boolean(flags.viewport || flags['viewport-only']),
           tabId,
@@ -294,7 +296,7 @@ export async function runDirectToolShortcutCommand(
         let steps: unknown[] | undefined
         if (flowFile) {
           const raw = await fs.readFile(path.resolve(flowFile), 'utf8')
-          steps = parseWorkflowPayload(raw).steps
+          steps = parseWorkflowPayload(raw, validateShortcutTemplate).steps
         }
         printToolOutput(
           await callTool('browser_shortcuts', {
@@ -734,10 +736,22 @@ export async function runDirectToolShortcutCommand(
       printToolOutput(await callTool('browser_fill_form', { fields, tabId, sessionId, clientId }))
       return
     }
-    case 'handoff':
+    case 'handoff': {
+      let choices: unknown
+      if (flags.choices !== undefined) {
+        try { choices = JSON.parse(String(flags.choices)) }
+        catch {
+          return printToolOutput({
+            isError: true,
+            content: [{ type: 'text', text: 'Use --choices with a JSON array of 2 to 6 labels.' }],
+            structuredContent: { status: 'rejected', reason: 'invalid_choices', next: 'fix_request' },
+          })
+        }
+      }
       printToolOutput(
         await callTool('browser_handoff', {
-          message: positional[1] || 'Please complete this step in Chrome, then click "Done, Continue AI".',
+          message: positional[1] || (choices === undefined ? 'Please complete this step in Chrome, then click "Done, Continue AI".' : ''),
+          choices,
           timeoutMs: typeof flags.timeout === 'string' ? Number(flags.timeout) : undefined,
           tabId,
           sessionId,
@@ -745,6 +759,7 @@ export async function runDirectToolShortcutCommand(
         }),
       )
       return
+    }
     case 'hover':
       printToolOutput(await callTool('browser_hover', { target: positional[1], tabId, sessionId }))
       return

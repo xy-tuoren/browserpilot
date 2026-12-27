@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { DirectCDPTransport, SessionManager } from '@browserpilot/core'
-import { validateWorkflowSteps, type BrowserTarget } from '@browserpilot/protocol'
+import { bindShortcutInputs, type BrowserTarget } from '@browserpilot/protocol'
 import { ensureBrowserPilotHome, getBrowserPilotHomeDir } from './config.js'
 import { withFileLock, writeFileAtomic } from './file-store.js'
 import { launchManagedBrowser } from './cli/launch.js'
@@ -215,7 +215,7 @@ export async function executeScheduledTask(
     } else if (task.shortcut) {
       const sc = await getShortcut(task.shortcut)
       if (!sc) throw new Error(`Shortcut "${task.shortcut}" not found`)
-      steps = sc.steps?.length ? validateWorkflowSteps(sc.steps) : undefined
+      steps = sc.steps?.length ? bindShortcutInputs(sc.steps) : undefined
       if (!steps?.length && sc.code) code = sc.code
     }
 

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { ActionabilityError } from '@browserpilot/core'
+import { ActionabilityError, assertNoPendingUserInput, InputInProgressError, PendingUserInputError, validHandoffChoices } from '@browserpilot/core'
 import { BatchPageChanged, BatchRun, issueOperation, prepareBatch, unavailableBatch } from './tools/batch-operations.js'
-import { activitySummary, type AssertionDiagnostic, type TabGroupColor } from '@browserpilot/protocol'
+import { activitySummary, waitAssertion, type AssertionDiagnostic, type TabGroupColor } from '@browserpilot/protocol'
 import { failedControl } from './tools/receipts.js'
 import { startExternalTask } from './tools/task-events.js'
 import { invalidBatchControls } from './tools/batch-controls.js'
@@ -70,8 +70,7 @@ function reportToolActivity(
   if (typeof transport.rpc !== 'function') return
   // Workflow capture has its own lifecycle. Activity is never a replay buffer.
   const action = run?.action ?? (
-    name === 'browser_wait' && args.expectedText !== undefined ? 'assert_text'
-    : name === 'browser_wait' && args.expectedValue !== undefined ? 'assert_value'
+    name === 'browser_wait' ? waitAssertion(args) ?? 'wait'
     : name === 'browser_check' && args.checked === false ? 'uncheck'
     : name === 'browser_click' && args.clickCount === 2 ? 'dblclick'
     : name.replace(/^browser_/, ''))
@@ -115,6 +114,14 @@ export async function executeTool(
       return { content: [{ type: 'text', text: `Unknown tool: ${name}` }], isError: true }
     }
 
+    if (name === 'browser_handoff' && rawArgs?.choices !== undefined &&
+        (!validHandoffChoices(rawArgs.choices) || typeof rawArgs.message !== 'string' || !rawArgs.message.trim())) {
+      return {
+        ...textResult('Provide a question and 2 to 6 distinct, single-line choices (1–80 characters each).'),
+        isError: true,
+        structuredContent: { status: 'rejected', reason: 'invalid_choices', next: 'fix_request' },
+      }
+    }
     const args = validateAndNormalizeToolArgs(def, rawArgs)
     enforceToolAccessPolicy(ctx.accessPolicy, name, args)
     resolvedArgs = args
@@ -197,6 +204,7 @@ export async function executeTool(
       shortcutRun: ctx.shortcutRun,
       accessPolicy: ctx.accessPolicy,
       validateTab: async (tab, temporary) => {
+        assertNoPendingUserInput(tab.session.transport, tab.tabId)
         await tabGuard?.check(tab, !temporary)
       },
       manager: manager as ReturnType<ToolRuntimeContext['getManager']>,
@@ -214,6 +222,8 @@ export async function executeTool(
           tabGroupColor: effectiveTabGroupColor,
           ...(noGroup ? { noGroup: true } : {}),
         })
+        resolvedTabId = tab.tabId
+        assertNoPendingUserInput(tab.session.transport, tab.tabId)
         await tabGuard?.check(tab)
         ctx.parentBatch?.beforeStep(tab)
         batchRun?.bind(tab)
@@ -221,14 +231,13 @@ export async function executeTool(
         if (name === 'browser_snapshot' || name === 'browser_find') tab.session.showActivity('read')
         if (name === 'browser_wait') {
           // Fast assertions should not flash over the pointer's last action.
-          const action = args.expectedText !== undefined || args.expectedValue !== undefined ? 'verify' : 'wait'
+          const action = waitAssertion(args) ? 'verify' : 'wait'
           waitHint = setTimeout(() => {
             const waitId = randomUUID()
             tab.session.showActivity(action, { waitId })
             finishWait = () => tab.session.showActivity(action, { waitId, finished: true })
           }, 350)
         }
-        resolvedTabId = tab.tabId
         ctx.shortcutCapture?.noteTab(tab.tabId)
         mayHaveActed = CONTROL_ACTIONS.has(name)
         return tab
@@ -304,6 +313,8 @@ export async function executeTool(
       ? failedControl(err, assertionProblem, mayHaveActed) : undefined
     if (receipt && name === 'browser_batch' && !mayHaveActed) receipt.completed = 0
     if (err instanceof BatchPageChanged) receipt = { status: 'rejected', reason: 'page_changed', next: 'observe' }
+    if (err instanceof InputInProgressError) receipt = { status: 'rejected', reason: 'tab_busy', next: 'observe' }
+    if (err instanceof PendingUserInputError) receipt = { status: 'rejected', reason: 'user_input_pending', next: 'inspect' }
     if (receipt && batchRun) receipt = batchRun.finish(receipt)
     const advice = receipt?.status === 'unknown' ? ' Outcome unknown. Check the page before retrying.' : ''
     failure = {

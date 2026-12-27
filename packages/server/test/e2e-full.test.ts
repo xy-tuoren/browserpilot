@@ -170,6 +170,13 @@ describe('@browserpilot/server full stack: Daemon, Native Host, MCP stdio, CLI &
         stdio: ['pipe', 'pipe', 'ignore'],
       })
 
+      const decoder = new NativeMessageDecoder()
+      const connectionEvents: string[] = []
+      proc.stdout!.on('data', (chunk: Buffer) => {
+        for (const msg of decoder.push(chunk) as Array<Record<string, unknown>>) {
+          if (msg.type === 'event' && typeof msg.event === 'string') connectionEvents.push(msg.event)
+        }
+      })
       proc.stdin!.write(
         encodeNativeMessage({
           type: 'hello',
@@ -210,6 +217,7 @@ describe('@browserpilot/server full stack: Daemon, Native Host, MCP stdio, CLI &
         await new Promise((r) => setTimeout(r, 150))
       }
       expect(reg2).toBe(true)
+      await expect.poll(() => connectionEvents).toEqual(['bridge.ready', 'bridge.reconnecting', 'bridge.ready'])
     } finally {
       if (proc) {
         proc.stdin?.end()

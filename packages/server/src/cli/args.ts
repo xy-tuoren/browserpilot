@@ -78,6 +78,7 @@ const BOOLEAN_FLAGS = new Set([
   'open',
   'viewport',
   'viewport-only',
+  'main-only',
   'interactive',
   'full',
   'diff',

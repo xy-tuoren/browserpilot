@@ -1,5 +1,8 @@
 import { render } from 'preact'
-import { useState } from 'preact/hooks'
+import { useEffect, useState } from 'preact/hooks'
+import { QuestionCard } from './QuestionCard.js'
+import type { QuestionDraft } from '../chat-drafts.js'
+import { questionLabel } from '../question-context.js'
 import { SaveShortcut, type SaveChatShortcut } from './SaveShortcut.js'
 import { repairReviews } from './CopyFlow.js'
 import { readableAction } from '../task-model.js'
@@ -7,11 +10,9 @@ import { WelcomeView, type WelcomeProps } from './Welcome.js'
 import type { AgentPermissionOption, ExtensionLanguage } from '@browserpilot/protocol'
 import { MESSAGES } from '../../i18n.js'
 import {
-  escapeHtml,
   extractAgentQuestions,
   shortcutForMessage,
   toolForDisplay,
-  formatAgentQuestionReply,
   isQuestionTool,
   permissionReceiptStatus,
   renderMarkdownSafe,
@@ -26,7 +27,9 @@ export interface ChatMessagesProps extends WelcomeProps {
   lang: ExtensionLanguage
   messages: ChatMessage[]
   busy?: boolean
-  onAnswerQuestion?: (answer: string) => void
+  questionDraft?: (replyId: string) => QuestionDraft | undefined
+  onAnswerQuestion?: (message: ChatMessage, answer: string, titles: string[], values: string[]) => Promise<void> | void
+  onEditAnswer?: (answer: string) => void
   onResolvePermission: (msg: ChatMessage, perm: ChatPermissionItem, option: AgentPermissionOption) => void
   onSaveShortcut: SaveChatShortcut
   shortcutNames: string[]
@@ -181,6 +184,34 @@ function PermissionCard({
   )
 }
 
+function CopyReply({ text, lang }: { text: string; lang: ExtensionLanguage }) {
+  const [result, setResult] = useState<'idle' | 'pending' | 'copied' | 'failed'>('idle')
+  useEffect(() => {
+    if (result !== 'copied' && result !== 'failed') return
+    const timer = setTimeout(() => setResult('idle'), 2000)
+    return () => clearTimeout(timer)
+  }, [result])
+  const label = lang === 'zh' ? '复制回复' : 'Copy reply'
+  const copy = async () => {
+    setResult('pending')
+    try {
+      await navigator.clipboard.writeText(text)
+      setResult('copied')
+    } catch { setResult('failed') }
+  }
+  return <button type="button" class="chat-copy-reply" disabled={result === 'pending'}
+    onClick={() => void copy()} title={label} aria-label={label}>
+    <span role="status" class={result === 'failed' ? 'error' : ''}>
+      {result === 'copied' ? MESSAGES[lang].copied : result === 'failed' ? lang === 'zh' ? '复制失败' : 'Copy failed' : ''}
+    </span>
+    <svg width="15" height="15" viewBox="0 0 24 24" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none" aria-hidden="true">
+      {result === 'copied' ? <path d={marks.ok}/> : <>
+        <rect x="8" y="8" width="12" height="13" rx="2"/><path d="M4 16V5a2 2 0 0 1 2-2h10"/>
+      </>}
+    </svg>
+  </button>
+}
+
 function MessageBubble({
   msg,
   lang,
@@ -197,10 +228,18 @@ function MessageBubble({
   onViewShortcuts: () => void
 }) {
   if (msg.role === 'user') {
-    const userHtml = escapeHtml(msg.text).replace(/\n/g, '<br/>')
+    const values = msg.answerTitles && msg.text.split('\n')
+    const titles = msg.answerTitles
     return (
       <div class="chat-msg user" data-msg-id={msg.id}>
-        <div class="chat-bubble user" dangerouslySetInnerHTML={{ __html: userHtml }} />
+        {values && titles && titles.length === values.length
+          ? <dl class="chat-bubble user chat-answer">
+              {titles.map((title, i) => <div key={i}>
+                <dt dir="auto">{title}</dt>
+                <dd dir="auto">{values[i]}</dd>
+              </div>)}
+            </dl>
+          : <div class="chat-bubble user chat-user-text" dir="auto">{msg.text}</div>}
       </div>
     )
   }
@@ -212,16 +251,28 @@ function MessageBubble({
   const metaText = [msg.agentName, msg.durationMs !== undefined ? `${(msg.durationMs / 1000).toFixed(1)}s` : '']
     .filter(Boolean)
     .join(' · ')
+  const canCopy = !!displayText.trim() && !msg.streaming && !msg.error && !msg.cancelled && !msg.interrupted
   const showTyping = Boolean(msg.streaming && !msg.text && !msg.thinking && !msg.tools.length && !msg.permissions.length)
   const draft = shortcutForMessage(msg)
   const review = repairReviews.get(msg)
+  // The choice itself is shown in the question card and the user's reply.
+  // Do not count asking the question as an automated step.
+  const actions = msg.tools.filter(tool => tool.status === 'error' || !isQuestionTool(tool))
 
   // Keep fixed positional slots so Preact preserves <details> DOM node identity and `.open`
   // state across streaming deltas, tool updates, and completion events.
   return (
     <div class="chat-msg assistant" data-msg-id={msg.id}>
       <div class="chat-bubble assistant">
-        {metaText ? <div class="chat-meta">{metaText}</div> : null}
+        {metaText || canCopy ? <div class={msg.streaming ? 'chat-meta is-working' : 'chat-meta'}>
+          {msg.streaming
+            ? <span class="chat-wave" aria-hidden="true"><i/><i/><i/></span>
+            : <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m2 4 4 4-4 4m6 0h6" />
+            </svg>}
+          <span>{metaText || 'Agent'}</span>
+          {canCopy && <CopyReply text={displayText} lang={lang} />}
+        </div> : null}
         {displayText ? (
           <div class="chat-text" dangerouslySetInnerHTML={{ __html: renderMarkdownSafe(displayText) }} />
         ) : null}
@@ -230,11 +281,11 @@ function MessageBubble({
         {msg.cancelled || msg.interrupted ? (
           <div class="detail muted" role="status">{msg.cancelled ? t.chatCancelled : t.wfUnknown}</div>
         ) : null}
-        {msg.tools.length > 0 && !msg.tools[0].name.startsWith('shortcut:/') ? (
+        {actions.length > 0 && !actions[0].name.startsWith('shortcut:/') ? (
           <details class="chat-steps">
-            <ToolSummary msg={msg} lang={lang} />
+            <ToolSummary msg={{ ...msg, tools: actions }} lang={lang} />
             <div class="chat-tools">
-              {msg.tools.map((tool) => (
+              {actions.map((tool) => (
                 <ToolCallRow key={tool.callId} tool={toolForDisplay(tool)} lang={lang} streaming={msg.streaming} />
               ))}
             </div>
@@ -282,241 +333,6 @@ function ChatMessageList(props: ChatMessagesProps & { activeQuestion?: AgentQues
   )
 }
 
-function QuestionCard({
-  prompt,
-  lang,
-  disabled,
-  onAnswer,
-}: {
-  prompt: AgentQuestionPrompt
-  lang: ExtensionLanguage
-  disabled?: boolean
-  onAnswer: (answer: string) => void
-}) {
-  const zh = lang === 'zh'
-  const total = prompt.questions.length
-  const [step, setStep] = useState(0)
-  const [selections, setSelections] = useState<Record<number, number[]>>({})
-  const [customOpen, setCustomOpen] = useState<Record<number, boolean>>({})
-  const [customTexts, setCustomTexts] = useState<Record<number, string>>({})
-
-  const safeStep = Math.min(step, total - 1)
-  const q = prompt.questions[safeStep]
-  const isLast = safeStep === total - 1
-  const chosen = selections[safeStep] ?? []
-  const showCustom = Boolean(customOpen[safeStep])
-
-  const isStepAnswered = (idx: number) =>
-    (selections[idx]?.length ?? 0) > 0 || Boolean((customTexts[idx] ?? '').trim())
-  const currentAnswered = isStepAnswered(safeStep)
-  const hasAnyAnswer = prompt.questions.some((_item, idx) => isStepAnswered(idx))
-
-  const submitAnswers = (
-    nextSelections: Record<number, number[]> = selections,
-    nextCustomTexts: Record<number, string> = customTexts,
-  ) => {
-    if (disabled) return
-    const reply = formatAgentQuestionReply(prompt, nextSelections, nextCustomTexts)
-    if (reply) onAnswer(reply)
-  }
-
-  const handleOptionClick = (optIndex: number) => {
-    if (disabled) return
-    if (!q.multiSelect) {
-      const nextSelections = { ...selections, [safeStep]: [optIndex] }
-      setSelections(nextSelections)
-      if (isLast) {
-        submitAnswers(nextSelections, customTexts)
-      } else {
-        setStep(safeStep + 1)
-      }
-      return
-    }
-    setSelections((prev) => {
-      const cur = prev[safeStep] ?? []
-      const next = cur.includes(optIndex) ? cur.filter((x) => x !== optIndex) : [...cur, optIndex]
-      return { ...prev, [safeStep]: next }
-    })
-  }
-
-  const commitCustomStep = (rawText?: string) => {
-    if (disabled) return
-    const text = (rawText ?? customTexts[safeStep] ?? '').trim()
-    if (!text) return
-    const nextCustom = { ...customTexts, [safeStep]: text }
-    setCustomTexts(nextCustom)
-    if (!isLast) {
-      setStep(safeStep + 1)
-    } else {
-      submitAnswers(selections, nextCustom)
-    }
-  }
-
-  const heading =
-    total > 1
-      ? (zh ? `问题 ${safeStep + 1} / ${total}` : `Question ${safeStep + 1} of ${total}`)
-      : q.multiSelect
-        ? (zh ? '可多选后点击提交' : 'Select one or more options')
-        : (zh ? '请选择一项继续' : 'Choose an option to continue')
-
-  const showPrev = total > 1 && safeStep > 0
-  const showNext = total > 1 && !isLast && (q.multiSelect || currentAnswered)
-  const showSubmit = isLast && (q.multiSelect || (total > 1 && currentAnswered))
-  const showFooter = showPrev || showNext || showSubmit
-
-  return (
-    <div
-      class="chat-question-card"
-      data-question-call-id={prompt.callId}
-      data-question-step={safeStep}
-      role="group"
-      aria-label={heading}
-    >
-      <div class="chat-q-head">
-        <div class="chat-q-head-title">
-          <Mark name="question" />
-          <span>{heading}</span>
-          {total > 1 && q.multiSelect ? (
-            <span class="chat-q-mode">{zh ? '多选' : 'Multi'}</span>
-          ) : null}
-        </div>
-        {total > 1 ? (
-          <div class="chat-q-steps" role="tablist" aria-label={zh ? '问题进度' : 'Question steps'}>
-            {prompt.questions.map((_item, idx) => {
-              const answered = isStepAnswered(idx)
-              const active = idx === safeStep
-              return (
-                <button
-                  key={idx}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  class={`chat-q-step-pill${active ? ' is-active' : ''}${answered ? ' is-done' : ''}`}
-                  disabled={disabled}
-                  title={zh ? `第 ${idx + 1} 题` : `Question ${idx + 1}`}
-                  onClick={() => setStep(idx)}
-                >
-                  {answered && !active ? '✓' : idx + 1}
-                </button>
-              )
-            })}
-          </div>
-        ) : null}
-      </div>
-
-      <div key={safeStep} class="chat-q-block">
-        <div class="chat-q-prompt">
-          {q.header ? <span class="chat-q-header">{q.header}</span> : null}
-          <span>{q.question}</span>
-        </div>
-        <div class="chat-q-options">
-          {q.options.map((opt) => {
-            const selected = chosen.includes(opt.index)
-            return (
-              <button
-                key={opt.index}
-                type="button"
-                class={`chat-q-opt${selected ? ' is-selected' : ''}`}
-                aria-pressed={q.multiSelect || total > 1 ? selected : undefined}
-                disabled={disabled}
-                onClick={() => handleOptionClick(opt.index)}
-              >
-                <span class={`chat-q-idx${q.multiSelect ? ' is-multi' : ''}`}>
-                  {selected ? '✓' : opt.index}
-                </span>
-                <span class="chat-q-body">
-                  <span class="chat-q-label">{opt.label}</span>
-                  {opt.description ? <span class="chat-q-desc">{opt.description}</span> : null}
-                </span>
-                {opt.recommended ? (
-                  <span class="chat-q-rec">{zh ? '推荐' : 'Recommended'}</span>
-                ) : null}
-              </button>
-            )
-          })}
-        </div>
-        <div class="chat-q-other-wrap">
-          {!showCustom ? (
-            <button
-              type="button"
-              class="chat-q-other-toggle"
-              disabled={disabled}
-              onClick={() => setCustomOpen((prev) => ({ ...prev, [safeStep]: true }))}
-            >
-              {zh ? '其他 / 自定义回复…' : 'Other / custom reply…'}
-            </button>
-          ) : (
-            <div class="chat-q-other-row">
-              <input
-                type="text"
-                class="chat-q-other-input"
-                value={customTexts[safeStep] ?? ''}
-                disabled={disabled}
-                placeholder={zh ? '输入自定义回复…' : 'Type a custom reply…'}
-                onInput={(e) => {
-                  const val = (e.currentTarget as HTMLInputElement).value
-                  setCustomTexts((prev) => ({ ...prev, [safeStep]: val }))
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !q.multiSelect) {
-                    e.preventDefault()
-                    commitCustomStep((e.currentTarget as HTMLInputElement).value)
-                  }
-                }}
-              />
-              {!q.multiSelect ? (
-                <button
-                  type="button"
-                  class="primary chat-q-submit"
-                  disabled={disabled || !(customTexts[safeStep] ?? '').trim()}
-                  onClick={() => commitCustomStep()}
-                >
-                  {isLast ? (zh ? '发送' : 'Send') : (zh ? '下一题' : 'Next')}
-                </button>
-              ) : null}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {showFooter ? (
-        <div class="chat-q-footer">
-          {showPrev ? (
-            <button
-              type="button"
-              class="chat-q-nav"
-              disabled={disabled}
-              onClick={() => setStep(safeStep - 1)}
-            >
-              {zh ? '← 上一题' : '← Back'}
-            </button>
-          ) : <span />}
-          {showNext ? (
-            <button
-              type="button"
-              class="primary chat-q-submit"
-              disabled={disabled || !currentAnswered}
-              onClick={() => setStep(safeStep + 1)}
-            >
-              {zh ? '下一题 →' : 'Next →'}
-            </button>
-          ) : null}
-          {showSubmit ? (
-            <button
-              type="button"
-              class="primary chat-q-submit"
-              disabled={disabled || !hasAnyAnswer}
-              onClick={() => submitAnswers()}
-            >
-              {zh ? '提交选择' : 'Submit selection'}
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
-  )
-}
-
 export function renderChatMessages(container: HTMLElement, props: ChatMessagesProps): void {
   const pending = document.getElementById('chat-pending')
   const permCards = props.messages.flatMap((msg) => msg.permissions
@@ -532,8 +348,6 @@ export function renderChatMessages(container: HTMLElement, props: ChatMessagesPr
     !lastMsg.error &&
     !lastMsg.cancelled &&
     !lastMsg.interrupted &&
-    props.connected &&
-    !props.busy &&
     props.onAnswerQuestion
       ? extractAgentQuestions(lastMsg)
       : null
@@ -545,9 +359,13 @@ export function renderChatMessages(container: HTMLElement, props: ChatMessagesPr
           <QuestionCard
             key={`q:${lastMsg.id}:${activeQuestion.callId}`}
             prompt={activeQuestion}
+            draft={props.questionDraft?.(lastMsg.id)}
             lang={props.lang}
-            disabled={props.busy || !props.connected}
-            onAnswer={props.onAnswerQuestion}
+            disabled={!!props.busy}
+            editOnly={lastMsg.questionContext === null || !props.connected}
+            contextLabel={questionLabel(lastMsg.questionContext, props.lang === 'zh')}
+            onEdit={props.onEditAnswer}
+            onAnswer={(text, titles, values) => props.onAnswerQuestion!(lastMsg, text, titles, values)}
           />,
         ]
       : []),

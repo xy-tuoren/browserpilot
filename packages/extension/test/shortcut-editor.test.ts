@@ -1,9 +1,25 @@
 import { describe, expect, it } from 'vitest'
 import { bindShortcutInputs, isChatCommandName, type ReplayFlowStep } from '@browserpilot/protocol'
-import { configureInputs, stepDescription, suggestShortcut } from '../src/sidepanel/shortcut-editor.js'
+import { configureInputs, inputLabel, stepDescription, stepLocator, suggestShortcut } from '../src/sidepanel/shortcut-editor.js'
 import { shortcutForMessage, type ChatMessage } from '../src/sidepanel/chat-utils.js'
 
 describe('side panel shortcut editor', () => {
+  it('explains checks, separates technical IDs, and keeps private selectors out of previews', () => {
+    const target = { action: 'click', target: '#apply' }
+    expect(stepDescription(target, 'zh')).toBe('点击页面元素')
+    expect(stepLocator(target)).toBe('#apply')
+    expect(stepDescription({ ...target, target: 'role=button[name="确认筛选"]' }, 'zh')).toBe('点击「确认筛选」')
+    expect(stepDescription({ action: 'assert_visible', target: '#gate' }, 'en')).toBe('Check that the element is visible')
+    expect(stepDescription({ action: 'assert_text', target: '#apply', value: '1' }, 'zh')).toBe('核对文字是否包含「1」')
+    expect(stepDescription({ action: 'assert_text_exact', target: '#apply', value: '1' }, 'zh')).toBe('核对完整文字是否为「1」')
+    expect(stepDescription({ action: 'assert_value', inputName: 'notes' }, 'zh')).toBe('核对「备注」的内容')
+    expect(inputLabel('notes2', true)).toBe('备注 2')
+    for (const locator of ['[data-user="test@somewhere.org"]', 'label=test@somewhere.org', '#token', 'text=https://example.com?id=123']) {
+      expect(stepDescription({ ...target, target: locator }, 'en')).not.toMatch(/test@|token|example\.com/)
+      expect(stepLocator({ ...target, target: locator })).toBeUndefined()
+    }
+  })
+
   it('suggests an editable project name without copying parameters and chooses an unused command', () => {
     const steps = [{ action: 'navigate', url: 'https://github.com/example/MSnip?section=notes' }]
     expect(suggestShortcut(steps, 'zh', [])).toEqual({ title: '打开 MSnip', name: 'msnip' })
@@ -19,6 +35,10 @@ describe('side panel shortcut editor', () => {
       { action: 'assert_value', target: '#search', inputName: 'query' },
       { action: 'type', target: '#date', inputName: 'date' },
     ]
+    const daily = configureInputs(steps, new Map(), new Map([['query', 'today']]))
+    expect(daily.slice(0, 2).map(s => s.datePreset)).toEqual(['today', 'today'])
+    expect(daily[2]).toEqual(steps[2])
+    expect(() => configureInputs(steps, new Map([['query', 'blue']]), new Map([['query', 'today']]))).toThrow()
     const fixed = configureInputs(steps, new Map([['query', 'blue']]))
     expect(fixed[0]).toEqual({ action: 'fill', target: '#search', value: 'blue' })
     expect(fixed[1].value).toBe('blue')

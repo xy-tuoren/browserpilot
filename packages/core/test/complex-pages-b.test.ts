@@ -1,4 +1,4 @@
-import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { clickTestControl, findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
 import { type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
@@ -480,6 +480,301 @@ describe.skipIf(!chromeBin)('@browserpilot/core Complex Page Archetypes B: 2-Lev
     await manager.closeTab(tab.tabId)
   }, 25_000)
 
+  it('blocks real clicks through parent overlays for local and cross-origin frame owners', async () => {
+    if (!manager) throw new Error('Browser fixture failed to initialize')
+    const tab = await manager.openTab({ url: `${mainUrl}/nested-frames` })
+    try {
+      const chain = 'iframe#outer >> iframe#first'
+      await tab.page.waitForLocator(chain + ' >> button')
+      await tab.page.evaluate(`(() => {
+        window.clicks = 0
+        const mask = document.createElement('button')
+        mask.id = 'mask'
+        mask.textContent = 'Cover'
+        mask.style = 'position:fixed;inset:0;background:#ddd;z-index:20'
+        mask.onclick = () => ++window.clicks
+        document.body.append(mask)
+      })()`)
+      await tab.page.evaluate(`document.querySelector('#code').value='visible'`, { frame: chain })
+      const snap = await tab.snapshots.capture(tab.session, { frame: chain })
+      const submit = Object.values(snap.refs).find(item => item.name === 'Confirm transfer')!
+      await expect(tab.page.click(submit.ref, { timeoutMs: 420 })).rejects.toThrow(/occluded|covered/i)
+      expect(await tab.page.evaluate('window.clicks')).toBe(0)
+      await tab.page.evaluate('document.querySelector("#mask").remove()')
+      await tab.page.click(submit.ref)
+      expect(await tab.page.evaluate('document.querySelector("output").textContent', { frame: chain })).toBe('visible')
+
+      await tab.page.evaluate(`(() => {
+        const container = document.createElement('div')
+        container.style = 'position:relative;width:400px;height:150px'
+        container.innerHTML = '<iframe id="local" srcdoc="<button>Local order</button>"></iframe><button id="lid" style="position:absolute;inset:0">Cover</button>'
+        document.body.prepend(container)
+        document.querySelector('#lid').onclick = () => ++window.clicks
+      })()`)
+      await tab.page.waitForLocator('#local >> button')
+      await expect(tab.page.click('#local >> button', { timeoutMs: 420 })).rejects.toThrow(/occluded|covered/i)
+      await expect(tab.page.tap('#local >> button', 420)).rejects.toThrow(/occluded|covered/i)
+      expect(await tab.page.evaluate('window.clicks')).toBe(0)
+    } finally { await manager.closeTab(tab.tabId) }
+  }, 15_000)
+
+  it('projects mirrored and rotated local and out-of-process frames without firing the adjacent action', async () => {
+    if (!manager) throw new Error('Browser fixture failed to initialize')
+    const tab = await manager.openTab({ url: `${mainUrl}/nested-frames` })
+    try {
+      await tab.page.waitForLocator('#outer >> #first >> #code')
+      await tab.page.evaluate(`(() => {
+        const wrap = document.createElement('div')
+        wrap.style = 'position:fixed;left:170px;top:130px;width:240px;height:120px'
+        wrap.innerHTML = '<iframe id="local" style="display:block;border:0;width:240px;height:120px"></iframe>'
+        document.body.prepend(wrap)
+        const outer = document.querySelector('#outer')
+        outer.style = 'position:fixed;left:170px;top:130px;width:240px;height:120px;border:0'
+        outer.hidden = true
+      })()`)
+      for (const frame of ['#local', '#outer']) {
+        await tab.page.evaluate(`(() => {
+          document.querySelector('#local').parentElement.hidden = '${frame}' !== '#local'
+          document.querySelector('#outer').hidden = '${frame}' !== '#outer'
+        })()`)
+        await tab.page.evaluate(`(() => {
+          document.body.style = 'margin:0;display:flex'
+          document.body.innerHTML = '<button id="left" style="width:120px;height:120px">Count items</button><button id="right" style="width:120px;height:120px">Discard items</button>'
+          window.hits = []
+          document.onclick = e => hits.push(e.target.id)
+          document.onmousemove = e => window.hovered = e.target.id
+        })()`, { frame })
+        for (const [style, x, y, width] of [
+          ['transform:scaleX(-1)', 350, 190, 120],
+          ['rotate:90deg', 290, 130, 120],
+          ['transform:rotate(180deg) scale(0.8)', 338, 190, 96],
+          ['scale:-1 1;translate:15px 7px', 365, 197, 120],
+        ] as const) {
+          await tab.page.evaluate(`(() => {
+            const owner = document.querySelector('${frame}')
+            const node = '${frame}' === '#local' ? owner.parentElement : owner
+            node.style.transform = node.style.scale = node.style.rotate = node.style.translate = ''
+            node.style.cssText += ';${style}'
+          })()`)
+          await tab.page.mouseMove(22, 20)
+          await tab.page.evaluate('window.hits.length=0;window.hovered=null', { frame })
+          const [hit] = await tab.page.find('Count items', { frame, viewportOnly: true })
+          expect(hit?.inViewport).toBe(true)
+          await tab.page.hover(hit.ref)
+          await expect.poll(() => tab.page.evaluate('window.hovered', { frame }), { timeout: 800, message: frame + ' ' + style }).toBe('left')
+          await tab.page.click(hit.ref, { force: true, timeoutMs: 1100 })
+          await tab.page.click(hit.ref, { timeoutMs: 1100 })
+          await tab.page.tap(frame + ' >> #left', 1100)
+          expect(await tab.page.evaluate('window.hits', { frame }), frame + ' ' + style).toEqual(['left', 'left', 'left'])
+          expect(hit.box).toMatchObject({ x: x - width / 2, y: y - width / 2, width, height: width })
+        }
+      }
+    } finally { await manager.closeTab(tab.tabId) }
+  }, 20_000)
+
+  it('clips a tilted frame to its visible polygon and refuses an unverifiable 3D target', async () => {
+    if (!manager) throw new Error('Browser fixture failed to initialize')
+    const tab = await manager.openTab({ url: `${mainUrl}/nested-frames` })
+    const frame = '#outer'
+    try {
+      await tab.page.waitForLocator('#outer >> #first >> #code')
+      await tab.page.evaluate(`document.getElementById('outer').style =
+        'position:fixed;left:-120px;top:100px;width:240px;height:240px;transform:rotate(45deg);border:0'`)
+      await tab.page.evaluate(`(() => {
+        document.body.innerHTML = '<button id="keep" style="position:absolute;left:180px;top:20px;width:40px;height:40px">Pick</button><button id="skip" style="position:absolute;left:20px;top:180px;width:40px;height:40px">Pick</button>'
+        window.hits = []
+        document.onclick = e => hits.push(e.target.id)
+      })()`, { frame })
+      const hits = await tab.page.find('Pick', { frame, viewportOnly: true })
+      expect(hits).toMatchObject([{ recommendedLocator: expect.stringContaining('keep'), box: { x: 85, y: 192, width: 57, height: 57 } }])
+      expect((await tab.page.find('Pick', { frame })).map(hit => hit.inViewport)).toEqual([true, false])
+      await tab.page.click(hits[0].ref)
+      expect(await tab.page.evaluate('window.hits', { frame })).toEqual(['keep'])
+      await tab.page.evaluate(`document.getElementById('outer').style =
+        'position:fixed;left:100px;top:100px;width:240px;height:240px;transform:perspective(400px) rotateY(40deg);border:0'`)
+      await expect(tab.page.find('Pick', { frame })).rejects.toThrow(/3D/)
+      await expect(tab.page.click(frame + ' >> #skip', { timeoutMs: 900 })).rejects.toThrow(/3D/)
+      await expect(tab.page.click(frame + ' >> #skip', { force: true, timeoutMs: 900 })).rejects.toThrow(/3D/)
+      expect(await tab.page.evaluate('window.hits', { frame })).toEqual(['keep'])
+    } finally { await manager.closeTab(tab.tabId) }
+  }, 15_000)
+
+  it('finds an exact frame and projects borders, padding and hidden ancestors', async () => {
+    if (!manager) throw new Error('Browser fixture failed to initialize')
+    const tab = await manager.openTab({ url: `${mainUrl}/nested-frames` })
+    try {
+      const first = 'iframe#outer >> iframe#first'
+      const second = 'iframe#outer >> iframe#second'
+      await tab.page.waitForLocator(first + ' >> #code', { timeoutMs: 6000 })
+      await tab.page.evaluate(`(() => {
+        const a = document.querySelector('#first')
+        a.style = 'border:9px solid black;padding:6px'
+        const b = a.cloneNode()
+        b.id = b.name = 'second'
+        b.style = 'display:block;border:0;margin-top:970px'
+        document.body.append(b)
+      })()`, { frame: '#outer' })
+      await tab.page.waitForLocator(second + ' >> #code')
+      const frame = (await tab.session.resolveFrame(first))!
+      const sibling = (await tab.session.resolveFrame(second))!
+      const query = 'Transfer code'
+      const results = await tab.page.find(query, { frame: first, viewportOnly: true })
+      expect(results.every(hit => hit.frameId === frame.frameId)).toBe(true)
+      const matches = results.filter(hit => hit.role === 'textbox')
+      expect(matches).toHaveLength(1)
+      expect(matches[0]).toMatchObject({ inViewport: true, frameId: frame.frameId, frameUrl: frame.url })
+      expect(tab.snapshots.getRef(tab.tabId, matches[0].ref)?.frameId).toBe(frame.frameId)
+      const outer = await tab.page.evaluate<number[]>(`(() => {
+        const owner = document.querySelector('#outer')
+        const r = owner.getBoundingClientRect()
+        return [r.left + owner.clientLeft, r.top + owner.clientTop]
+      })()`)
+      const inner = await tab.page.evaluate<number[]>(`(() => {
+        const parent = window.frameElement.getBoundingClientRect()
+        const r = document.getElementById('code').getBoundingClientRect()
+        return [parent.left + 15 + r.x, parent.top + 15 + r.y]
+      })()`, { frame: first })
+      expect(matches[0].box.x).toBeCloseTo(Math.round(outer[0] + inner[0]), 0)
+      expect(matches[0].box.y).toBeCloseTo(Math.round(outer[1] + inner[1]), 0)
+      expect(await tab.page.find(query, { frame: second, viewportOnly: true })).toEqual([])
+      const offscreen = await tab.page.find(query, { frame: sibling.frameId, limit: 1 })
+      expect(offscreen).toHaveLength(1)
+      expect(offscreen[0]).toMatchObject({ inViewport: false, frameId: sibling.frameId })
+      await expect(tab.page.find(query, { frame: frame.url })).rejects.toThrow(/ambiguous/i)
+      await expect(tab.page.find(query, { frame: 'iframe#outer >> iframe' })).rejects.toThrow(/ambiguous/i)
+      await expect(tab.page.find(query, { frame: 'iframe#outer >> #absent' })).rejects.toThrow(/not found/i)
+      await tab.page.fill(matches[0].ref, 'from-find')
+      expect(await tab.page.evaluate('document.querySelector("#code").value', { frame: first })).toBe('from-find')
+      expect(await tab.page.evaluate('document.querySelector("#code").value', { frame: second })).toBe('')
+      await tab.page.evaluate('document.getElementById("outer").style.marginTop = "2000px"')
+      expect(await tab.page.find(query, { viewportOnly: true })).toEqual([])
+      const hidden = await tab.snapshots.capture(tab.session, { frame: first, viewportOnly: true })
+      expect(hidden.totalRefs).toBe(0)
+      expect(hidden.text).not.toContain('Transfer code')
+      expect((await tab.snapshots.capture(tab.session, { frame: first })).text).toContain('Transfer code')
+    } finally { await manager.closeTab(tab.tabId) }
+  }, 20_000)
+
+  it('limits partial same-process and cross-process snapshots to the visible part of the owner', async () => {
+    if (!manager) throw new Error('Browser fixture failed to initialize')
+    const tab = await manager.openTab({ url: `${mainUrl}/nested-frames` })
+    try {
+      await tab.page.waitForLocator('#outer >> #first >> #code')
+      await tab.page.evaluate(`(() => {
+        const local = document.createElement('iframe')
+        local.id = 'local'
+        local.srcdoc = '<h1>Local</h1>'
+        document.body.append(local)
+        for (const frame of document.querySelectorAll('iframe')) {
+          frame.style = 'position:fixed;top:calc(100vh - 100px);border:none;height:550px;width:300px'
+        }
+        local.style.left = '340px'
+      })()`)
+      await tab.page.waitForLocator('#local >> h1')
+      for (const frame of ['#local', '#outer']) {
+        await tab.page.evaluate(`document.body.innerHTML = '<button>Visible here</button><button style="position:absolute;top:420px">Clipped away</button>'`, { frame })
+        const candidates = async (viewportOnly: boolean) => {
+          const snap = await tab.snapshots.capture(tab.session, { frame, viewportOnly, interactiveOnly: true })
+          return Object.values(snap.refs).map(item => item.name)
+        }
+        expect(await candidates(false)).toEqual(['Visible here', 'Clipped away'])
+        expect(await candidates(true)).toEqual(['Visible here'])
+        await tab.page.evaluate(`document.querySelector('${frame}').style.top = '-390px'`)
+        expect(await candidates(true)).toEqual(['Clipped away'])
+      }
+    } finally { await manager.closeTab(tab.tabId) }
+  }, 15_000)
+
+  it('agrees on scaled and overflow-clipped buttons in viewport finds and snapshots', async () => {
+    if (!manager) throw new Error('Browser fixture failed to initialize')
+    const tab = await manager.openTab({ url: `${mainUrl}/nested-frames` })
+    try {
+      await tab.page.waitForLocator('#outer >> #first >> #code')
+      await tab.page.evaluate(`(() => {
+        const local = document.createElement('iframe')
+        local.id = 'local'
+        local.srcdoc = '<body>Parcel</body>'
+        document.body.prepend(local)
+      })()`)
+      for (const frame of ['#outer', '#local']) {
+        await tab.page.evaluate(`(() => {
+          const owner = document.querySelector('${frame}')
+          const container = document.createElement('div')
+          container.id = 'clip-' + owner.id
+          container.style = 'position:fixed;left:10px;top:10px;width:360px;height:430px;overflow:hidden'
+          owner.style = 'width:1300px;height:1600px;transform-origin:top left;transform:scale(.25);border:4px solid'
+          container.append(owner)
+          document.body.prepend(container)
+        })()`)
+        await tab.page.waitForLocator(frame + (frame === '#outer' ? ' >> #first >> #code' : ' >> body'))
+        await tab.page.evaluate(`document.body.innerHTML = '<button style="position:absolute;top:1240px;left:950px">Rate parcel</button>'`, { frame })
+        const names = async () => Object.values((await tab.snapshots.capture(tab.session, {
+          frame, interactiveOnly: true, viewportOnly: true,
+        })).refs).map(item => item.name)
+        const find = () => tab.page.find('Rate parcel', { frame, viewportOnly: true })
+        const frameId = (await tab.session.resolveFrame(frame))!.frameId
+        const inFullSnapshot = async () => Object.values((await tab.snapshots.capture(tab.session, {
+          interactiveOnly: true, viewportOnly: true,
+        })).refs).some(item => item.name === 'Rate parcel' && item.frameId === frameId)
+        expect(await find()).toHaveLength(1)
+        expect(await inFullSnapshot()).toBe(true)
+        expect(await names(), frame + ' scaled').toContain('Rate parcel')
+        await tab.page.evaluate(`document.querySelector('${frame}').parentElement.style.height='65px'`)
+        expect(await find()).toEqual([])
+        expect(await names(), frame + ' clipped').not.toContain('Rate parcel')
+        expect(await inFullSnapshot()).toBe(false)
+        await tab.page.evaluate(`document.querySelector('${frame}').parentElement.scrollTop=300`)
+        expect(await find()).toHaveLength(1)
+        expect(await names(), frame + ' scrolled').toContain('Rate parcel')
+        expect(await inFullSnapshot()).toBe(true)
+      }
+    } finally { await manager.closeTab(tab.tabId) }
+  }, 15_000)
+
+  it('ranks viewport hits above identical matches clipped inside a scrolling container', async () => {
+    if (!manager) throw new Error('Browser fixture failed to initialize')
+    const tab = await manager.openTab({ url: `${mainUrl}/nested-frames` })
+    try {
+      await tab.page.waitForLocator('#outer >> #first >> #code')
+      await tab.page.evaluate(`document.body.innerHTML = '<div id="scroll" style="height:35px;overflow:auto"><div style="height:70px"></div><button id="hidden">Print parcels</button></div><button id="shown">Print parcels</button>'`, { frame: '#outer' })
+      const options = { frame: '#outer', viewportOnly: true }
+      expect(await tab.page.find('Print parcels', options)).toMatchObject([{ recommendedLocator: expect.stringContaining('shown') }])
+      expect((await tab.page.find('Print parcels')).map(hit => hit.inViewport)).toEqual([true, false])
+      await tab.page.evaluate('document.getElementById("scroll").scrollTop = 100', { frame: '#outer' })
+      expect(await tab.page.find('Print parcels', options)).toHaveLength(2)
+    } finally { await manager.closeTab(tab.tabId) }
+  }, 15_000)
+
+  it('respects iframe exclusion and finds visible local hits even at limit one', async () => {
+    if (!manager) throw new Error('Browser fixture failed to initialize')
+    const tab = await manager.openTab({ url: `${mainUrl}/nested-frames` })
+    try {
+      await tab.page.waitForLocator('#outer')
+      await tab.page.evaluate(`(() => {
+        document.body.innerHTML = '<iframe id="one"></iframe><iframe id="two" style="display:block;margin-top:3000px"></iframe>'
+        for (const id of ['one', 'two']) document.getElementById(id).srcdoc = '<button>Collect parcels</button>'
+      })()`)
+      await tab.page.waitForLocator('#one >> button')
+      await tab.page.waitForLocator('#two >> button')
+      const query = 'Collect parcels'
+      await expect(tab.page.find(query, { frame: 'iframe' })).rejects.toThrow(/ambiguous/i)
+      await expect(tab.page.find(query, { frame: 'iframe >> iframe' })).rejects.toThrow(/ambiguous/i)
+      expect(await tab.page.find(query, { frame: 'iframe >> nth=1' })).toMatchObject([
+        { frameId: (await tab.session.resolveFrame('#two'))?.frameId },
+      ])
+      expect(await tab.page.find(query, { includeIframes: false })).toEqual([])
+      const hits = await tab.page.find(query)
+      expect(hits.map(h => h.inViewport)).toEqual([true, false])
+      const active = await tab.page.find(query, { viewportOnly: true, limit: 1 })
+      expect(active[0].frameId).toBe((await tab.session.resolveFrame('#one'))?.frameId)
+      expect(await tab.page.find(query, { frame: '#two', viewportOnly: true })).toEqual([])
+      await tab.page.evaluate('document.getElementById("two").scrollIntoView()')
+      const after = await tab.page.find(query, { viewportOnly: true })
+      expect(after).toHaveLength(1)
+      expect(after[0].frameId).toBe((await tab.session.resolveFrame('#two'))?.frameId)
+    } finally { await manager.closeTab(tab.tabId) }
+  }, 20_000)
+
   it('discovers, reads and uses a same-origin form inside an out-of-process iframe', async () => {
     if (!manager) throw new Error('Browser fixture failed to initialize')
     const tab = await manager.openTab({ url: `${mainUrl}/nested-frames` })
@@ -632,7 +927,8 @@ describe.skipIf(!chromeBin)('@browserpilot/core Complex Page Archetypes B: 2-Lev
         timeout: 3000,
       })
       .toBe(true)
-    await tab.page.evaluate('globalThis.__browserpilotApprovalDecision("allow")')
+    expect(await tab.page.evaluate('typeof globalThis.__browserpilotUserDecision')).toBe('undefined')
+    await clickTestControl(tab.session, '允许本次')
     expect((await apprPromise).approved).toBe(true)
 
     // 3. Multi-tab OAuth consent popup -> fill & approve -> postMessage back to parent -> popup closes

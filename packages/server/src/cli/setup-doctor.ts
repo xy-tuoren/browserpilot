@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { BROWSERPILOT_VERSION, DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from '@browserpilot/protocol'
 import { listDetectedAgents, resolveExecutable } from '../agent/index.js'
-import { DaemonClient } from '../client.js'
+import { compareSemver, DaemonClient } from '../client.js'
 import {
   loadOrCreateDaemonConfig,
   probeDaemonHealth,
@@ -170,6 +170,25 @@ export async function runDoctorCommand(flags: CliFlags): Promise<void> {
   )
 
   const zh = detectSystemLocale({ flag: flags.lang }) === 'zh'
+  const pending = health && deferredUpdate(health, BROWSERPILOT_VERSION)
+  const setupCommand = 'browserpilot setup' + (flags.unpacked ? ' --unpacked' : '')
+  const update = pending ? { ...pending, nextStep: updateGuidance(pending, zh, setupCommand) }
+    : versionMismatch ? { status: 'available', currentVersion: health?.version, targetVersion: BROWSERPILOT_VERSION, nextStep: setupCommand }
+    : undefined
+  const extensionUpdates = staleExtensionClients.map(c => {
+    const newer = compareSemver(c.extensionVersion!, BROWSERPILOT_VERSION) > 0
+    const fromStore = c.extensionId === CHROME_WEB_STORE_EXTENSION_ID
+    const nextStep = newer
+      ? zh ? '扩展版本更高，请先更新 CLI。' : 'The extension is newer. Update the CLI first.'
+      : c.attachedTabCount > 0
+        ? zh ? '请等待当前任务结束并释放标签页后再更新扩展。' : 'Wait for tasks to finish and release tabs before updating the extension.'
+        : fromStore
+          ? zh ? '请在 Chrome 扩展管理页检查商店版更新。' : 'Check for a store update in chrome://extensions.'
+          : c.extensionId === expectedStableExtId && stableExtVersion !== BROWSERPILOT_VERSION
+            ? 'browserpilot setup --unpacked'
+            : zh ? '请确认扩展文件已更新，然后到 chrome://extensions 重新加载。' : 'Update the extension files and reload in chrome://extensions.'
+    return { clientId: c.clientId, currentVersion: c.extensionVersion, nextStep }
+  })
   const pageRead: PageReadCheck = flags.smoke && selected && client
     ? await checkDemoPage(client, selected.clientId)
     : { status: 'not-tested' }
@@ -222,6 +241,8 @@ export async function runDoctorCommand(flags: CliFlags): Promise<void> {
     daemonPid: health?.pid ?? cfg?.pid ?? null,
     daemonAddress: cfg ? `${cfg.host}:${cfg.port}` : null,
     daemonVersionMismatch: versionMismatch,
+    update,
+    extensionUpdates,
     extensionVersionMismatch: staleExtensionClients.length > 0,
     connectedBrowsers: connectedClients.length,
     clients: connectedClients,
@@ -241,6 +262,8 @@ export async function runDoctorCommand(flags: CliFlags): Promise<void> {
   console.log(`${ready ? '✓' : '·'} ${status}${selected ? ` · ${selected.profileLabel || selected.browser} [${selected.clientId}]` : ''}`)
   if (pageRead.status === 'failed') console.log(pageRead.error)
   if (nextStep) console.log(`${zh ? '下一步' : 'Next'}  ${nextStep}`)
+  if (update) console.log(`${zh ? '本地服务' : 'Daemon'} v${update.currentVersion} · CLI v${BROWSERPILOT_VERSION} · ${update.nextStep}`)
+  for (const ext of extensionUpdates) console.log(`${zh ? '扩展' : 'Extension'} [${ext.clientId}] v${ext.currentVersion} · ${ext.nextStep}`)
   if (flags.check || flags.smoke) return
 
   console.log(zh ? `BrowserPilot 环境诊断 (v${BROWSERPILOT_VERSION})` : `BrowserPilot Doctor (v${BROWSERPILOT_VERSION})`)
@@ -296,34 +319,12 @@ export async function runDoctorCommand(flags: CliFlags): Promise<void> {
           : 'STOPPED'
     }`,
   )
-  if (versionMismatch) {
-    console.log(
-      zh
-        ? `  ⚠ 版本不一致：当前 CLI 为 v${BROWSERPILOT_VERSION}，后台守护进程为 v${health?.version}。请运行：browserpilot setup 或 browserpilot daemon restart`
-        : `  ⚠ Version mismatch: CLI is v${BROWSERPILOT_VERSION}, running daemon is v${health?.version}. Run: browserpilot setup or browserpilot daemon restart`,
-    )
-  }
   for (const c of connectedClients) {
-    const extVerNote = c.extensionVersion
-      ? ` ext v${c.extensionVersion}${
-          c.extensionVersion !== BROWSERPILOT_VERSION
-            ? zh
-              ? `（⚠ 版本偏旧，当前 CLI 为 v${BROWSERPILOT_VERSION}）`
-              : ` (⚠ stale, CLI is v${BROWSERPILOT_VERSION})`
-            : ''
-        }`
-      : ''
+    const extVerNote = c.extensionVersion ? ` ext v${c.extensionVersion}` : ''
     console.log(
       `  • ${c.browser} [${c.transport}]${extVerNote}${c.extensionId ? ` (${c.extensionId})` : ''} — ${
         zh ? '已附着标签页' : 'attached tabs'
       }: ${c.attachedTabCount}`,
-    )
-  }
-  if (staleExtensionClients.length > 0) {
-    console.log(
-      zh
-        ? `  ⚠ Chrome 中当前加载的扩展版本低于 v${BROWSERPILOT_VERSION}，请到 chrome://extensions 点一次刷新按钮。`
-        : `  ⚠ Loaded Chrome extension is on an older build than v${BROWSERPILOT_VERSION}. Click Reload once in chrome://extensions (future idle updates auto-reload automatically).`,
     )
   }
   console.log(
@@ -350,10 +351,29 @@ export async function runDoctorCommand(flags: CliFlags): Promise<void> {
 
 export type SetupDaemonReconcileResult =
   | { status: 'stopped' }
+  | { status: 'deferred'; reason: 'busy' | 'newer'; attachedTabCount: number; currentVersion: string; targetVersion: string; clients: number }
   | { status: 'up-to-date'; currentVersion: string; clients: number }
   | { status: 'would-restart'; previousVersion: string; targetVersion: string }
   | { status: 'restarted'; previousVersion: string; currentVersion: string; clients: number }
   | { status: 'restart-failed'; previousVersion: string; targetVersion: string; error: string }
+
+function deferredUpdate(health: DaemonHealthProbe, targetVersion: string) {
+  const currentVersion = health.version
+  if (!currentVersion || currentVersion === targetVersion) return
+  const attachedTabCount = (health.clients ?? []).reduce((count, c) => count + (c.attachedTabCount ?? 0), 0)
+  const reason = compareSemver(currentVersion, targetVersion) > 0 ? 'newer' : attachedTabCount > 0 ? 'busy' : undefined
+  if (!reason) return
+  return { status: 'deferred', reason, currentVersion, targetVersion, attachedTabCount, clients: health.clients?.length ?? 0 } as const
+}
+
+function updateGuidance(plan: NonNullable<ReturnType<typeof deferredUpdate>>, zh: boolean, command: string) {
+  if (plan.reason === 'newer') return zh
+    ? `本地服务 v${plan.currentVersion} 高于 CLI v${plan.targetVersion}。请先更新 CLI，再运行 ${command}。`
+    : `Daemon v${plan.currentVersion} is newer than CLI v${plan.targetVersion}. Update the CLI before running ${command}.`
+  return zh
+    ? `仍有 ${plan.attachedTabCount} 个受控标签页。请等待任务结束并释放标签页，再运行 ${command}。`
+    : `${plan.attachedTabCount} tab(s) still attached. Let tasks finish and release them before running ${command}.`
+}
 
 export async function reconcileRunningDaemonForSetup(
   cfg: DaemonConfigFile,
@@ -373,6 +393,8 @@ export async function reconcileRunningDaemonForSetup(
   const probe = options.deps?.probe ?? probeDaemonHealth
   const health = await probe(cfg)
   if (!health) return { status: 'stopped' }
+  const deferred = deferredUpdate(health, expectedVersion)
+  if (deferred) return deferred
 
   const reloadExtensions =
     options.deps?.reloadExtensions ??
@@ -402,11 +424,14 @@ export async function reconcileRunningDaemonForSetup(
 
   try {
     const nextHealth = await restart(cfg, previousClients)
+    if (!nextHealth?.ok || nextHealth.version !== expectedVersion) {
+      throw new Error(`Expected daemon v${expectedVersion} after restart, received ${nextHealth?.version ?? 'no version'}.`)
+    }
     return {
       status: 'restarted',
       previousVersion: runningVersion,
-      currentVersion: nextHealth?.version ?? expectedVersion,
-      clients: nextHealth?.clients?.length ?? 0,
+      currentVersion: nextHealth.version,
+      clients: nextHealth.clients?.length ?? 0,
     }
   } catch (err) {
     return {
@@ -424,11 +449,15 @@ export async function runSetupCommand(flags: CliFlags): Promise<void> {
   const dryRun = Boolean(flags['dry-run'])
   const skipNative = Boolean(flags['no-native-host'])
 
-  const cfg = dryRun ? await readDaemonConfig() : await loadOrCreateDaemonConfig()
-  const synced = await syncExtensionToHome(extDist, { dryRun })
-  const daemonState: SetupDaemonReconcileResult = cfg
-    ? await reconcileRunningDaemonForSetup(cfg, { dryRun, synced: synced.synced })
-    : { status: 'stopped' }
+  // The preflight must precede writes to the working extension or native host.
+  // Probe again after copying, in case a task started during the install.
+  const previous = await readDaemonConfig()
+  const plan: SetupDaemonReconcileResult = previous
+    ? await reconcileRunningDaemonForSetup(previous, { dryRun: true }) : { status: 'stopped' }
+  const apply = !dryRun && plan.status !== 'deferred'
+  const synced = await syncExtensionToHome(extDist, { dryRun: !apply, expectedVersion: BROWSERPILOT_VERSION })
+  const cfg = apply ? await loadOrCreateDaemonConfig() : previous
+  const daemonState = apply && cfg ? await reconcileRunningDaemonForSetup(cfg, { synced: synced.synced }) : plan
   const discovered = await discoverInstalledExtensionIds()
   const bundledReal = await fs.realpath(extDist).catch(() => path.resolve(extDist))
   const bundledExtId = computeChromeExtensionId(bundledReal)
@@ -445,19 +474,26 @@ export async function runSetupCommand(flags: CliFlags): Promise<void> {
   const cliBin = path.resolve(resolveServerEntryDir(import.meta.url), 'cli.js')
 
   const say = (cn: string, en: string) => console.log(zh ? cn : en)
-  const native = skipNative ? null : await installNativeHost({ extensionIds: allExtIds, dryRun })
+  const native = skipNative ? null : await installNativeHost({ extensionIds: allExtIds, dryRun: !apply || daemonState.status === 'deferred' })
   const mcp = { mcpServers: { browserpilot: { command: process.execPath, args: [cliBin, 'mcp'] } } }
   const extension = extensionGuide(discovered, synced.extensionId, synced.extensionDir, flags, zh)
   const connected = 'clients' in daemonState && daemonState.clients > 0
-  const nextStep = daemonState.status === 'restart-failed' ? 'browserpilot daemon restart'
-    : dryRun ? 'browserpilot setup' + (flags.unpacked ? ' --unpacked' : '')
+  const setupCommand = 'browserpilot setup' + (flags.unpacked ? ' --unpacked' : '') + (skipNative ? ' --no-native-host' : '')
+  const nextStep = daemonState.status === 'deferred' ? updateGuidance(daemonState, zh, setupCommand)
+    : daemonState.status === 'restart-failed' ? 'browserpilot daemon restart'
+    : dryRun ? setupCommand
       : connected ? 'browserpilot doctor --smoke' : extension.instructions
+  if (daemonState.status === 'restart-failed' || (!dryRun && daemonState.status === 'deferred')) process.exitCode = 1
   if (flags.json) {
-    if (daemonState.status === 'restart-failed') process.exitCode = 1
     console.log(JSON.stringify({ version: BROWSERPILOT_VERSION, dryRun, extension, nextStep,
       daemon: daemonState, bridge: native?.manifestJson.name, mcp,
       ...(flags['show-token'] === true && { token: cfg?.token }),
     }))
+    return
+  }
+  if (daemonState.status === 'deferred') {
+    say('更新已暂缓，当前服务未重启。', 'Update deferred. The running daemon was left in place.')
+    console.log(nextStep)
     return
   }
   console.log(`BrowserPilot v${BROWSERPILOT_VERSION} · ${dryRun ? (zh ? '预览，不会写入配置' : 'Dry run, no files will be written') : (zh ? '初始化' : 'Setup')}`)
@@ -476,7 +512,6 @@ export async function runSetupCommand(flags: CliFlags): Promise<void> {
   if (daemonState.status === 'restart-failed') {
     say(`守护进程重启失败，运行 browserpilot daemon restart。\n${daemonState.error}`,
       `Daemon restart failed. Run browserpilot daemon restart.\n${daemonState.error}`)
-    process.exitCode = 1
   } else if (daemonState.status === 'would-restart') {
     say(`将重启守护进程 v${daemonState.previousVersion} → v${daemonState.targetVersion}`,
       `Would restart daemon v${daemonState.previousVersion} → v${daemonState.targetVersion}`)

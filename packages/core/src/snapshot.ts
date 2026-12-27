@@ -1,13 +1,12 @@
-import type { FrameInfo, RefTarget, SnapshotOptions, SnapshotResult } from '@browserpilot/protocol'
+import type { RefTarget, SnapshotOptions, SnapshotResult } from '@browserpilot/protocol'
+import { snapshotViewport } from './snapshot-viewport.js'
 import type { ResolvedFrameContext, TabCDPSession } from './cdp-client.js'
 import {
   cleanText,
   computeDiffIfShorter,
-  extractVisibleBackendIds,
   formatAXTree,
   presentSnapshot,
   type RawAXNode,
-  type RawDOMSnapshot,
 } from './snapshot-formatter.js'
 
 export {
@@ -338,9 +337,19 @@ export class SnapshotEngine {
       returnByValue: true,
     })
 
+    const viewport = options.viewportOnly
+      ? snapshotViewport(session, metaPromise.then(meta => meta.result?.value, () => undefined))
+      : undefined
+
     // Single-frame targeted snapshot (supports cross-origin OOPIF and same-origin iframes)
     if (options.frame) {
-      const [meta, targetFrame] = await Promise.all([metaPromise, session.resolveFrame(options.frame)])
+      const query = options.frame
+      const frameDirectory = viewport ? session.listFrames() : undefined
+      const [meta, frames, targetFrame] = await Promise.all([
+        metaPromise,
+        frameDirectory,
+        frameDirectory ? frameDirectory.then(frames => session.resolveFrame(query, { frames })) : session.resolveFrame(query),
+      ])
       const m = meta.result?.value
       const url = m?.url ?? ''
       const title = m?.title ?? ''
@@ -349,13 +358,16 @@ export class SnapshotEngine {
       }
       if (targetFrame.sessionId) await session.ensureChildAccessibility(targetFrame.sessionId)
       const route = { sessionId: targetFrame.sessionId }
-      const [frameRes, scopeBackendNodeId] = await Promise.all([
+      const directory = new Map(frames?.map(frame => [frame.frameId, frame]))
+      const entry = targetFrame.frameId ? directory.get(targetFrame.frameId) : undefined
+      const [frameRes, scopeBackendNodeId, visibleBackendNodeIds] = await Promise.all([
         session.send<{ nodes: RawAXNode[] }>(
           'Accessibility.getFullAXTree',
           targetFrame.frameId ? { frameId: targetFrame.frameId } : {},
           route,
         ),
         options.scope ? this.resolveScope(session, options.scope, targetFrame) : Promise.resolve(undefined),
+        entry && viewport?.forFrame(entry, directory),
       ])
       const nodes = frameRes.nodes ?? []
       const scopeBackendNodeIds = await this.scopeDescendants(session, nodes, scopeBackendNodeId, targetFrame.sessionId)
@@ -363,6 +375,7 @@ export class SnapshotEngine {
       const formatted = formatAXTree(nodes, {
         sessionId: targetFrame.sessionId,
         frameId: targetFrame.frameId,
+        visibleBackendNodeIds,
         includeText: options.includeText,
         interactiveOnly: options.interactiveOnly,
         maxDepth: options.maxDepth,
@@ -374,7 +387,9 @@ export class SnapshotEngine {
       })
 
       const frameHeader = `URL: ${url}${title ? ` | Title: ${title}` : ''} | Frame: ${cleanText(targetFrame.url || options.frame, 120)}`
-      let frameEmptyMsg = '(empty frame accessibility tree)'
+      let frameEmptyMsg = viewport
+        ? '(no visible elements in the frame viewport — try scrolling or disabling viewportOnly)'
+        : '(empty frame accessibility tree)'
       if (formatted.lines.length === 0 && options.scope && !/dialog/i.test(options.scope)) {
         const dialog = await this.detectPortalDialogOverlay(session, targetFrame)
         if (dialog) {
@@ -397,11 +412,6 @@ export class SnapshotEngine {
     }
 
     // Kick off main AXTree + optional DOMSnapshot + optional OOPIF child AXTrees concurrently with meta & scope resolution!
-    const domSnapPromise: Promise<RawDOMSnapshot | null> = options.viewportOnly
-      ? session
-          .send<RawDOMSnapshot>('DOMSnapshot.captureSnapshot', { computedStyles: [] })
-          .catch(() => null)
-      : Promise.resolve(null)
     const mainAxPromise = session.send<{ nodes: RawAXNode[] }>('Accessibility.getFullAXTree')
 
     // Frame identity and CDP routing are separate: one OOPIF session can own several documents.
@@ -414,48 +424,24 @@ export class SnapshotEngine {
         [...new Set(subFrames.map((frame) => frame.sessionId).filter((id): id is string => Boolean(id)))]
           .map((id) => [id, session.ensureChildAccessibility(id)]),
       )
-      const visibilityBySession = new Map<string, Promise<Set<number> | undefined>>()
-      const childVisibility = (sessionId: string): Promise<Set<number> | undefined> => {
-        let pending = visibilityBySession.get(sessionId)
-        if (!pending) {
-          pending = (async () => {
-            const [snap, vp] = await Promise.all([
-              session.send<RawDOMSnapshot>('DOMSnapshot.captureSnapshot', { computedStyles: [] }, { sessionId }).catch(() => null),
-              session.send<{ result?: { value?: { vw: number; vh: number; scrollX: number; scrollY: number } } }>(
-                'Runtime.evaluate',
-                { expression: '({ vw: window.innerWidth, vh: window.innerHeight, scrollX: Math.round(window.scrollX || 0), scrollY: Math.round(window.scrollY || 0) })', returnByValue: true },
-                { sessionId },
-              ).catch(() => null),
-            ])
-            const viewport = vp?.result?.value
-            return viewport?.vw && viewport?.vh ? extractVisibleBackendIds(snap, viewport) : undefined
-          })()
-          visibilityBySession.set(sessionId, pending)
-        }
-        return pending
-      }
       return Promise.all(subFrames.map(async (frame) => {
-        const parentSessionId = frame.parentId ? framesById.get(frame.parentId)?.sessionId : undefined
         try {
           if (frame.sessionId) await accessibilityBySession.get(frame.sessionId)
-          const [result, visibleBackendNodeIds, owner] = await Promise.all([
+          const [result, visibleBackendNodeIds] = await Promise.all([
             session.send<{ nodes: RawAXNode[] }>('Accessibility.getFullAXTree', { frameId: frame.frameId }, { sessionId: frame.sessionId }),
-            options.viewportOnly && frame.sessionId ? childVisibility(frame.sessionId) : Promise.resolve(undefined),
-            options.viewportOnly && frame.parentId
-              ? session.send<{ backendNodeId?: number }>('DOM.getFrameOwner', { frameId: frame.frameId }, { sessionId: parentSessionId }).catch(() => null)
-              : Promise.resolve(null),
+            viewport?.forFrame(frame, framesById),
           ])
-          return { frame, nodes: result.nodes ?? [], visibleBackendNodeIds, ownerBackendNodeId: owner?.backendNodeId }
+          return { frame, nodes: result.nodes ?? [], visibleBackendNodeIds }
         } catch {
-          return { frame, nodes: [] as RawAXNode[], visibleBackendNodeIds: undefined, ownerBackendNodeId: undefined }
+          return { frame, nodes: [] as RawAXNode[], visibleBackendNodeIds: undefined }
         }
       }))
     })()
 
     const scopePromise = options.scope ? this.resolveScope(session, options.scope) : Promise.resolve(undefined)
-    const [meta, rawDomSnap, mainRes, scopeBackendNodeId, frameResults] = await Promise.all([
+    const [meta, visibleBackendNodeIds, mainRes, scopeBackendNodeId, frameResults] = await Promise.all([
       metaPromise,
-      domSnapPromise,
+      viewport?.main,
       mainAxPromise,
       scopePromise,
       frameResultsPromise,
@@ -470,16 +456,6 @@ export class SnapshotEngine {
         : m?.vw
           ? ` | Viewport: ${m.vw}x${m.vh}`
           : ''
-
-    const visibleBackendNodeIds =
-      options.viewportOnly && m?.vw && m?.vh
-        ? extractVisibleBackendIds(rawDomSnap, {
-            vw: m.vw,
-            vh: m.vh,
-            scrollX: m.scrollX ?? 0,
-            scrollY: m.scrollY ?? 0,
-          })
-        : undefined
 
     const mainNodes = mainRes.nodes ?? []
     if (mainNodes[0]?.frameId) this.mainFrameIds.set(session.tabId, mainNodes[0].frameId)
@@ -525,27 +501,16 @@ export class SnapshotEngine {
     const allRefs: Record<string, RefTarget> = { ...mainFormatted.refs }
     let nextRef = mainFormatted.nextRefIndex
 
-    const frameResultById = new Map(frameResults.map((result) => [result.frame.frameId, result]))
-    const frameIsVisible = (frame: FrameInfo, seen = new Set<string>()): boolean => {
-      if (!options.viewportOnly || !frame.parentId || seen.has(frame.frameId)) return true
-      seen.add(frame.frameId)
-      const result = frameResultById.get(frame.frameId)
-      const parent = frameResultById.get(frame.parentId)
-      if (parent && !frameIsVisible(parent.frame, seen)) return false
-      const parentVisibleIds = parent?.frame.sessionId ? parent.visibleBackendNodeIds : visibleBackendNodeIds
-      return !result?.ownerBackendNodeId || !parentVisibleIds || parentVisibleIds.has(result.ownerBackendNodeId)
-    }
-
     // Render each document once even when Chromium embeds its AX nodes in an ancestor response.
     for (const { frame, nodes, visibleBackendNodeIds: frameVisibleIds } of frameResults) {
-      if (!nodes.length || !frameIsVisible(frame)) continue
+      if (!nodes.length || frameVisibleIds?.size === 0) continue
       const formatted = formatAXTree(nodes, {
         sessionId: frame.sessionId,
         frameId: frame.frameId,
         includeText: options.includeText,
         interactiveOnly: options.interactiveOnly,
         maxDepth: options.maxDepth,
-        visibleBackendNodeIds: frame.sessionId ? frameVisibleIds : visibleBackendNodeIds,
+        visibleBackendNodeIds: frameVisibleIds,
         visitedBackendKeys,
         startingRefIndex: nextRef,
         existingRefByBackendKey: existingRefLookup,

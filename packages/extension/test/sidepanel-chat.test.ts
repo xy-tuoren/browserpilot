@@ -91,6 +91,53 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
     }
   })
 
+  it('enables Send only for a nonblank draft, including quick suggestions', async () => {
+    vi.spyOn(chatApi, 'fetchDetectedAgents').mockResolvedValue([])
+    const ctrl = new SidePanelChatController()
+    ctrl.init()
+    ctrl.onStateChanged('zh', true)
+    const input = byId<HTMLTextAreaElement>('chat-input')
+    const send = byId<HTMLButtonElement>('chat-send')
+    const type = (value: string) => {
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    expect(send.disabled).toBe(true)
+    type('   \n')
+    expect(send.disabled).toBe(true)
+    type('/orders')
+    expect(send.disabled).toBe(false)
+    type('')
+    expect(send.disabled).toBe(true)
+    await ctrl.insertSuggestion('汇总订单')
+    expect(send.disabled).toBe(false)
+  })
+
+  it('shows a pending connection without setup or a false send and keeps the draft across a restart', async () => {
+    const ctrl = new SidePanelChatController()
+    const agents = vi.spyOn(chatApi, 'fetchDetectedAgents').mockResolvedValue([])
+    const stream = vi.spyOn(chatApi, 'streamDaemonChat')
+    ctrl.init()
+    ctrl.onStateChanged('zh', false, undefined, true)
+    const section = byId('chat-section')
+    expect(section.textContent).toContain('正在连接本地服务')
+    expect(section.textContent).not.toContain('npm i')
+    expect(section.classList.contains('offline-welcome')).toBe(false)
+    const input = byId<HTMLTextAreaElement>('chat-input')
+    input.value = '等我确认后再提交'
+    expect(byId<HTMLButtonElement>('chat-send').disabled).toBe(true)
+    expect(agents).not.toHaveBeenCalled()
+    ctrl.onStateChanged('zh', true)
+    await vi.waitFor(() => expect(agents).toHaveBeenCalledTimes(1))
+    ctrl.onStateChanged('zh', false, undefined, true)
+    expect(input.value).toBe('等我确认后再提交')
+    expect(section.textContent).not.toContain('npm i')
+    ctrl.onStateChanged('zh', true)
+    await vi.waitFor(() => expect(agents).toHaveBeenCalledTimes(2))
+    expect(input.value).toBe('等我确认后再提交')
+    expect(stream).not.toHaveBeenCalled()
+  })
+
   it('only hides the disconnected welcome controls when history is empty and restores them on reconnect', async () => {
     const ctrl = new SidePanelChatController()
     ctrl.init()
@@ -304,6 +351,80 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
     expect(html).toContain('<a class="chat-link" href="https://example.com/docs"')
     expect(html).toContain('<strong>safe</strong>')
     expect(html).toContain('<code class="chat-inline-code">code</code>')
+  })
+
+  it('renders order summaries as scoped tables without eating prose or literal pipes', () => {
+    const target = document.createElement('div')
+    target.innerHTML = renderMarkdownSafe([
+      '找到 2 笔订单。',
+      '| 订单 | 进度 | 金额 |',
+      '| :--- | :---: | ---: |',
+      '| `SO|100` | **待处理** | 168 |',
+      '| A\\|B | [查看](https://example.org/detail) | 99 |',
+      '合计 267。',
+    ].join('\n'))
+    const table = target.querySelector('table')!
+    expect(table).toBeTruthy()
+    expect(table.querySelectorAll('thead th[scope=col]')).toHaveLength(3)
+    expect(table.querySelectorAll('tbody tr')).toHaveLength(2)
+    expect(table.querySelector('td code')?.textContent).toBe('SO|100')
+    expect(table.querySelector('td strong')?.textContent).toBe('待处理')
+    expect(table.querySelector('tbody tr:last-child td')?.textContent).toBe('A|B')
+    expect(table.querySelector('td a')?.getAttribute('href')).toBe('https://example.org/detail')
+    expect(table.querySelector('td:last-child')?.classList.contains('align-right')).toBe(true)
+    expect(target.querySelectorAll('.chat-p')).toHaveLength(2)
+    expect(target.textContent).toContain('合计 267。')
+  })
+
+  it('keeps fenced examples and malformed rows as text, including untrusted markup', () => {
+    const target = document.createElement('div')
+    target.innerHTML = renderMarkdownSafe([
+      '名称 | 数量',
+      '--- | ---',
+      '<img src="x"> | 5',
+      '[不打开](javascript:void) | 0',
+      'A | B | 这行不该丢失',
+      '',
+      '```md',
+      '| a | b |',
+      '|---|---|',
+      '| 3 | 4 |',
+      '```',
+      '正文 | 正文',
+      '--- | 值',
+    ].join('\n'))
+    expect(target.querySelectorAll('table')).toHaveLength(1)
+    expect(target.querySelector('.chat-code')?.textContent).toContain('| 3 | 4 |')
+    expect(target.querySelector('img,a,script')).toBeNull()
+    expect(target.querySelector('td')?.textContent).toBe('<img src="x">')
+    expect(target.textContent).toContain('A | B | 这行不该丢失')
+    expect(target.textContent).toContain('正文 | 正文')
+  })
+
+  it('copies only a completed response without the local tool output or reasoning', async () => {
+    const writeText = vi.fn(async (_text: string) => {})
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    const ctrl = new SidePanelChatController()
+    ctrl.init()
+    const msg: ChatMessage = {
+      id: 'table-reply', role: 'assistant', text: '', thinking: 'Internal plan',
+      tools: [{ callId: 'call', name: 'browser_snapshot', status: 'ok', output: 'Page contents' }],
+      permissions: [], streaming: true, agentName: 'Local Agent',
+    }
+    ;(ctrl as unknown as { messages: ChatMessage[] }).messages.push(msg)
+    const markdown = '**Ready**\n\nItem | Count\n--- | ---:\nA | 8'
+    ctrl.handleStreamEvent(msg, { type: 'delta', runId: 'r', text: markdown })
+    expect(document.querySelector('.chat-copy-reply')).toBeNull()
+    ctrl.handleStreamEvent(msg, { type: 'done', runId: 'r', durationMs: 900 })
+    const button = document.querySelector<HTMLButtonElement>('.chat-copy-reply')!
+    expect(button).toBeTruthy()
+    writeText.mockRejectedValueOnce(new Error('denied'))
+    button.click()
+    await vi.waitFor(() => expect(button.textContent).toMatch(/复制失败|Copy failed/))
+    button.click()
+    await vi.waitFor(() => expect(button.textContent).toMatch(/已复制|Copied/))
+    expect(writeText).toHaveBeenLastCalledWith(markdown)
+    expect(document.querySelector('td')?.textContent).toBe('A')
   })
 
   it('preserves open <details> nodes, DOM identity, thinking blocks, and user scroll position during delta streaming', () => {
@@ -768,11 +889,137 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
     expect(optBtns[0].querySelector('.chat-q-rec')?.textContent).toBe('推荐')
     expect(optBtns[1].querySelector('.chat-q-rec')).toBeNull()
 
-    // Clicking option 1 immediately sends "[1] 其他内容（错版交易帖）" and hides the QuestionCard
+    const draft = byId<HTMLTextAreaElement>('chat-input')
+    draft.value = '这条草稿暂时不要发出'
+    optBtns[1].click()
+    await vi.waitFor(() => expect(optBtns[1].getAttribute('aria-pressed')).toBe('true'))
+    expect(stream).not.toHaveBeenCalled()
     optBtns[0].click()
+    await vi.waitFor(() => expect(optBtns[0].getAttribute('aria-pressed')).toBe('true'))
+    expect(optBtns[1].getAttribute('aria-pressed')).toBe('false')
+    const submit = card.querySelector<HTMLButtonElement>('.chat-q-submit')!
+    expect(submit.textContent).toContain('发送回答')
+    submit.click()
+    submit.click()
     await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
     expect(stream.mock.calls[0][0].prompt).toBe('[1] 其他内容（错版交易帖）')
+    expect(document.querySelector('.chat-answer dd')?.textContent).toBe('其他内容（错版交易帖）')
+    expect(draft.value).toBe('这条草稿暂时不要发出')
     expect(pending.querySelector('.chat-question-card')).toBeNull()
+  })
+
+  it('does not interrupt typing, scopes number keys to the question and never auto-sends after composition', async () => {
+    vi.spyOn(chatApi, 'fetchDetectedAgents').mockResolvedValue([])
+    const stream = vi.spyOn(chatApi, 'streamDaemonChat').mockResolvedValue()
+    const ctrl = new SidePanelChatController()
+    ctrl.init()
+    const input = byId<HTMLTextAreaElement>('chat-input')
+    input.value = 'My draft'
+    input.focus()
+    ;(ctrl as unknown as { messages: ChatMessage[] }).messages.push({
+      id: 'question', role: 'assistant', text: '', thinking: '', permissions: [], tools: [{
+        callId: 'q', name: 'AskUserQuestion', status: 'ok', input: { questions: [
+          { question: 'Format?', options: ['PDF', 'CSV'] }, { question: 'Label?' },
+        ] },
+      }],
+    })
+    ctrl.onStateChanged('zh', true)
+    const pending = byId('chat-pending')
+    expect(pending.querySelector('.chat-q-resume')).toBeTruthy()
+    expect(document.activeElement).toBe(input)
+    pending.querySelector<HTMLButtonElement>('.chat-q-resume')!.click()
+    const sendKey = (target: Element, key: string, composing = false) =>
+      target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, isComposing: composing }))
+    await vi.waitFor(() => expect(document.activeElement?.className).toBe('chat-q-prompt'))
+    sendKey(document.activeElement!, '2')
+    await vi.waitFor(() => expect(pending.textContent).toContain('Label?'))
+    const text = pending.querySelector<HTMLInputElement>('.chat-q-other-input')!
+    text.focus()
+    text.value = '清单'
+    text.dispatchEvent(new Event('input', { bubbles: true }))
+    await vi.waitFor(() => expect(pending.querySelector('.chat-q-review')?.textContent).toContain('CSV'))
+    sendKey(text, 'Enter', true)
+    expect(document.activeElement).toBe(text)
+    sendKey(text, 'Enter')
+    expect(document.activeElement).toBe(pending.querySelector('.chat-q-submit'))
+    sendKey(document.activeElement!, 'Escape')
+    await vi.waitFor(() => expect(document.activeElement).toBe(input))
+    expect(input.value).toBe('My draft')
+    expect(stream).not.toHaveBeenCalled()
+  })
+
+  it('offers a standalone draft for a non-resumable question and never sends the selected answer on its own', async () => {
+    const ctrl = new SidePanelChatController()
+    const stream = vi.spyOn(chatApi, 'streamDaemonChat').mockResolvedValue()
+    vi.spyOn(chatApi, 'fetchDetectedAgents').mockResolvedValue([])
+    ctrl.init()
+    ;(ctrl as unknown as { messages: ChatMessage[] }).messages.push({
+      id: 'unavailable', role: 'assistant', text: 'Choose a format', thinking: '', permissions: [],
+      questionContext: null, tools: [{ name: 'AskUserQuestion', status: 'ok', callId: 'a', input: {
+        questions: [{ question: '选择导出格式', options: ['PDF', 'CSV'] }],
+      } }],
+    })
+    ctrl.onStateChanged('zh', true)
+    const pending = byId('chat-pending')
+    pending.querySelector<HTMLButtonElement>('.chat-q-opt')!.click()
+    const button = pending.querySelector<HTMLButtonElement>('.chat-q-submit')!
+    await vi.waitFor(() => expect(button.disabled).toBe(false))
+    expect(button.textContent).toContain('放入草稿')
+    expect(pending.textContent).toContain('原会话')
+    button.click()
+    const input = byId<HTMLTextAreaElement>('chat-input')
+    await vi.waitFor(() => expect(input.value).toMatch(/选择导出格式[\s\S]*PDF/))
+    expect(pending.querySelector('.chat-q-resume')).toBeTruthy()
+    expect(stream).not.toHaveBeenCalled()
+  })
+
+  it('keeps unsent drafts and partially answered questions with their own chat only in memory', async () => {
+    vi.spyOn(chatApi, 'fetchDetectedAgents').mockResolvedValue([])
+    const stream = vi.spyOn(chatApi, 'streamDaemonChat').mockResolvedValue()
+    const ctrl = new SidePanelChatController()
+    ctrl.init()
+    await ctrl.restorePersistedConversations()
+    const state = ctrl as unknown as { messages: ChatMessage[]; currentConvId: string }
+    state.messages.push({
+      id: 'ask-1', role: 'assistant', text: 'Prepare an export', thinking: '', permissions: [],
+      tools: [{ name: 'AskUserQuestion', status: 'ok', callId: 'q_one', input: { questions: [
+        { question: 'Which format?', options: ['PDF', 'CSV'] },
+        { question: 'Which fields?', options: ['Title', 'Status'], multiSelect: true },
+      ] } }],
+    })
+    ctrl.persistCurrentConversation()
+    const first = state.currentConvId
+    ctrl.onStateChanged('zh', true)
+    const draft = byId<HTMLTextAreaElement>('chat-input')
+    const pending = byId('chat-pending')
+    const click = (selector: string) => pending.querySelector<HTMLButtonElement>(selector)!.click()
+    draft.value = 'do not send this draft'
+    click('.chat-q-opt')
+    await vi.waitFor(() => expect(pending.textContent).toContain('Which fields?'))
+    click('.chat-q-opt')
+    click('.chat-q-other-toggle')
+    await vi.waitFor(() => expect(pending.querySelector('.chat-q-other-input')).toBeTruthy())
+    const custom = pending.querySelector<HTMLInputElement>('.chat-q-other-input')!
+    custom.value = 'private unsent note'
+    custom.dispatchEvent(new Event('input', { bubbles: true }))
+    await vi.waitFor(() => expect(pending.querySelector('.chat-q-review')?.textContent).toContain(custom.value))
+    ctrl.startNewConversation()
+    expect(draft.value).toBe('')
+    expect(pending.childElementCount).toBe(0)
+    draft.value = 'fresh scratch text'
+    ctrl.switchConversation(first)
+    expect(draft.value).toBe('do not send this draft')
+    expect(pending.textContent).toContain('Which fields?')
+    expect(pending.querySelector('.chat-q-opt[aria-pressed=true]')?.textContent).toContain('Title')
+    expect(pending.querySelector<HTMLInputElement>('.chat-q-other-input')?.value).toBe(custom.value)
+    ctrl.startNewConversation()
+    expect(draft.value).toBe('fresh scratch text')
+    ctrl.switchConversation(first)
+    ctrl.deleteConversation(first)
+    expect(draft.value).toBe('fresh scratch text')
+    expect(pending.childElementCount).toBe(0)
+    expect(JSON.stringify(await readStoredConversations())).not.toMatch(/scratch text|private unsent|do not send/)
+    expect(stream).not.toHaveBeenCalled()
   })
 
   it('supports multi-select toggling and inline custom reply submission inside QuestionCard', async () => {
@@ -849,6 +1096,7 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
     submitBtn.click()
     await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
     expect(stream.mock.calls[0][0].prompt).toBe('[1] 截图保存\n[3] 继续提交表单\nOther: 顺便检查网络面板')
+    expect(document.querySelector('.chat-answer dd')?.textContent).toBe('截图保存、继续提交表单、顺便检查网络面板')
     expect(pending.querySelector('.chat-question-card')).toBeNull()
   })
 
@@ -933,12 +1181,21 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
     expect(card.querySelectorAll('.chat-q-opt')).toHaveLength(2)
     expect(card.querySelectorAll('.chat-q-step-pill')).toHaveLength(2)
 
+    // Jumping to the last step never allows a partial answer.
+    card.querySelectorAll<HTMLButtonElement>('.chat-q-step-pill')[1].click()
+    await vi.waitFor(() => expect(card.textContent).toContain('问题 2 / 2'))
+    card.querySelectorAll<HTMLButtonElement>('.chat-q-opt')[1].click()
+    await vi.waitFor(() => expect(card.textContent).toContain('返回第 1 题'))
+    expect(stream).not.toHaveBeenCalled()
+    card.querySelector<HTMLButtonElement>('.chat-q-submit')!.click()
+    await vi.waitFor(() => expect(card.textContent).toContain('问题 1 / 2'))
     // Clicking option [2] on Q1 auto-advances immediately to Q2 (does not submit yet)
     card.querySelectorAll<HTMLButtonElement>('.chat-q-opt')[1].click()
     await vi.waitFor(() => expect(card.textContent).toContain('问题 2 / 2'))
     expect(stream).not.toHaveBeenCalled()
     expect(card.textContent).toContain('书签名称希望用哪种格式？')
-    expect(card.textContent).not.toContain('你想把网站放到 Chrome 收藏夹的哪个位置？')
+    expect(card.querySelector('.chat-q-prompt')?.textContent).not.toContain('你想把网站放到 Chrome 收藏夹的哪个位置？')
+    expect(card.querySelector<HTMLDetailsElement>('.chat-q-review')?.open).toBe(false)
     expect(card.querySelectorAll('.chat-q-step-pill')[0].textContent).toBe('✓')
 
     // Clicking Back returns to Q1 with option [2] preserved as selected
@@ -946,15 +1203,21 @@ describe('SidePanelChatController Preact incremental DOM streaming', () => {
     await vi.waitFor(() => expect(card.textContent).toContain('问题 1 / 2'))
     expect(card.querySelectorAll('.chat-q-opt')[1].classList.contains('is-selected')).toBe(true)
 
-    // Clicking Next returns to Q2, then clicking option [1] on the final question submits both answers
+    // Review and change the final answer before sending the whole set.
     card.querySelector<HTMLButtonElement>('.chat-q-submit')!.click()
     await vi.waitFor(() => expect(card.textContent).toContain('问题 2 / 2'))
     card.querySelectorAll<HTMLButtonElement>('.chat-q-opt')[0].click()
-
+    await vi.waitFor(() => expect(card.querySelector('.chat-q-review')?.textContent).toContain('按现有目录合并'))
+    expect(stream).not.toHaveBeenCalled()
+    card.querySelector<HTMLButtonElement>('.chat-q-submit')!.click()
     await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
     expect(stream.mock.calls[0][0].prompt).toBe(
       '1. 你想把网站放到 Chrome 收藏夹的哪个位置？\n   → [2] 按现有目录合并\n2. 书签名称希望用哪种格式？\n   → [1] 网站名 - 特点简述',
     )
+    const review = document.querySelector('.chat-answer')!
+    expect([...review.querySelectorAll('dt')].map(n => n.textContent)).toEqual(['你想把网站放到 Chrome 收藏夹的哪个位置？', '书签名称希望用哪种格式？'])
+    expect([...review.querySelectorAll('dd')].map(n => n.textContent)).toEqual(['按现有目录合并', '网站名 - 特点简述'])
+    expect(review.textContent).not.toMatch(/→|\[1\]|\[2\]/)
     expect(pending.querySelector('.chat-question-card')).toBeNull()
   })
 })

@@ -13,6 +13,7 @@ const fieldIsPrivate = `function() {
 /** One turn, one injected MCP connection. Never reconstruct a task from global tab activity. */
 export class ShortcutCapture {
   private steps: ReplayFlowStep[] = []
+  private earlier: ReplayFlowStep[] = []
   private issue?: ShortcutIssue
   private tabId?: number
   private pending = 0
@@ -23,6 +24,7 @@ export class ShortcutCapture {
     private readonly clientId: string,
     readonly runId?: string,
     private readonly fallbackSteps?: ReplayFlowStep[],
+    private afterAnswer = false,
   ) {}
 
   get savedName(): string | undefined {
@@ -41,6 +43,18 @@ export class ShortcutCapture {
     return Array.from(this.touched)
   }
 
+  get recordedTabId() { return this.tabId }
+
+  /** Import the sanitized template only. Prior actions are never dispatched
+   * again, and no old tab is added to this turn's release list. */
+  continueFrom(previous?: ChatShortcut, tabId?: number): void {
+    if (!previous) return this.reject('incomplete')
+    if ('issue' in previous) return this.reject(previous.issue)
+    if (tabId === undefined) return this.reject('multiple-tabs')
+    this.tabId = tabId
+    this.earlier = previous.steps
+  }
+
   private reject(issue: ShortcutIssue) {
     this.issue ??= issue
     this.steps = []
@@ -49,7 +63,9 @@ export class ShortcutCapture {
   finish(): ChatShortcut | undefined {
     if (this.pending) this.reject('incomplete')
     if (this.issue) return { issue: this.issue }
-    return makeChatShortcut(this.steps, true)
+    const draft = makeChatShortcut(this.steps, true, this.earlier)
+    if (draft && 'steps' in draft && this.afterAnswer) draft.afterAnswer = true
+    return draft
   }
 
   /**
@@ -60,8 +76,8 @@ export class ShortcutCapture {
   resolveForSave(): ChatShortcut | undefined {
     if (this.pending) return { issue: 'incomplete' }
     if (this.issue) return { issue: this.issue }
-    if (this.steps.length > 0) return makeChatShortcut(this.steps, true)
-    if (this.fallbackSteps?.length) return makeChatShortcut(this.fallbackSteps, true)
+    if (this.steps.length || this.earlier.length) return this.finish()
+    if (this.fallbackSteps?.length) return makeChatShortcut([], true, this.fallbackSteps)
     return undefined
   }
 
@@ -122,9 +138,19 @@ export class ShortcutCapture {
             (this.tabId !== undefined && this.tabId !== current)) return this.reject('multiple-tabs')
         if (name === 'browser_select_tab') return
         this.tabId = current
+        if (name === 'browser_handoff') {
+          // A preference has no replayable side effect. A manual step may
+          // change the page in ways that are absent from this recording.
+          const choice = result.structuredContent?.choiceIndex
+          if (!Array.isArray(args.choices)) return this.reject('manual-step')
+          if (result.structuredContent?.status !== 'completed' || choice === undefined ||
+              !Number.isInteger(choice) || choice < 0 || choice >= args.choices.length) return this.reject('incomplete')
+          this.afterAnswer = true
+          return
+        }
         if (sensitive && (name === 'browser_fill' || name === 'browser_type')) return this.reject('sensitive')
         const append = (step?: ReplayFlowStep) => {
-          if (!step || this.steps.length >= 100) return this.reject('unsupported')
+          if (!step || this.earlier.length + this.steps.length >= 100) return this.reject('unsupported')
           if (step.action === 'navigate') step.url = normalizeNavigationUrl(step.url)
           else if (origin && name !== 'browser_wait') step.expectedOrigin = origin
           for (const key of ['target', 'selector', 'fromTarget', 'toTarget', 'untilTarget', 'frame'] as const) {

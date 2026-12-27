@@ -13,6 +13,7 @@ Usage:
   browserpilot clients [--json]                          List connected browsers/profiles (* = active default)
   browserpilot agents [test <id>] [--json]               Detect or connectivity-test local CLI agents (ACP / JSONL / custom)
   browserpilot ask "<prompt>" [--agent <id>] [--permission-mode browser-only|ask|auto] [--json] [--client <id>] [--tab <id>] [-s <id>]  Ask a local CLI agent to act on Chrome
+  browserpilot ask --reply <replyId> "<answer>" [--permission-mode browser-only|ask|auto] [--json]
   browserpilot mcp [--full] [--caps <groups>] [--http [--port 19889]] [--cdp <url>]  Start MCP server (stdio or Streamable HTTP)
   browserpilot hook turn-ended [--session <id>] [--close-opened] [--keep-attached]   Clean up attached tabs at end of an agent turn
   browserpilot hook print <claude|codex|antigravity|all> [--close-opened]            Print copy-pasteable host Stop hook snippet
@@ -47,9 +48,10 @@ Direct Quick Commands:
   browserpilot tabs [list|read-all|group|ungroup|organize] [--mode summary|markdown|snapshot] [--strategy domain|topic] [--ids 1,2] [--title <name>] [--color <c>] [--json]
   browserpilot bookmarks [tree|search|add|mkdir|batch|update|move|remove] [--folder <path>] [--parent <id>] [--title <str>] [--url <url>] [--depth <N>] [--folders-only] [--ensure-folder] [--skip-duplicates] [--recursive] [--json]
   browserpilot frames [--tab <id>] [--json]
-  browserpilot find "<query>" [--limit <N>] [--viewport] [--tab <id>] [--json]
+  browserpilot find "<query>" [--frame <id|name|url|selector> | --main-only] [--limit <N>] [--viewport] [--tab <id>] [--json]
   browserpilot gif <start|frame|stop|clear|status|export> [outputPath] [--label <str>] [--width <N>] [--delay <ms>] [--tab <id>] [--json]
   browserpilot shortcut <list|save|get|run|delete> [name] [flow.json] [--inputs '<json>'] [--code <js>] [--desc <str>] [--json]
+      For a local date at run time, use "inputName":"day","datePreset":"yesterday" on a fill step and its checks.
   browserpilot schedule <list|add|remove|run-now> [name] [--every 30m] [--flow <path>] [--shortcut <name>] [--code <js>] [--agent-prompt "<prompt>"] [--agent <id>] [--headed] [--json]
   browserpilot memory <list|get|set|delete|clear> [domain] [key] [value] [--note <str>] [--json]
   browserpilot open <url> [--snapshot] [--background] [--no-group] [--tab-group <name>] [--json]
@@ -72,9 +74,10 @@ Direct Quick Commands:
   browserpilot tap <ref|locator> | --x <N> --y <N> [--diff] [--tab <id>] [--json]
   browserpilot swipe <from> <to> [--steps <N>] [--duration <ms>] [--tab <id>] [--json]
   browserpilot scroll [down|up|left|right] [--until <locator>] [--max-scrolls <N>] [--amount <px>] [--target <ref|sel>] [--diff] [--tab <id>] [--json]
+      For virtual lists omit --amount. Use --until 'text=Item' for a substring or 'text="Item"' for whole text including children.
   browserpilot dialog <accept|dismiss> [--prompt <text>] [--auto] [--tab <id>] [--json]
-  browserpilot wait [--selector <ref|loc>] [--expected-text <str> | --expected-value <str>] [--json] [--state visible|hidden|attached|detached] [--text <str>] [--gone] [--url <pat>] [--response <url>] [--fn <js>] [--popup] [--frame <f>] [--ms <N>] [--timeout <ms>]
-  browserpilot handoff "<message>" [--timeout <ms>] [--tab <id>] [--json]
+  browserpilot wait [--selector <ref|loc>] [--expected-text <str> | --exact-text <str> | --expected-value <str>] [--json] [--state visible|hidden|attached|detached] [--text <str>] [--gone] [--url <pat>] [--response <url>] [--fn <js>] [--popup] [--frame <f>] [--ms <N>] [--timeout <ms>]
+  browserpilot handoff "<message>" [--choices '["A","B"]'] [--timeout <ms>] [--tab <id>] [--json]
   browserpilot clipboard <read|write> [text] [--html <html>] [--tab <id>] [--json]
   browserpilot pdf [outputPath] [--landscape] [--scale <N>] [--pages <range>] [--tab <id>] [--json]
   browserpilot init-script <add|remove|list> [jsOrId] [--run-now] [--tab <id>] [--json]
@@ -100,6 +103,7 @@ const EXAMPLES: Record<string, string> = {
   setup: 'setup --dry-run', doctor: 'doctor --smoke', clients: 'clients --json', tabs: 'tabs list --json',
   snapshot: 'snapshot -i --viewport --json', find: 'find "Search" --json',
   ask: 'ask "Summarize this page" --permission-mode browser-only',
+  handoff: `handoff "Which format?" --choices '["CSV","PDF"]' --json`,
   shortcut: 'shortcut list --json', session: 'session list --json',
   batch: 'batch --status <operationId> --json', open: 'open https://example.com --background --json',
   mcp: 'mcp --caps=interaction', frames: 'frames --json',
@@ -125,10 +129,16 @@ export function printHelp(cmd?: string, flags: CliFlags = {}) {
   if (cmd) {
     const example = Object.hasOwn(EXAMPLES, cmd) ? EXAMPLES[cmd] : undefined
     text = [version + '  /  ' + cmd, '', line('用法', 'Usage'), usageFor(cmd),
-      ...(['ask', 'click', 'fill', 'wait', 'tabs', 'shortcut', 'snapshot', 'find', 'open', 'session', 'batch', 'exec'].includes(cmd)
+      ...(['ask', 'handoff', 'click', 'fill', 'wait', 'tabs', 'shortcut', 'snapshot', 'find', 'open', 'session', 'batch', 'exec'].includes(cmd)
         ? ['', line('选择浏览器', 'Select a browser') + '   --browser <name> | --profile <label> | --client <id>'] : []),
+      ...(cmd === 'wait' ? [line('用 --expected-text 核对是否包含，--exact-text 核对完整文字，--expected-value 核对表单值。完整文字比较会合并空白，区分大小写。',
+        'Use --expected-text for a substring, --exact-text for the entire label (case-sensitive, whitespace normalized), or --expected-value for an exact field value.')] : []),
       ...(cmd === 'ask' ? [line('默认仅浏览器。ask 模式在终端确认，auto 或 --local 自动批准本机权限。网页确认规则独立生效。',
-        'Default browser-only. Use ask for interactive permissions. auto or --local auto-approves local tools. Page approvals still apply.')] : []),
+        'Default browser-only. Use ask for interactive permissions. auto or --local auto-approves local tools. Page approvals still apply.'),
+        line('等待回答时返回 needs_input（退出码 2）。用原权限模式和一次性 replyId 在 15 分钟内回复。',
+          'needs_input exits with code 2. Reply within 15 minutes using the original permission mode and the one-use replyId.')] : []),
+      ...(cmd === 'handoff' ? [line('让用户在网页上操作，或用 --choices 提供 2 至 6 个选项。返回的 choiceIndex 从 0 开始。回答不代表授权。',
+        'Pause for a manual step or offer 2 to 6 options. choiceIndex starts at 0. An answer grants no permission.')] : []),
       ...(example ? ['', line('示例', 'Example'), '  browserpilot ' + example] : []),
     ].join('\n')
   } else if (flags.all) text = REFERENCE.trimEnd()

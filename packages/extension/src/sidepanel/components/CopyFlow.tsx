@@ -1,13 +1,15 @@
 import { render } from 'preact'
 import { useState } from 'preact/hooks'
-import { isChatCommandName } from '@browserpilot/protocol'
+import { isChatCommandName, type ShortcutDateField, type ShortcutDatePreset } from '@browserpilot/protocol'
+import { FlowParameter } from './FlowParameter.js'
+import { inputLabel } from '../shortcut-editor.js'
 import { DaemonHttpError, daemonFetchJson, getActiveTabContext, getDaemonConnection } from '../api.js'
 import { actionLabel, flowTitle } from '../flow-copy.js'
 import { identifyPage, samePage, type FlowPreview, type FlowTarget, type PanelRun } from '../flow-model.js'
 import type { ChatMessage } from '../chat-utils.js'
 import type { PanelFlows } from '../flows.js'
 
-const replaceable = ['click', 'dblclick', 'assert_visible', 'assert_text']
+const replaceable = ['click', 'dblclick', 'assert_visible', 'assert_text', 'assert_text_exact']
 export const canReplace = (step?: { action: string }) => !!step && replaceable.includes(step.action)
 
 // A proposal is a temporary UI affordance, never a command or a persisted control handle.
@@ -54,6 +56,18 @@ function CopyForm({ flow, panel, dialog, page, index, proposal }: Props) {
   const [busy, setBusy] = useState(false)
   const fields = flow.steps.some(s => !s.inputName && (s.action === 'fill' || s.action === 'type'))
   const [ask, setAsk] = useState(fields)
+  const [dates, setDates] = useState(new Map<number, ShortcutDatePreset | null>())
+  const seen = new Set<string>()
+  const inputs = flow.steps.flatMap((s, n) => {
+    if (s.action !== 'fill' && s.action !== 'type') return []
+    if (!s.inputName && !ask) return []
+    if (s.inputName && seen.has(s.inputName)) return []
+    if (s.inputName) seen.add(s.inputName)
+    const name = s.inputName || s.detail?.replace(/^[.#]/, '')
+    const preset = dates.has(n) ? dates.get(n) : s.datePreset
+    const label = name ? inputLabel(name, zh) : zh ? '第 ' + (n + 1) + ' 步的输入' : 'Input at step ' + (n + 1)
+    return [{ index: n, label, preset }]
+  })
   const origin = flow.steps[0]?.destination
   const maySkip = !!origin && flow.steps.length > 1 &&
     flow.steps.slice(1).every(s => !s.destination && (!s.expectedOrigin || s.expectedOrigin === origin))
@@ -79,9 +93,13 @@ function CopyForm({ flow, panel, dialog, page, index, proposal }: Props) {
         }
         repair = { index: step, selector: selector.trim(), clientId: page.clientId, tabId: page.tabId, pageDigest: page.pageDigest }
       }
-      const result = await daemonFetchJson<{ ok: boolean; name: string }>('/api/shortcuts/copy', {
+      const dateFields: ShortcutDateField[] = inputs.flatMap(({ index, preset }) =>
+        (preset ?? null) === (flow.steps[index].datePreset ?? null) ? [] : [{ index, datePreset: preset ?? null }])
+      const route = '/api/shortcuts/copy' + (dateFields.length ? '/dated' : '')
+      const result = await daemonFetchJson<{ ok: boolean; name: string }>(route, {
         method: 'POST', connection, body: { name: flow.name, revision: flow.revision, newName,
-          description: title.trim(), fromCurrentPage: current, askForValues: ask, repair },
+          description: title.trim(), fromCurrentPage: current, askForValues: ask, repair,
+          ...(dateFields.length && { dateFields }) },
       })
       if (!result.ok || result.name !== newName) throw new Error()
       dialog.close(newName)
@@ -100,8 +118,8 @@ function CopyForm({ flow, panel, dialog, page, index, proposal }: Props) {
   return <form autoComplete="off" onSubmit={event => { event.preventDefault(); void submit() }}>
     <header><h2 id="copy-heading">{proposal ? zh ? '检查 AI 修复建议' : 'Review the AI suggestion'
       : zh ? '另存为模板' : 'Save as template'}</h2>
-      <p>{zh ? '保留原命令 /' + flow.name + '，保存时不执行任何步骤。'
-        : 'Keeps /' + flow.name + '. Saving runs no steps.'}</p></header>
+      <p>{zh ? '保留原命令 /' + flow.name + '，保存时不会运行。'
+        : 'Keeps /' + flow.name + ' unchanged. No steps run.'}</p></header>
     <div class="flow-dialog-body">
       <label>{zh ? '名称' : 'Title'}<input required value={title} disabled={busy} maxLength={64}
         onInput={e => setTitle(e.currentTarget.value)} /></label>
@@ -109,9 +127,14 @@ function CopyForm({ flow, panel, dialog, page, index, proposal }: Props) {
         spellcheck={false} maxLength={48} onInput={e => setCommand(e.currentTarget.value.replace(/^\//, ''))} /></span></label>
       {fields && <div>
         <label class="copy-option"><input type="checkbox" checked={ask} disabled={busy}
-          onChange={e => setAsk(e.currentTarget.checked)} />{zh ? '每次运行时询问填写内容' : 'Ask for text on each run'}</label>
+          onChange={e => setAsk(e.currentTarget.checked)} />{zh ? '重新设置填写方式' : 'Replace fixed text with inputs'}</label>
         {!ask && <p>{zh ? '原有固定内容将明文复制到本机。' : 'Fixed text will be copied locally in plain text.'}</p>}
       </div>}
+      {inputs.map(({ index, label, preset }) => <div key={index} class="flow-param">
+        <FlowParameter label={label} zh={zh} busy={busy} value={preset ?? 'ask'} choose={mode => {
+          if (mode !== 'fixed') setDates(previous => new Map(previous).set(index, mode === 'ask' ? null : mode))
+        }} />
+      </div>)}
       {maySkip && <div>
         <label class="copy-option"><input type="checkbox" class="copy-current" disabled={busy} checked={current}
           onChange={e => setCurrent(e.currentTarget.checked)} />{zh ? '从同一网站的当前页开始' : 'Start on the current page of this site'}</label>

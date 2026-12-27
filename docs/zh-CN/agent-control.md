@@ -13,6 +13,18 @@ BrowserPilot 提供幂等的批次执行与回执机制，让 AI Agent 能够以
 3. 网页确认期间，终端会在标准错误流提示原标签页。确认最多等 45 秒，请求剩余时间不足时会提前结束。MCP 客户端可通过进度令牌接收提示。拒绝或超时均不会自动重发操作。
 4. `browserpilot ask "..." --permission-mode ask` 在交互终端列出 Agent 的授权选项。直接回车、无效选项、非交互输入以及 `--json` 模式都会拒绝待确认的权限请求。网页确认独立生效。
 
+扩展完成握手后才显示 **已连接**。连接过程中可以输入草稿，恢复后请手动发送。在 **任务** 中展开未通过的检查，点 **查看标签页** 可回到对应网页，不会重新执行指令。技术详情里可以找到标签页编号。
+
+若命令返回 `daemon_update_required`，正在运行的服务无法按指定的范围、核对方式或选项执行请求。请等当前任务结束，确认 CLI 和扩展已更新，再运行 `browserpilot daemon restart` 和 `browserpilot doctor --check --json`。重启后请重新观察页面，旧的问答凭据和批次记录可能已经失效。
+
+### 检查更新
+
+`doctor --check --json` 中的 `ready` 表示浏览器连接是否可用。服务版本不同时，另看 `update`。若其 `status` 为 `deferred`，`reason` 为 `busy` 时先等待任务结束并释放标签页，为 `newer` 时先升级本机 CLI。各浏览器的扩展更新提示在 `extensionUpdates` 中。用 `setup --dry-run` 预览，实际执行时若更新被暂缓，命令会返回非零退出码。
+
+### 查找虚拟列表中的一行
+
+`browserpilot scroll down --target '#orders' --until 'role=button[name="查看订单 347"]' --max-scrolls 80 --json` 会按容器可见高度滚动，并保留相邻两屏的重叠区域。名称后还有行号时，可用 `text=待处理` 搜索包含该词的元素。`text="待处理"` 要求元素的完整文本匹配，包括子元素。找不到时，先观察当前行。若 `stoppedBy` 为 `limit` 可继续搜索，`edge` 表示已到边缘，`stalled` 表示容器未移动。
+
 ## 标签页分组
 
 「自动分组 AI 新开的标签页」默认开启。AI 在窗口中新开第一个标签页时会创建 `browserpilot` 组，后续新页和并行任务共用这个组。读取、选择或操作已有标签页会保留原分组。遇到同名的用户组时，新页保持未分组。
@@ -25,7 +37,7 @@ BrowserPilot 提供幂等的批次执行与回执机制，让 AI Agent 能够以
 
 ## 观察、执行与核对
 
-侧栏 Agent 的默认 **仅浏览器** 模式提供 21 个工具，其中包括 `browser_batch`。外部 MCP 的默认 `core` 也有 21 个工具，包含 `browser_exec`。外部客户端可追加 `--caps=interaction` 开启批处理。工具分组决定列表，连接凭证决定权限。
+侧栏 Agent 的默认 **仅浏览器** 模式提供 22 个工具，其中包括 `browser_batch`。外部 MCP 的默认 `core` 也有 22 个工具，包含 `browser_exec`。外部客户端可追加 `--caps=interaction` 开启批处理。工具分组决定列表，连接凭证决定权限。
 
 1. 打开或跳转页面时，给 `browser_open_tab` 或 `browser_navigate` 传入 `returnSnapshot: true`，一次获取页面快照与元素引用；已有页面可用 `browser_snapshot` 或 `browser_find`。保留返回的 `clientId`、`tabId` 和 `operationId`（命令行可用 `browserpilot snapshot --json` 获取）。
 2. 将已知步骤放进一次 `browser_batch`，并在末尾加上结果断言：
@@ -43,7 +55,35 @@ BrowserPilot 提供幂等的批次执行与回执机制，让 AI Agent 能够以
 3. MCP 读取 `structuredContent`，命令行读取标准输出的 JSON：
    - `verified`：最后一项断言通过；
    - `completed`：步骤已执行完毕（未带最终断言）；
-   - 失败时检查 `completed`、`failedStep`（从 1 开始）、`reason` 与 `next`。提交结果不明时先观察页面，并用 `browser_wait` 配合 `expectedText` / `expectedValue` 单独复查，避免重复提交。
+   - 失败时检查 `completed`、`failedStep`（从 1 开始）、`reason` 与 `next`。提交结果不明时先观察页面，并用 `browser_wait` 配合 `expectedText` / `expectedExactText` / `expectedValue` 单独复查，避免重复提交。
+
+### 锁定子页面，核对实际结果
+
+```sh
+browserpilot find "核对订单" --frame "iframe#orders >> iframe#east" --viewport --json
+browserpilot wait --selector "iframe#orders >> iframe#east >> #count" --exact-text "1" --json
+```
+
+`find` 默认搜索主页面和 iframe。加 `--main-only` 只看主页面，或用 `--frame` 指定唯一的 ID、名称、网址或选择器链。匹配到多个子页面时，收窄选择器或用 `>> nth=1` 明确选择第二个。MCP 的 `browser_find` 对应 `includeIframes: false`、`frame` 和 `viewportOnly: true`。视口筛选会考虑父级的滚动、裁剪和二维变换。遇到无法可靠定位的三维变换，请先恢复平面布局。
+
+| 核对目标 | CLI 的 `wait --selector` 参数 | MCP 的 `browser_wait` 字段 | 批次步骤 |
+| --- | --- | --- | --- |
+| 显示文字中含有关键词 | `--expected-text` | `expectedText` | `assert_text` |
+| 完整的数量或状态 | `--exact-text` | `expectedExactText` | `assert_text_exact` |
+| 表单当前值完全一致 | `--expected-value` | `expectedValue` | `assert_value` |
+
+一次选一种。完整文字检查会忽略首尾空白、合并连续空白，区分大小写。例如期望「已确认」时，「未确认」和「已确认 2 笔」均无法通过。续跑时保留原检查类型和期望值。
+
+### 需要用户决定或手动操作时
+
+```sh
+browserpilot handoff "选择导出格式" --choices '["CSV","PDF"]' --json
+browserpilot handoff "请在此网页完成登录，然后继续" --timeout 120000 --json
+```
+
+- `browser_handoff` 的 `choices` 接受 2 至 6 个互不相同的单行选项。用户在原网页选择并发送后，`choiceIndex` 从 0 开始计数。选择 PDF 返回 1。回答只表达偏好，不会放行其他操作。
+- 省略选项时，由用户在网页中完成手动步骤并点击继续。手动操作可跨整页跳转，选择卡和操作确认卡在原文档离开后失效。请勿索取密码或验证码。
+- 等待时 CLI 在标准错误输出提示 `waiting_for_user`，支持进度的 MCP 客户端也能收到通知。同一连接上的其他任务应等用户完成后再控制该标签页。用户取消、超时或页面变化后，先重新观察，切勿猜测答案或重复提交。
 
 ---
 
@@ -75,6 +115,18 @@ browserpilot ask "排查登录接口失败原因" --agent claude-code --local
 Agent 对话默认使用**仅浏览器凭据**。守护进程放行网页上的单步工具，拒绝任意 `browser_exec`、原始 CDP、本地文件路径与已存工作流执行。内置 Codex 对话还会禁用原生本机工具和继承的第三方 MCP。命令行需要本机能力时使用 `--local`。自定义 CLI 适配器属于受信任的本机程序，受限 MCP 凭据不会对适配器进程本身实施操作系统级沙箱。
 
 侧边栏的「Agent 执行权限」按当前浏览器配置和 Agent 分别保存，新建对话、重开侧栏或重启浏览器后仍会沿用。「本地工具」会请求确认，「完全放行」会自动批准本地工具请求。选择「仅浏览器」即可撤销此前保存的授权。网页操作确认由「设置 → 安全与权限」单独管理。
+
+### 在终端回答追问
+
+支持结构化追问的 Agent 会列出题目和选项。交互式终端可以选编号、输入自定义内容，多选用逗号分隔，最后确认发送。直接回车可暂缓。只发送文字不会提前接管网页，首次使用网页工具时才建立控制。
+
+```sh
+browserpilot ask "整理订单，先向我确认筛选范围" --json
+# 仅在返回 needs_input 且 next 为 reply 时，使用本次返回的 replyId
+browserpilot ask --reply "$REPLY_ID" "仅待处理订单" --json
+```
+
+脚本收到 `status: "needs_input"` 时退出码为 2。读取 `questions` 后让用户决定。一次性 `replyId` 在原守护进程中最多保留 15 分钟，回复时沿用原权限模式，如有需要再次传入 `--permission-mode ask` 或 `auto`。不要切换 Agent、会话或浏览器。若 `next` 为 `new_prompt`、原网页已变化或凭据过期，先核对已执行的步骤，再由用户发起新指令。
 
 ---
 

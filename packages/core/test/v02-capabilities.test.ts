@@ -1,4 +1,4 @@
-import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { clickTestControl, findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
 import { type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
@@ -219,11 +219,14 @@ describe.skipIf(!chromeBin)('@browserpilot/core v0.2 real-world SPA, touch, virt
     })
     await expect
       .poll(
-        () => tab.page.evaluate<boolean>('typeof globalThis.__browserpilotApprovalDecision === "function" && Boolean(document.getElementById("__browserpilot_approval_host"))'),
+        () => tab.page.evaluate<boolean>('Boolean(document.getElementById("__browserpilot_approval_host"))'),
         { timeout: 5_000, interval: 40 },
       )
       .toBe(true)
-    await tab.page.evaluate('globalThis.__browserpilotApprovalDecision("allow")')
+    expect(await tab.page.evaluate('typeof globalThis.__browserpilotUserDecision')).toBe('undefined')
+    const whileReviewing = await tab.snapshots.capture(tab.session, { showDiffSinceLastCall: false })
+    expect(JSON.stringify(whileReviewing)).not.toMatch(/BrowserPilot · 操作确认|允许本次|信任本站并允许/)
+    await clickTestControl(tab.session, '允许本次')
     const allowRes = await allowPromise
     expect(allowRes.approved).toBe(true)
     expect(allowRes.cancelled).toBe(false)

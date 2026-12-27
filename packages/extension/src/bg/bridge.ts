@@ -9,7 +9,7 @@ import {
   type BridgeResponse,
   type ExtensionHelloMessage,
 } from '@browserpilot/protocol'
-import { bgState, broadcastUiUpdate, logActivity, updateBadge } from './state.js'
+import { bgState, broadcastUiUpdate, logActivity, pushControlBanner, updateBadge } from './state.js'
 import { interruptTasks } from './task-history.js'
 
 let nativePort: chrome.runtime.Port | null = null
@@ -19,7 +19,43 @@ let heartbeatTimer: ReturnType<typeof setInterval> | null = null
 let nativeRetryAfter = 0
 let nativeEverConnected = false
 let wsConsecutiveFailures = 0
-const chunkReassembler = new BridgeChunkReassembler()
+let chunkReassembler = new BridgeChunkReassembler()
+let handshakeTimer: ReturnType<typeof setTimeout> | undefined
+let bridgeEpoch = 0
+
+function clearHandshake() {
+  if (handshakeTimer !== undefined) clearTimeout(handshakeTimer)
+  handshakeTimer = undefined
+}
+
+function invalidateConnection() {
+  clearHandshake()
+  bridgeEpoch++
+  chunkReassembler = new BridgeChunkReassembler()
+  bgState.runtimeDaemon = null
+  bgState.bridgeReady = false
+}
+
+function beginHandshake() {
+  invalidateConnection()
+  handshakeTimer = setTimeout(() => {
+    if (bgState.bridgeReady) return
+    logActivity('bridge.timeout', 'error', 'Daemon handshake timed out')
+    disconnectTransport()
+    broadcastUiUpdate()
+    scheduleConnect(2_000)
+  }, 12_000)
+  updateBadge()
+  broadcastUiUpdate()
+}
+
+function acknowledgeBridge() {
+  clearHandshake()
+  bgState.bridgeReady = true
+  if (bgState.transportMode === 'native') nativeEverConnected = true
+  updateBadge()
+  broadcastUiUpdate()
+}
 
 type RpcExecutor = (method: string, params: Record<string, unknown>) => Promise<unknown>
 let rpcExecutor: RpcExecutor | null = null
@@ -103,26 +139,30 @@ function startHeartbeat(): void {
   }, 18_000)
 }
 
-export function disconnectTransport(): void {
+function interruptRequests(): void {
   void interruptTasks()
+  for (const [tabId, record] of bgState.attachedTabs) {
+    if (!record.handoffActive) continue
+    record.handoffActive = false
+    pushControlBanner(tabId, { active: true, clearDecision: true })
+  }
+}
+
+export function disconnectTransport(): void {
+  invalidateConnection()
+  if (reconnectTimer) clearTimeout(reconnectTimer)
+  reconnectTimer = null
+  interruptRequests()
   if (heartbeatTimer) {
     clearInterval(heartbeatTimer)
     heartbeatTimer = null
   }
-  if (nativePort) {
-    try {
-      nativePort.disconnect()
-    } catch {}
-    nativePort = null
-  }
-  if (ws) {
-    try {
-      ws.close()
-    } catch {}
-    ws = null
-  }
+  const port = nativePort, socket = ws
+  nativePort = null
+  ws = null
   bgState.transportMode = 'disconnected'
-  bgState.runtimeDaemon = null
+  try { port?.disconnect() } catch {}
+  try { socket?.close() } catch {}
   updateBadge()
 }
 
@@ -158,9 +198,9 @@ function handleTransportDisconnected(source: 'native' | 'websocket', wsOpened = 
     }
   }
   if (bgState.transportMode === source) {
-    void interruptTasks()
+    invalidateConnection()
+    interruptRequests()
     bgState.transportMode = 'disconnected'
-    bgState.runtimeDaemon = null
     if (heartbeatTimer) {
       clearInterval(heartbeatTimer)
       heartbeatTimer = null
@@ -203,6 +243,13 @@ async function handleBridgeMessage(msg: BridgeMessage): Promise<void> {
   }
   if (msg.type === 'pong') return
   if (msg.type === 'event') {
+    if (msg.event === 'bridge.reconnecting') {
+      if (bgState.bridgeReady) {
+        interruptRequests()
+        beginHandshake()
+      }
+      return
+    }
     if (msg.event === 'bridge.ready') {
       if (typeof msg.params?.daemonHttpUrl === 'string' && typeof msg.params?.daemonToken === 'string') {
         bgState.runtimeDaemon = {
@@ -220,13 +267,15 @@ async function handleBridgeMessage(msg: BridgeMessage): Promise<void> {
         config: bgState.config,
       })
       logActivity('bridge.ready', 'ok', `Connected via ${bgState.transportMode === 'native' ? 'Native Messaging' : 'WebSocket'}${ver}`)
-      updateBadge()
-      broadcastUiUpdate()
+      acknowledgeBridge()
     }
     return
   }
   if (msg.type !== 'request') return
 
+  // Older standalone WebSocket peers can start with an RPC instead of bridge.ready.
+  if (!bgState.bridgeReady && bgState.transportMode === 'websocket' && typeof msg.method === 'string') acknowledgeBridge()
+  const epoch = bridgeEpoch
   const req = msg as BridgeRequest
   const start = Date.now()
   let response: BridgeResponse
@@ -251,7 +300,7 @@ async function handleBridgeMessage(msg: BridgeMessage): Promise<void> {
     logActivity(req.method, 'error', message, req.params?.tabId as number | undefined, Date.now() - start)
   }
 
-  sendToBridge(response)
+  if (epoch === bridgeEpoch) sendToBridge(response)
 }
 
 export async function connectBridge(): Promise<void> {
@@ -264,17 +313,20 @@ export async function connectBridge(): Promise<void> {
       const port = chrome.runtime.connectNative(NATIVE_HOST_NAME)
       nativePort = port
       bgState.transportMode = 'native'
+      beginHandshake()
 
       let receivedValidTraffic = false
       port.onMessage.addListener((msg: unknown) => {
+        if (nativePort !== port) return
         receivedValidTraffic = true
-        nativeEverConnected = true
         wsConsecutiveFailures = 0
         void handleBridgeMessage(msg as BridgeMessage)
       })
       port.onDisconnect.addListener(() => {
         const err = chrome.runtime.lastError?.message
+        if (nativePort !== port) return
         if (!receivedValidTraffic) {
+          invalidateConnection()
           nativePort = null
           if (bgState.transportMode === 'native') bgState.transportMode = 'disconnected'
           if (heartbeatTimer) {
@@ -298,9 +350,7 @@ export async function connectBridge(): Promise<void> {
       })
 
       sendHello('native')
-      startHeartbeat()
-      updateBadge()
-      broadcastUiUpdate()
+      if (nativePort === port) startHeartbeat()
       return
     } catch {
       nativeRetryAfter = Date.now() + 60_000
@@ -333,21 +383,21 @@ export async function connectWebSocket(): Promise<void> {
     url.searchParams.set('token', effectiveToken)
     const socket = new WebSocket(url.toString())
     ws = socket
+    bgState.transportMode = 'websocket'
+    beginHandshake()
     let wsOpened = false
 
     socket.addEventListener('open', () => {
       if (ws !== socket) return
       wsOpened = true
       wsConsecutiveFailures = 0
-      bgState.transportMode = 'websocket'
       sendHello('websocket')
-      startHeartbeat()
-      updateBadge()
-      broadcastUiUpdate()
+      if (ws === socket) startHeartbeat()
       logActivity('bridge.connect', 'info', 'WebSocket')
     })
 
     socket.addEventListener('message', (ev) => {
+      if (ws !== socket) return
       try {
         const parsed = JSON.parse(String(ev.data)) as BridgeMessage
         void handleBridgeMessage(parsed)

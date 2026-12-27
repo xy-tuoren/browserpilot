@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import crypto from 'node:crypto'
 import {
   BROWSERPILOT_VERSION,
+  isQuestionTool,
   type AgentPermissionDecision,
   type AgentPermissionOption,
   type AgentStreamEvent,
@@ -49,15 +50,6 @@ interface ActiveTurnHandler {
   ) => Promise<AgentPermissionDecision>
   textBuffer: string
   toolStarts: Map<string, { name: string; startedAt: number; input?: unknown }>
-}
-
-const QUESTION_TOOL_NAME_RE = /\b(?:ask_question|ask_user_question|askuserquestion)\b/i
-
-function isQuestionPayload(name: string, input: unknown): boolean {
-  if (QUESTION_TOOL_NAME_RE.test(name)) return true
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return false
-  const questions = (input as { questions?: unknown }).questions
-  return Array.isArray(questions) && questions.length > 0
 }
 
 function extractTextFromUpdateContent(content: unknown): string {
@@ -443,7 +435,7 @@ export class AcpAgentClient {
           isError: status === 'failed',
           durationMs: started ? Date.now() - started.startedAt : undefined,
         })
-      } else if (status === 'pending' && callId && isQuestionPayload(name ?? '', input ?? started?.input)) {
+      } else if (status === 'pending' && callId && isQuestionTool({ name: name ?? '', input: input ?? started?.input })) {
         // ACP servers like `agy acp` pause ask_question as `pending` and finish the turn so
         // the user can answer in the next prompt; mark the tool call cleanly resolved.
         turn.toolStarts.delete(callId)

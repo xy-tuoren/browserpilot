@@ -34,6 +34,12 @@ function bootstrapContentScript(): void {
     if (!msg || typeof msg !== 'object') return false
     if (msg.type === 'browserpilot:control-banner') {
       receivedBanner = true
+      // The daemon loses its CDP context on detach. Remove the abandoned
+      // isolated-world card locally, without reattaching the debugger.
+      if (msg.clearDecision) {
+        document.getElementById('__browserpilot_handoff_host')?.remove()
+        document.getElementById('__browserpilot_approval_host')?.remove()
+      }
       updateControlBanner(msg)
       sendResponse({ ok: true })
       return false

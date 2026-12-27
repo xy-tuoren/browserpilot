@@ -7,12 +7,13 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import {
   resolveAgentPermissionMode,
+  PendingAgentQuestion,
   type AgentAdapterSpec,
   type AgentChatRequest,
   type AgentPermissionDecision,
   type AgentStreamEvent,
   type AgentTestResult,
-  type ReplayFlowStep,
+  type ChatShortcut,
 } from '@browserpilot/protocol'
 import { AcpAgentClient, type AcpMcpServerConfig } from './acp-client.js'
 import { ShortcutCapture } from './shortcut-capture.js'
@@ -75,7 +76,9 @@ export class AgentRunner {
   private acpPool = new Map<string, PooledAcpSession>()
   private captureIds = new WeakMap<AgentChatRequest, string>()
   private captures = new Map<string, ShortcutCapture>()
-  private recentDrafts = new Map<string, { steps: ReplayFlowStep[]; savedAt: number }>()
+  private recentDrafts = new Map<string, {
+    draft: ChatShortcut; savedAt: number; runId: string; tabId?: number; awaitingReply: boolean
+  }>()
   private inspections = new WeakMap<AgentChatRequest, InspectionLease>()
   private pendingPermissions = new Map<string, PendingPermission>()
   private sweepTimer: ReturnType<typeof setInterval>
@@ -222,7 +225,7 @@ export class AgentRunner {
     req: AgentChatRequest,
     emit: (event: AgentStreamEvent) => void,
     externalSignal?: AbortSignal,
-  ): Promise<{ runId: string; sessionId?: string; text: string; ok: boolean; error?: string }> {
+  ): Promise<{ runId: string; sessionId?: string; text: string; ok: boolean; error?: string; resumable?: boolean }> {
     const runId = req.runId?.trim() || `run_${crypto.randomBytes(6).toString('hex')}`
     req = { ...req }
     const promptText = req.prompt?.trim()
@@ -244,6 +247,10 @@ export class AgentRunner {
       ac.signal.throwIfAborted()
       const { spec, resolvedPath } = await resolveAgentAdapter(req.agentId)
       ac.signal.throwIfAborted()
+      const resumable = spec.protocol === 'acp' || !!spec.resumeArgs?.length
+      if ((req.replyPageDigest || req.replyId) && (!req.sessionId || !resumable)) {
+        throw new Error('This agent cannot resume its session. Send a new instruction with the full context.')
+      }
       if (req.inspectPageDigest) {
         if (!this.openInspection) throw new Error('Read-only inspection is unavailable.')
         req = { ...req, permissionMode: 'browser-only', allowLocalTools: false,
@@ -252,30 +259,41 @@ export class AgentRunner {
         ac.signal.throwIfAborted()
       }
       if (req.prepareShortcut && req.clientId) {
-        // An ACP process keeps its MCP connection across turns. Reuse only the
-        // connection key, never the previous actions or another session's draft.
+        // An ACP process keeps its MCP connection across turns. Each capture
+        // is new. Only an explicit reply may extend a pending template.
         const pooled = spec.protocol === 'acp' && req.sessionId
           ? this.acpPool.get(acpSessionKey(spec.id, req.sessionId, req)) : undefined
         const id = (pooled?.client.isAlive && pooled.captureId) || crypto.randomUUID()
         if (this.captures.has(id)) throw new Error('This agent session is already running.')
-        const draftKey = (sid?: string) => sid ? JSON.stringify([spec.id, sid, req.clientId]) : undefined
-        const remembered = draftKey(req.sessionId) ? this.recentDrafts.get(draftKey(req.sessionId)!) : undefined
-        const fallbackSteps = req.previousShortcutSteps?.length ? req.previousShortcutSteps : remembered?.steps
-        const capture = new ShortcutCapture(req.clientId, runId, fallbackSteps)
+        const draftKey = (sid?: string) => sid ? acpSessionKey(spec.id, sid, req) : undefined
+        const key = draftKey(req.sessionId)
+        const remembered = key ? this.recentDrafts.get(key) : undefined
+        const fresh = remembered && Date.now() - remembered.savedAt <= ACP_SESSION_TTL_MS ? remembered : undefined
+        const lastSteps = fresh && !fresh.awaitingReply && 'steps' in fresh.draft ? fresh.draft.steps : undefined
+        const fallbackSteps = req.previousShortcutSteps?.length ? req.previousShortcutSteps : lastSteps
+        const capture = new ShortcutCapture(req.clientId, runId, req.replyPageDigest ? undefined : fallbackSteps, !!req.replyPageDigest)
+        if (req.replyRunId && req.replyPageDigest) {
+          const original = fresh?.awaitingReply && fresh.runId === req.replyRunId ? fresh : undefined
+          capture.continueFrom(original?.draft, original?.tabId === req.activeTab?.tabId ? original?.tabId : undefined)
+        }
+        const question = new PendingAgentQuestion()
         this.captures.set(id, capture)
         this.captureIds.set(req, id)
         const send = emit
         emit = event => {
+          question.update(event)
           if (event.type !== 'done' || ac.signal.aborted) return send(event)
           const shortcut = capture.finish()
           const savedShortcut = capture.savedName
           const touchedTabIds = capture.touchedTabIds
           const key = draftKey(event.sessionId || req.sessionId)
-          if (key && shortcut) {
-            if ('steps' in shortcut) {
-              this.recentDrafts.set(key, { steps: shortcut.steps, savedAt: Date.now() })
-            } else {
-              this.recentDrafts.delete(key)
+          if (key) {
+            this.recentDrafts.delete(key)
+            if (shortcut) {
+              if (this.recentDrafts.size >= 64) this.recentDrafts.delete(this.recentDrafts.keys().next().value!)
+              this.recentDrafts.set(key, {
+                draft: shortcut, savedAt: Date.now(), runId, tabId: capture.recordedTabId, awaitingReply: !!question.read(),
+              })
             }
           }
           send({
@@ -319,10 +337,10 @@ export class AgentRunner {
       if (spec.protocol === 'acp') {
         return await this.runAcp(spec, resolvedPath, req, enrichedPrompt, runId, emit, ac.signal)
       }
-      if (spec.protocol === 'jsonl') {
-        return await this.runJsonl(spec, resolvedPath, req, enrichedPrompt, runId, emit, ac.signal)
-      }
-      return await this.runStdio(spec, resolvedPath, req, enrichedPrompt, runId, emit, ac.signal)
+      const result = spec.protocol === 'jsonl'
+        ? await this.runJsonl(spec, resolvedPath, req, enrichedPrompt, runId, emit, ac.signal)
+        : await this.runStdio(spec, resolvedPath, req, enrichedPrompt, runId, emit, ac.signal)
+      return { ...result, resumable }
     } catch (err) {
       const msg = ac.signal.aborted ? 'Cancelled by user' : err instanceof Error ? err.message : String(err)
       emit({ type: 'error', runId, message: msg })
@@ -471,9 +489,13 @@ export class AgentRunner {
             created = await client.loadSession(req.sessionId, cwd, mcpServers)
           } catch {
             signal.throwIfAborted()
+            if (req.replyPageDigest || req.replyId) throw new Error('The agent could not restore the question session. Answer not sent.')
             created = await client.newSession(cwd, mcpServers)
           }
         } else {
+          if (req.sessionId && (req.replyPageDigest || req.replyId)) {
+            throw new Error('The question session expired. Answer not sent.')
+          }
           created = await client.newSession(cwd, mcpServers)
         }
         signal.throwIfAborted()
@@ -828,6 +850,7 @@ export class AgentRunner {
 
   async dispose(): Promise<void> {
     clearInterval(this.sweepTimer)
+    this.recentDrafts.clear()
     for (const active of this.activeRuns.values()) {
       active.cancel()
     }

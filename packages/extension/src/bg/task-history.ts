@@ -1,4 +1,4 @@
-import type { PageApproval, TaskSummary } from '@browserpilot/protocol'
+import { isHandoff, isTaskOutcome, type PageApproval, type TaskSummary } from '@browserpilot/protocol'
 
 const key = 'browserpilot_tasks_v1'
 const maxHistory = 24
@@ -17,9 +17,7 @@ function record(input: Partial<TaskSummary>): TaskSummary | undefined {
   const action = source === 'chat' ? 'chat'
     : input.action && /^[a-z_]{1,48}$/.test(input.action) ? input.action : 'task'
   const row: TaskSummary = { source, status, runId, startedAt, action }
-  if (input.outcome && ['verified', 'approval_denied', 'approval_expired', 'approval_changed'].includes(input.outcome)) {
-    row.outcome = input.outcome
-  }
+  if (isTaskOutcome(input.outcome)) row.outcome = input.outcome
   if (Number.isSafeInteger(input.tabId)) row.tabId = input.tabId
   if (status !== 'running') row.finishedAt = Number.isSafeInteger(input.finishedAt) ? input.finishedAt : Date.now()
   if (Number.isSafeInteger(input.total) && input.total! > 0 && Number.isSafeInteger(input.completed) &&
@@ -96,7 +94,7 @@ export function setPageApproval(data: Partial<PageApproval> & { closed?: boolean
   if (data.closed) { if (removeApproval(id)) change(); return }
   if (typeof tabId !== 'number' || !Number.isSafeInteger(tabId) || !source || !sources.has(source) ||
       !action || !/^[a-z_]{1,48}$/.test(action) || !expiresAt || !Number.isSafeInteger(expiresAt) ||
-      expiresAt <= Date.now() || expiresAt > Date.now() + 60_000) return
+      expiresAt <= Date.now() || expiresAt > Date.now() + (isHandoff(action) ? 2_147_483_647 : 60_000)) return
   removeApproval(id)
   const timer = setTimeout(() => { if (approvals.delete(id)) change() }, expiresAt - Date.now())
   const runId = data.runId && idPattern.test(data.runId) ? data.runId : undefined

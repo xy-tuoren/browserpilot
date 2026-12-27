@@ -375,7 +375,7 @@ describe('v1.7 Architecture, Schema Validation, Lifecycle GC, Windows Host & Typ
     await transport.close()
   })
 
-  it('reduces upfront MCP schema payload by >65% in default core mode while supporting --caps and --full', () => {
+  it('reduces upfront MCP schema payload by >60% in default core mode while supporting --caps and --full', () => {
     const coreTools = resolveMcpToolDefinitions()
     const fullTools = resolveMcpToolDefinitions({ full: true })
     const customCaps = resolveMcpToolDefinitions({ capabilities: 'devtools,media' })

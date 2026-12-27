@@ -5,7 +5,7 @@ import path from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { findTestChrome } from '../../../scripts/test-chrome.js'
+import { clickTestControl, findTestChrome } from '../../../scripts/test-chrome.js'
 import { launchManagedBrowser, type LaunchedBrowserHandle } from '../src/cli/launch.js'
 import { BrowserPilotDaemon } from '../src/daemon.js'
 import { DaemonClient } from '../src/client.js'
@@ -66,6 +66,105 @@ describe.skipIf(!findTestChrome())('agent control over MCP and CLI', () => {
     const nav = await call('browser_navigate', { url, waitUntil: 'load' })
     expect(nav.isError, JSON.stringify(nav.content)).toBeFalsy()
     tabId = target.tabId
+  })
+
+  it('keeps a held key out of manual handoff and still allows its separately approved release', async () => {
+    const tab = await daemon.getManager(target.clientId).getOrAttachTab(tabId)
+    let released = false
+    const held = { ...target, key: 'Shift', action: 'down' }
+    await tab.page.evaluate(`window.keys = []
+      document.onkeydown = e => keys.push(e.type)
+      document.onkeyup = e => keys.push(e.type)`)
+    expect((await client.callTool('browser_press_key', held)).isError).toBeFalsy()
+    try {
+      const handoff = await client.callTool('browser_handoff', { ...target, message: 'Choose a format', choices: ['PDF', 'CSV'], timeoutMs: 500 })
+      expect(handoff.structuredContent).toMatchObject({ status: 'rejected', reason: 'tab_busy', next: 'observe' })
+      expect(await tab.page.evaluate('!!document.getElementById("__browserpilot_handoff_host")')).toBe(false)
+      vi.stubEnv('BROWSERPILOT_APPROVAL_MODE', 'strict')
+      const ac = new AbortController()
+      const release = client.callTool('browser_press_key', { ...held, action: 'up' }, undefined, {
+        signal: ac.signal,
+      })
+      try {
+        await vi.waitFor(async () => expect(await tab.page.evaluate('!!document.getElementById("__browserpilot_approval_host")')).toBe(true))
+        expect(await tab.page.evaluate('window.keys')).toEqual(['keydown'])
+        await clickTestControl(tab.session, '允许本次')
+        expect((await release).isError).toBeFalsy()
+        released = true
+        expect(await tab.page.evaluate('window.keys')).toEqual(['keydown', 'keyup'])
+      } finally {
+        ac.abort()
+        await release.catch(() => {})
+      }
+    } finally {
+      vi.stubEnv('BROWSERPILOT_APPROVAL_MODE', 'off')
+      if (!released) await tab.page.pressKey('Shift', { action: 'up' })
+    }
+  })
+
+  it('waits for an explicit choice over MCP without accepting answers from page scripts or echoing them', async () => {
+    const tab = await daemon.getManager(target.clientId).getOrAttachTab(tabId)
+    const input = { tabId, message: 'Which receipt format?', choices: ['Editable spreadsheet', 'Printable copy'], timeoutMs: 9000 }
+    const ac = new AbortController()
+    const progress: string[] = []
+    const pending = mcp.callTool({ name: 'browser_handoff', arguments: input }, undefined, {
+      signal: ac.signal, onprogress: notice => progress.push(notice.message ?? ''),
+    })
+    try {
+      await vi.waitFor(() => expect(progress.join(' ')).toContain('Choose'))
+      expect(await tab.page.evaluate('typeof globalThis.__browserpilotUserDecision')).toBe('undefined')
+      await clickTestControl(tab.session, 'Editable spreadsheet')
+      expect((await call('browser_click', { target: '#send' })).structuredContent).toMatchObject({ reason: 'user_input_pending' })
+      await clickTestControl(tab.session, 'Printable copy')
+      await clickTestControl(tab.session, '发送选择')
+      const result = await pending
+      expect(result.structuredContent).toMatchObject({ status: 'completed', next: 'observe', choiceIndex: 1, tabId })
+      expect(JSON.stringify(result.content)).toContain('choiceIndex=1')
+      expect(JSON.stringify([result, progress])).not.toMatch(/spreadsheet|Printable|receipt format/)
+      expect(await submits()).toBe('0')
+    } finally { ac.abort(); await pending.catch(() => {}) }
+  })
+
+  it('invalidates a question or approval on a document change without re-prompting', async () => {
+    const tab = await daemon.getManager(target.clientId).getOrAttachTab(tabId)
+    for (const manual of [true, false]) {
+      await tab.page.evaluate("document.querySelector('#send').textContent='Pay now'")
+      const waiting = manual
+        ? call('browser_handoff', { message: 'Choose one', choices: ['One', 'Two'], timeoutMs: 4000 })
+        : call('browser_click', { target: '#send' })
+      const selector = manual ? '__browserpilot_handoff_host' : '__browserpilot_approval_host'
+      const visible = () => tab.page.evaluate('!!document.getElementById("' + selector + '")')
+      await vi.waitFor(async () => expect(await visible()).toBe(true))
+      await tab.session.transport.send(tabId, 'Page.reload', {})
+      expect((await waiting).structuredContent).toMatchObject({
+        status: 'rejected', reason: manual ? 'handoff_changed' : 'approval_changed',
+      })
+      await vi.waitFor(async () => expect(await tab.page.evaluate('document.readyState')).toBe('complete'))
+      expect(await visible()).toBe(false)
+      expect(await submits()).toBe('0')
+    }
+  })
+
+  it('rejects invalid or ambiguous questions before any waiting notice', async () => {
+    const notices: unknown[] = []
+    for (const choices of [null, 'one', [], ['A'], ['A', 'A '], ['a', 2], ['A', '\n'], ['A', 'x'.repeat(81)],
+      ['A', 'B', 'C', 'D', 'E', 'F', 'G'], ['x', 'y\u202Ebad']]) {
+      const result = await client.callTool('browser_handoff', { ...target, message: 'Choose', choices, timeoutMs: 150 },
+        undefined, { onApproval: info => notices.push(info) })
+      expect(result.structuredContent).toMatchObject({ status: 'rejected', reason: 'invalid_choices', next: 'fix_request' })
+    }
+    expect(notices).toEqual([])
+  })
+
+  it('reports an expired manual handoff as a failed CLI operation and removes the card', async () => {
+    const cli = await runCli(home, ['handoff', 'Check the sample page', '--tab', String(tabId), '--client',
+      target.clientId, '--timeout', '350', '--json'])
+    expect(cli.code).toBe(1)
+    expect(JSON.parse(cli.stdout)).toMatchObject({
+      status: 'failed', reason: 'handoff_expired', next: 'inspect', tabId, clientId: target.clientId,
+    })
+    const tab = await daemon.getManager(target.clientId).getOrAttachTab(tabId)
+    expect(await tab.page.evaluate('!!document.getElementById("__browserpilot_handoff_host")')).toBe(false)
   })
 
   it('reports an MCP page prompt and cancels the pending click when its caller cancels', async () => {
@@ -146,6 +245,95 @@ describe.skipIf(!findTestChrome())('agent control over MCP and CLI', () => {
     expect(click).toMatchObject({ ...target, status: 'completed', output: expect.stringContaining('Page Diff') })
     expect(await json('wait', '--selector', '#receipt', '--expected-text', 'Confirmed', ...route))
       .toMatchObject({ ...target, status: 'verified' })
+    expect(await submits()).toBe('1')
+  }, 15_000)
+
+  it('saves date templates in CLI and resolves them for MCP and CLI runs without replaying unbound steps', async () => {
+    const tab = await daemon.getManager(target.clientId).getOrAttachTab(tabId)
+    await tab.page.evaluate("document.querySelector('#city').type = 'date'")
+    const field = { target: '#city', inputName: 'start', datePreset: 'month-start' }
+    const steps = [{ action: 'click', target: '#send' }, { action: 'fill', ...field },
+      { action: 'assert_value', ...field }, { action: 'fill', target: '#city', inputName: 'day', datePreset: 'yesterday' }]
+    const file = path.join(home, 'calendar.json')
+    await fs.writeFile(file, JSON.stringify({ version: 1, steps }))
+    const saved = await runCli(home, ['shortcut', 'save', 'calendar', file, '--json'])
+    expect(saved.code, saved.stdout + saved.stderr).toBe(0)
+    expect(JSON.parse(saved.stdout).shortcut.steps).toEqual(steps)
+    const restricted = await call('browser_shortcuts', { action: 'run', name: 'calendar' })
+    expect(restricted.isError).toBe(true)
+    expect(JSON.stringify(restricted.content)).toContain('requires Allow Local Tools')
+    expect((await batch(steps)).isError).toBe(true)
+    expect(await submits()).toBe('0')
+    const expected = new Date()
+    expected.setDate(expected.getDate() - 1)
+    const day = [expected.getFullYear(), expected.getMonth() + 1, expected.getDate()].map(v => String(v).padStart(2, '0')).join('-')
+    const local = new Client({ name: 'calendar-test', version: '1' })
+    await local.connect(new StdioClientTransport({
+      command: process.execPath, args: [path.resolve(import.meta.dirname, '../dist/cli.js'), 'mcp'],
+      env: { BROWSERPILOT_HOME: home },
+    }))
+    try {
+      const run = (inputs?: Record<string, string>) => local.callTool({ name: 'browser_shortcuts',
+        arguments: { ...target, action: 'run', name: 'calendar', inputs } })
+      const override = await run({ day: '2024-02-29' })
+      expect(override.isError).toBe(true)
+      expect(JSON.stringify(override.content)).toContain('Invalid shortcut date')
+      expect(await submits()).toBe('0')
+      const result = await run()
+      expect(result.isError, JSON.stringify(result.content)).toBeFalsy()
+    } finally {
+      await local.close()
+    }
+    expect(await tab.locator('#city').inputValue()).toBe(day)
+    const replay = await runCli(home, ['shortcut', 'run', 'calendar', '--tab', String(tabId), '--client', target.clientId, '--json'])
+    expect(replay.code, replay.stdout + replay.stderr).toBe(0)
+    expect(await tab.locator('#city').inputValue()).toBe(day)
+    expect(await submits()).toBe('2')
+  }, 18_000)
+
+  it('distinguishes exact labels and counts from substrings over MCP and the CLI without printing the expected data', async () => {
+    const tab = await daemon.getManager(target.clientId).getOrAttachTab(tabId)
+    await tab.page.evaluate('receipt.textContent="  Not    Confirmed  "; submits.textContent="10"')
+    const check = (args: Record<string, unknown>) => call('browser_wait', { selector: '#receipt', timeoutMs: 350, ...args })
+    expect((await check({ expectedText: 'Confirmed' })).structuredContent).toMatchObject({ status: 'verified' })
+    const mismatch = await check({ expectedExactText: 'Confirmed' })
+    expect(mismatch.isError).toBe(true)
+    expect(mismatch.structuredContent).toMatchObject({ status: 'failed', reason: 'mismatch' })
+    expect(JSON.stringify(mismatch)).not.toContain('Confirmed')
+    expect((await check({ expectedExactText: 'Not Confirmed' })).structuredContent).toMatchObject({ status: 'verified' })
+    expect((await check({ expectedExactText: 'not confirmed' })).isError).toBe(true)
+    expect((await check({ expectedText: 'Confirmed', expectedExactText: 'Not Confirmed' })).isError).toBe(true)
+    expect((await check({ expectedValue: 'no', expectedExactText: 'Not Confirmed' })).isError).toBe(true)
+    const route = ['--client', target.clientId, '--tab', String(tabId), '--timeout', '300', '--json']
+    const cli = (...args: string[]) => runCli(home, ['wait', '--selector', '#submits', ...args, ...route])
+    const hidden = await cli('--exact-text', 'private-expectation')
+    expect(hidden.code).toBe(1)
+    expect(hidden.stdout + hidden.stderr).not.toContain('private-expectation')
+    const ten = await cli('--exact-text', '10')
+    expect(ten.code).toBe(0)
+    expect(JSON.parse(ten.stdout)).toMatchObject({ status: 'verified' })
+    expect((await cli('--exact-text', '1')).code).toBe(1)
+    expect((await cli('--expected-text', '1')).code).toBe(0)
+    expect((await cli('--exact-text', '10', '--expected-text', '1')).code).toBe(1)
+  }, 15_000)
+
+  it('stops at an exact count mismatch and rejects a weaker assertion on resume', async () => {
+    const tab = await daemon.getManager(target.clientId).getOrAttachTab(tabId)
+    await tab.page.evaluate('submits.textContent="9"')
+    const snapshot = await call('browser_snapshot', { interactiveOnly: true })
+    const { operationId } = snapshot.structuredContent as { operationId: string }
+    const steps = [{ action: 'click', target: '#send' },
+      { action: 'assert_text_exact', target: '#submits', value: '1', timeoutMs: 400 }]
+    const first = await call('browser_batch', { steps, operationId })
+    expect(first.structuredContent).toMatchObject({ status: 'failed', failedStep: 2, resumeFrom: 2, completed: 1 })
+    expect(await submits()).toBe('10')
+    const weaker = await call('browser_batch', {
+      operationId, resumeFrom: 2, steps: [{ ...steps[1], action: 'assert_text' }],
+    })
+    expect(weaker.isError).toBe(true)
+    await tab.page.evaluate('submits.textContent="1"')
+    const finished = await call('browser_batch', { operationId, resumeFrom: 2, steps })
+    expect(finished.structuredContent).toMatchObject({ status: 'verified', completed: 2, checksPassed: 1 })
     expect(await submits()).toBe('1')
   })
 
@@ -237,6 +425,42 @@ describe.skipIf(!findTestChrome())('agent control over MCP and CLI', () => {
     expect(await submits()).toBe('1')
   }, 15_000)
 
+  it('finds one document over MCP and CLI, rejects ambiguous scopes, and uses the chosen live ref', async () => {
+    const tab = await daemon.getManager(target.clientId).getOrAttachTab(tabId)
+    await tab.page.evaluate(`(() => {
+      for (const name of ['west', 'east']) {
+        const el = document.createElement('iframe')
+        el.id = el.name = name
+        el.srcdoc = '<button onclick="this.textContent=window.name">Export ' + name + '</button>'
+        document.body.append(el)
+      }
+    })()`)
+    await tab.page.waitForLocator('#east >> button')
+    const found = await call('browser_find', { frame: '#east', query: 'Export', viewportOnly: true })
+    expect(found.structuredContent).toMatchObject({ matches: 1, status: 'observed' })
+    const text = JSON.stringify(found.content)
+    expect(text).toContain('Export east')
+    expect(text).not.toContain('Export west')
+    const ref = text.match(/\[(e\d+)\]/)?.[1]
+    expect(ref).toBeTruthy()
+    const clicked = await call('browser_click', { target: ref })
+    expect(clicked.isError).toBeFalsy()
+    expect(await tab.page.evaluate('document.querySelector("button").innerText', { frame: '#east' })).toBe('east')
+    expect(await tab.page.evaluate('document.querySelector("button").innerText', { frame: '#west' })).toBe('Export west')
+    const cli = (...args: string[]) => runCli(home, ['find', 'Export', '--tab', String(tabId), '--client', target.clientId, '--json', ...args])
+    const main = await cli('--main-only')
+    expect(JSON.parse(main.stdout)).toMatchObject({ status: 'observed', matches: 0 })
+    const sibling = await cli('--frame', 'west')
+    expect(JSON.parse(sibling.stdout)).toMatchObject({ status: 'observed', matches: 1 })
+    expect(sibling.stdout).toContain('Export west')
+    const missing = await cli('--frame', '#not-there')
+    expect(missing.code).toBe(1)
+    expect(missing.stdout).not.toContain('Export west')
+    const ambiguous = await cli('--frame', 'about:srcdoc')
+    expect(ambiguous.code).toBe(1)
+    expect(JSON.parse(ambiguous.stdout).error).toMatch(/ambiguous/i)
+  }, 15_000)
+
   it('exposes the browser route and observation scope in MCP without copying the page into metadata', async () => {
     const tools = (await mcp.listTools()).tools
     expect(tools.find((item) => item.name === 'browser_batch')?.inputSchema.properties).toHaveProperty('clientId')
@@ -254,6 +478,20 @@ describe.skipIf(!findTestChrome())('agent control over MCP and CLI', () => {
     const other = await call('browser_click', { clientId: 'wrong-cdp', target: '#send' })
     expect(other.isError).toBe(true)
     expect(await submits()).toBe('0')
+  })
+
+  it('reports why a search stopped and explains exact text without relaxing the locator', async () => {
+    const tab = await daemon.getManager(target.clientId).getOrAttachTab(target.tabId)
+    await tab.page.evaluate(`document.body.innerHTML = '<div style="height:2000px"><span>Juniper Archive <small>· #347</small></span></div>'`)
+    const miss = await call('browser_scroll', { untilTarget: 'text="Juniper Archive"', maxScrolls: 1 })
+    expect(miss.isError).toBe(true)
+    expect(miss.structuredContent).toMatchObject({ reason: 'not_found', next: 'observe', stoppedBy: 'limit', attempts: 1 })
+    expect(JSON.stringify(miss.content)).toContain('child text')
+    const edge = await call('browser_scroll', { untilTarget: '#missing', direction: 'up', maxScrolls: 3 })
+    expect(edge.structuredContent).toMatchObject({ stoppedBy: 'edge', found: false })
+    expect(JSON.stringify(edge.content)).not.toContain('child text')
+    const found = await call('browser_scroll', { untilTarget: 'text=Juniper Archive', maxScrolls: 1 })
+    expect(found.structuredContent).toMatchObject({ status: 'completed', found: true, attempts: 0 })
   })
 
   it('stops when scroll cannot find the requested item and does not click a fallback row', async () => {

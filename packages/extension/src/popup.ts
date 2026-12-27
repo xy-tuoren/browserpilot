@@ -4,7 +4,17 @@ import { resolveTheme, systemTheme } from './theme.js'
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 
+const dirty = new Set<HTMLInputElement>()
+const advanced = {
+  daemonUrl: $<HTMLInputElement>('inp-daemon-url'),
+  authToken: $<HTMLInputElement>('inp-auth-token'),
+  domains: $<HTMLInputElement>('inp-blocked-domains'),
+}
+const saveButton = $<HTMLButtonElement>('btn-save-settings')
+const copyButton = $<HTMLButtonElement>('ext-id-row')
+const feedback = $('popup-feedback')
 let currentState: ExtensionState | null = null
+const language = () => resolveLang(currentState?.config.language)
 let currentWindowId: number | undefined
 let saveFeedbackTimer: ReturnType<typeof setTimeout> | null = null
 let copyFeedbackTimer: ReturnType<typeof setTimeout> | null = null
@@ -75,8 +85,10 @@ function applyLabels(lang: ExtensionLanguage, isDark: boolean): void {
   $('lbl-daemon-url').textContent = t.daemonUrlLabel
   $('lbl-auth-token').textContent = t.authTokenLabel
   $<HTMLInputElement>('inp-auth-token').placeholder = t.authTokenPlaceholder
-  if (!saveFeedbackTimer) {
-    $('btn-save-settings').textContent = t.save
+  copyButton.title = lang === 'zh' ? '复制扩展 ID' : 'Copy extension ID'
+  if (!saveFeedbackTimer && !saveButton.hasAttribute('aria-busy')) {
+    saveButton.textContent = t.save
+    saveButton.disabled = !dirty.size
   }
   if (!copyFeedbackTimer) {
     $('lbl-ext-id').textContent = t.extIdLabel
@@ -108,30 +120,28 @@ function render(state: ExtensionState): void {
   } else if (state.connected) {
     dot.className = 'dot on'
     badge.className = 'status-text on'
-    badge.textContent = state.transport === 'native' ? t.statusNative : t.statusWs
+    badge.textContent = t.statusNative
     setButtonLabel(btnPause, t.pause)
     btnPause.className = 'secondary'
   } else {
     dot.className = 'dot'
     badge.className = 'status-text'
-    badge.textContent = t.statusOffline
+    badge.textContent = state.connecting ? t.statusConnecting : t.statusOffline
     setButtonLabel(btnPause, t.pause)
     btnPause.className = 'secondary'
   }
 
+  badge.title = state.connected && state.transport !== 'native' ? t.statusWs : badge.textContent
   $<HTMLInputElement>('opt-auto-attach').checked = state.config.autoAttach
   $<HTMLInputElement>('opt-highlights').checked = state.config.showHighlights
   $<HTMLInputElement>('opt-cursor').checked = state.config.showGhostCursor
   $<HTMLInputElement>('opt-groups').checked = state.config.groupTabs
 
-  const urlInput = $<HTMLInputElement>('inp-daemon-url')
-  const tokenInput = $<HTMLInputElement>('inp-auth-token')
-  const blockedInput = $<HTMLInputElement>('inp-blocked-domains')
-  if (document.activeElement !== urlInput) urlInput.value = state.config.daemonUrl
-  if (document.activeElement !== tokenInput) tokenInput.value = state.config.authToken
-  if (document.activeElement !== blockedInput) {
-    blockedInput.value = state.config.domainRules.blockedDomains.join(', ')
-  }
+  // A live tab update should never replace a field being edited, even after blur.
+  const { daemonUrl, authToken, domains } = advanced
+  if (!dirty.has(daemonUrl)) daemonUrl.value = state.config.daemonUrl
+  if (!dirty.has(authToken)) authToken.value = state.config.authToken
+  if (!dirty.has(domains)) domains.value = state.config.domainRules.blockedDomains.join(', ')
 
   $('ext-id').textContent = state.extensionId
   $('tab-count').textContent = String(state.attachedTabs.length)
@@ -139,7 +149,10 @@ function render(state: ExtensionState): void {
 
   const emptyHint = document.getElementById('tabs-empty-hint')
   if (emptyHint) {
-    emptyHint.textContent = lang === 'en' ? 'Auto on demand' : '按需自动接管'
+    const attachHint = state.config.autoAttach
+      ? lang === 'zh' ? '按需自动接管' : 'Auto on demand'
+      : lang === 'zh' ? '按需接管已关闭' : 'Auto-attach off'
+    emptyHint.textContent = state.connected && !state.config.paused ? attachHint : badge.textContent
     emptyHint.style.display = state.attachedTabs.length === 0 ? '' : 'none'
   }
 
@@ -180,8 +193,15 @@ async function refresh(): Promise<void> {
   if (state) render(state)
 }
 
-function updateConfig(patch: Record<string, unknown>): void {
-  void safeSendMessage({ type: 'browserpilot:update-config', patch }).then(() => refresh())
+async function updateConfig(patch: Record<string, unknown>): Promise<boolean> {
+  feedback.textContent = ''
+  const ack = await safeSendMessage<{ ok: boolean }>({ type: 'browserpilot:update-config', patch })
+  if (!ack?.ok) {
+    feedback.textContent = language() === 'zh' ? '设置未保存，请重试。' : 'Settings not saved. Try again.'
+    if (currentState) render(currentState)
+  }
+  await refresh()
+  return !!ack?.ok
 }
 
 $('btn-lang').addEventListener('click', () => {
@@ -202,16 +222,24 @@ $('btn-pause').addEventListener('click', () => {
   updateConfig({ paused: !currentState.config.paused })
 })
 
-$('btn-sidepanel').addEventListener('click', () => {
-  if (chrome.sidePanel?.open && currentWindowId !== undefined) {
-    void chrome.sidePanel.open({ windowId: currentWindowId }).catch(() => {})
-    return
-  }
-  void safeSendMessage({ type: 'browserpilot:open-sidepanel' })
+$('btn-sidepanel').addEventListener('click', async () => {
+  feedback.textContent = ''
+  const opened = typeof chrome.sidePanel?.open === 'function' && currentWindowId !== undefined
+    ? await chrome.sidePanel.open({ windowId: currentWindowId }).then(() => true, () => false)
+    : (await safeSendMessage<{ ok: boolean }>({ type: 'browserpilot:open-sidepanel' }))?.ok
+  if (!opened) feedback.textContent = language() === 'zh' ? '未能打开侧栏，请重试。' : 'Could not open the side panel. Try again.'
 })
 
-$('btn-reconnect').addEventListener('click', () => {
-  void safeSendMessage({ type: 'browserpilot:reconnect' }).then(() => setTimeout(refresh, 400))
+$('btn-reconnect').addEventListener('click', async () => {
+  const retry = $<HTMLButtonElement>('btn-reconnect')
+  feedback.textContent = ''
+  retry.disabled = true
+  retry.setAttribute('aria-busy', 'true')
+  const result = await safeSendMessage<{ ok: boolean }>({ type: 'browserpilot:reconnect' })
+  await refresh()
+  retry.disabled = false
+  retry.removeAttribute('aria-busy')
+  if (!result?.ok) feedback.textContent = language() === 'zh' ? '重连失败，请检查本地服务。' : 'Reconnect failed. Check the local service.'
 })
 
 $('btn-detach-all').addEventListener('click', () => {
@@ -231,42 +259,65 @@ $('opt-groups').addEventListener('change', (e) => {
   updateConfig({ groupTabs: (e.target as HTMLInputElement).checked })
 })
 
-$('btn-save-settings').addEventListener('click', () => {
-  const daemonUrl = $<HTMLInputElement>('inp-daemon-url').value.trim()
-  const authToken = $<HTMLInputElement>('inp-auth-token').value.trim()
-  const blockedDomains = $<HTMLInputElement>('inp-blocked-domains')
-    .value.split(',')
-    .map((s) => s.trim())
-    .filter(Boolean)
-  updateConfig({
-    daemonUrl,
-    authToken,
-    domainRules: {
-      blockedDomains,
-      allowedDomains: currentState?.config.domainRules.allowedDomains ?? [],
-    },
-  })
-  const lang = resolveLang(currentState?.config.language)
-  $('btn-save-settings').textContent = `${MESSAGES[lang].saved} ✓`
-  if (saveFeedbackTimer) clearTimeout(saveFeedbackTimer)
-  saveFeedbackTimer = setTimeout(() => {
+for (const field of Object.values(advanced)) {
+  field.addEventListener('input', () => {
+    dirty.add(field)
+    if (saveFeedbackTimer) clearTimeout(saveFeedbackTimer)
     saveFeedbackTimer = null
-    const l = resolveLang(currentState?.config.language)
-    $('btn-save-settings').textContent = MESSAGES[l].save
-  }, 1400)
+    if (!saveButton.hasAttribute('aria-busy')) {
+      saveButton.textContent = MESSAGES[language()].save
+      saveButton.disabled = false
+    }
+  })
+}
+
+saveButton.addEventListener('click', async () => {
+  const snapshot = [...dirty].map(field => ({ field, value: field.value }))
+  if (!snapshot.length) return
+  saveButton.disabled = true
+  saveButton.setAttribute('aria-busy', 'true')
+  saveButton.textContent = language() === 'zh' ? '正在保存…' : 'Saving…'
+  const { daemonUrl, authToken, domains } = advanced
+  const saved = await updateConfig({
+    ...(dirty.has(daemonUrl) && { daemonUrl: daemonUrl.value.trim() }),
+    ...(dirty.has(authToken) && { authToken: authToken.value.trim() }),
+    ...(dirty.has(domains) && {
+      domainRules: { blockedDomains: domains.value.split(',').map(s => s.trim()).filter(Boolean) },
+    }),
+  })
+  if (saved) {
+    for (const { field, value } of snapshot) if (field.value === value) dirty.delete(field)
+  }
+  saveButton.removeAttribute('aria-busy')
+  saveButton.disabled = !dirty.size
+  const t = MESSAGES[language()]
+  saveButton.textContent = dirty.size ? t.save : t.saved + ' ✓'
+  if (!dirty.size) {
+    saveFeedbackTimer = setTimeout(() => {
+      saveFeedbackTimer = null
+      saveButton.textContent = MESSAGES[language()].save
+    }, 1400)
+  }
 })
 
-$('ext-id-row').addEventListener('click', () => {
+copyButton.addEventListener('click', async () => {
   const extId = currentState?.extensionId
   if (!extId) return
-  void navigator.clipboard?.writeText(extId).catch(() => {})
-  const lang = resolveLang(currentState?.config.language)
-  $('lbl-ext-id').textContent = `${MESSAGES[lang].copied} ✓`
   if (copyFeedbackTimer) clearTimeout(copyFeedbackTimer)
+  copyFeedbackTimer = null
+  $('lbl-ext-id').textContent = MESSAGES[language()].extIdLabel
+  feedback.textContent = ''
+  try {
+    await navigator.clipboard.writeText(extId)
+  } catch {
+    feedback.textContent = language() === 'zh' ? '复制失败，请手动选择扩展 ID。' : 'Copy failed. Select the extension ID manually.'
+    document.getSelection()?.selectAllChildren($('ext-id'))
+    return
+  }
+  $('lbl-ext-id').textContent = MESSAGES[language()].copied + ' ✓'
   copyFeedbackTimer = setTimeout(() => {
     copyFeedbackTimer = null
-    const l = resolveLang(currentState?.config.language)
-    $('lbl-ext-id').textContent = MESSAGES[l].extIdLabel
+    $('lbl-ext-id').textContent = MESSAGES[language()].extIdLabel
   }, 1200)
 })
 

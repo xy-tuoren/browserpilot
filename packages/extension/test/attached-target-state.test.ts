@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { connectWebSocket, disconnectTransport, forwardDebuggerEvent } from '../src/bg/bridge.js'
 import { executeBridgeMethod } from '../src/bg/rpc.js'
-import { bgState, DEFAULT_CONFIG, registerStateHooks } from '../src/bg/state.js'
+import { bgState, DEFAULT_CONFIG, getExtensionState, registerStateHooks } from '../src/bg/state.js'
 
 class FakeWebSocket {
   static OPEN = 1
@@ -17,6 +17,10 @@ class FakeWebSocket {
   open() {
     this.readyState = 1
     for (const listener of this.listeners.get('open') ?? []) listener({})
+  }
+  event(event: string, params?: Record<string, unknown>) {
+    const data = JSON.stringify({ type: 'event', event, params })
+    for (const listener of this.listeners.get('message') ?? []) listener({ data })
   }
   close() { this.readyState = 3 }
 }
@@ -37,7 +41,7 @@ describe('extension child-target state and CDP WebSocket forwarding', () => {
       runtime: { id: 'test-extension', getContexts: async () => [] },
       storage: { local: { set: async () => {} }, session: { set: async () => {} } },
       action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
-      tabs: { get: vi.fn(async () => ({ id: 7, url: 'https://main.test/', title: 'Main', groupId: -1 })) },
+      tabs: { query: async () => [], get: vi.fn(async () => ({ id: 7, url: 'https://main.test/', title: 'Main', groupId: -1 })) },
     })
     bgState.config = { ...DEFAULT_CONFIG, groupTabs: false, daemonUrl: 'ws://127.0.0.1:1234/extension', authToken: 'test-only', domainRules: { blockedDomains: [], allowedDomains: [] } }
     bgState.transportMode = 'disconnected'
@@ -52,6 +56,43 @@ describe('extension child-target state and CDP WebSocket forwarding', () => {
     vi.clearAllTimers()
     vi.useRealTimers()
     vi.unstubAllGlobals()
+  })
+
+  it('shows a connection only after the daemon handshake and discards stale credentials on a restart', async () => {
+    const ready = { daemonHttpUrl: 'http://127.0.0.1:1234', daemonToken: 'test-only', clientId: 'first' }
+    await connectWebSocket()
+    const first = FakeWebSocket.instances[0]
+    first.open()
+    expect(await getExtensionState()).toMatchObject({ connected: false, connecting: true })
+    first.event('bridge.ready', ready)
+    expect(await getExtensionState()).toMatchObject({ connected: true, connecting: false })
+    expect(bgState.runtimeDaemon?.clientId).toBe('first')
+    first.event('bridge.reconnecting')
+    expect(await getExtensionState()).toMatchObject({ connected: false, connecting: true })
+    expect(bgState.runtimeDaemon).toBeNull()
+    expect(bgState.attachedTabs.has(7)).toBe(true)
+    first.event('bridge.ready', { ...ready, clientId: 'resumed' })
+    expect(bgState.runtimeDaemon?.clientId).toBe('resumed')
+    disconnectTransport()
+    await connectWebSocket()
+    const second = FakeWebSocket.instances[1]
+    second.open()
+    first.event('bridge.ready', ready)
+    expect(await getExtensionState()).toMatchObject({ connected: false, connecting: true })
+    expect(bgState.runtimeDaemon).toBeNull()
+    second.event('bridge.ready', { ...ready, clientId: 'second' })
+    first.event('bridge.reconnecting')
+    expect(bgState.runtimeDaemon?.clientId).toBe('second')
+    expect(await getExtensionState()).toMatchObject({ connected: true, connecting: false })
+  })
+
+  it('abandons a stalled handshake and lets the next attempt connect', async () => {
+    await connectWebSocket()
+    const socket = FakeWebSocket.instances[0]
+    socket.open()
+    await vi.advanceTimersByTimeAsync(12_100)
+    expect(socket.readyState).toBe(3)
+    expect(await getExtensionState()).toMatchObject({ connected: false, connecting: false })
   })
 
   it('forwards actual Target event envelopes over WebSocket while retaining the parent session route', async () => {

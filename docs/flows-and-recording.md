@@ -12,6 +12,14 @@ Select a suggestion to edit it first. If you have an unsent draft, append the su
 
 Use **+** to pick an element, inspect page errors, open Flows or organize this window. Review the groups by site before confirming. Pinned and grouped tabs stay as they are. The panel checks the targets again and offers an immediate undo.
 
+## When the agent needs an answer
+
+- In **Tasks**, select **Reply** to return to the conversation. Pick options or add your own text, review the answers, then select **Send answer**. With the question card focused, number keys select options and Esc collapses the card. Each conversation keeps its own draft and partial answers in the open panel. Closing or reloading the panel clears unsent text and selections.
+- Agents that support resuming a session can continue a pending question after you reopen the panel. BrowserPilot checks the original page, session and permission mode before sending. If the target changed or the agent cannot resume, select **Edit in composer**. Include completed steps and check the target before sending a new request.
+- For a manual step, page choice or approval, return to the original tab from **Tasks**. A preference grants no permission to act. Check the proposed action and its target before approving it.
+
+A flow can include reusable steps from both sides of a question. Reply in the original conversation with the same page and permission mode. The daemon keeps reusable steps in memory for up to 15 minutes. Check the preview for the expected actions and the final check before saving. Replay follows the actions that resulted from the choice and skips the question. Variable fields can still ask for new values on each run. If you took over the page for a manual step, start a fresh flow after that step.
+
 ## Save an AI task as a flow
 
 1. Choose **Flows → New → Do it once with AI**, or ask for the task in **Chat** as usual. Include where to start, what to do, and what to check. For example, ask the agent to search the current page for wireless keyboards and check that results appear. Example prompts fill the composer. Sending the request performs the task once.
@@ -44,9 +52,29 @@ If the extension is offline, run `browserpilot daemon start` and click **Reconne
 
 Click a name to expand the steps. The **⋯** button next to **Run** offers **View steps**, **Rename**, **Pin to top** and **Delete flow**. Display names and pins apply to the current browser profile. Slash commands and steps stay unchanged. Confirming deletion removes the flow from this computer. With more than five flows you can search by name, site or command.
 
+## Calculate dates at run time
+
+For a monthly report, choose **Start of last month** and **End of last month** when saving, and leave the region on **Ask each run**. Use **Save as template** to make a copy of an existing flow. You can preview both dates before saving. At run time only the region needs an answer.
+
+Dates use the local calendar. A run starting in March 2024 uses `2024-02-29` for the last day of the previous month. Fields and linked checks share one date reference throughout the run, even across midnight. Check that custom widgets accept `YYYY-MM-DD`.
+
+For CLI use, adapt the selectors to your report and save this as `report.json`.
+
+```json
+[
+  { "action": "fill", "target": "#start", "inputName": "start_date", "datePreset": "previous-month-start" },
+  { "action": "assert_value", "target": "#start", "inputName": "start_date", "datePreset": "previous-month-start" },
+  { "action": "fill", "target": "#end", "inputName": "end_date", "datePreset": "previous-month-end" },
+  { "action": "assert_value", "target": "#end", "inputName": "end_date", "datePreset": "previous-month-end" },
+  { "action": "fill", "target": "#region", "inputName": "region" }
+]
+```
+
+Run `browserpilot shortcut save monthly report.json`. On the report page run `browserpilot shortcut run monthly --inputs '{"region":"West"}'`. Only supply manual fields. Use identical rules on a named input and its checks. Substitution is limited to whole field values and checks. Selectors, URLs and scripts remain literal.
+
 ## Make a template or repair a target
 
-- Choose **Flows → ⋯ → Save as template** to create a new command and keep the original. You can replace fixed fields with prompts at run time. Fixed text kept in the copy is stored locally in plain text.
+- Choose **Flows → ⋯ → Save as template** to create a new command and keep the original. **Replace fixed text with inputs** lets you choose a date or a prompt for each field. Fixed text kept in the copy is stored locally in plain text.
 - If a flow starts with a navigation and subsequent steps remain on one origin, **Start on the current page of this site** skips the first navigation. The scheme, host and port must match.
 - Clicks, double-clicks, visibility checks and text checks can use a replacement locator. Select **Fix this step in a copy** after a failure or **Review suggested fix** when AI supplies a usable target. Return to the original page, review the step, locator and new command, then choose **Check and save**.
 - Saving checks for one visible match without running any step. Verify the copy on a suitable page before relying on it.

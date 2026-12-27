@@ -1,4 +1,4 @@
-import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { clickTestControl, findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
 import { type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
@@ -236,13 +236,8 @@ describe('@browserpilot/server parity features: shortcuts, scheduler, local site
     //    First click prompts -> user clicks "Trust This Site" -> second click executes with ZERO prompt!
     process.env.BROWSERPILOT_APPROVAL_MODE = 'strict'
     const firstClickPromise = executeTool(runtimeCtx, 'browser_click', { target: '#search-btn', tabId: tab.tabId })
-    const approvalDeadline = Date.now() + 10_000
-    while (Date.now() < approvalDeadline) {
-      const ready = await tab.page.evaluate<boolean>(`typeof globalThis.__browserpilotApprovalDecision === 'function'`)
-      if (ready) break
-      await new Promise((r) => setTimeout(r, 50))
-    }
-    await tab.page.evaluate(`globalThis.__browserpilotApprovalDecision?.('trust')`)
+    await clickTestControl(tab.session, '长期授权')
+    await clickTestControl(tab.session, '信任本站并允许本次')
     const firstRes = await firstClickPromise
     expect(firstRes.isError).toBeUndefined()
 
@@ -253,7 +248,7 @@ describe('@browserpilot/server parity features: shortcuts, scheduler, local site
     // Trusting search must never permanently approve a deletion on the same site.
     const deletion = executeTool(runtimeCtx, 'browser_click', { target: '#delete-btn', tabId: tab.tabId })
     await expect.poll(() => tab.page.evaluate<boolean>(`!!document.getElementById('__browserpilot_approval_host')`)).toBe(true)
-    await tab.page.evaluate(`globalThis.__browserpilotApprovalDecision?.('deny')`)
+    await clickTestControl(tab.session, '拒绝')
     expect((await deletion).isError).toBe(true)
     expect(await tab.page.evaluate<string>('document.getElementById("out").textContent')).toContain('searched:3:')
     delete process.env.BROWSERPILOT_APPROVAL_MODE

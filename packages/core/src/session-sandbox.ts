@@ -10,6 +10,7 @@ import {
 } from '@browserpilot/protocol'
 import { formatConsoleLogs, type GetConsoleOptions } from './console-collector.js'
 import { Locator } from './locator.js'
+import { assertNoPendingUserInput } from './user-input.js'
 import {
   formatNetworkEntries,
   type DynamicRouteHandler,
@@ -216,11 +217,13 @@ export async function executeInSessionSandbox(
     // control signal for this invocation even if a new request reconnects that tab.
     const controls = new Map<number, AbortSignal>()
     const initialId = options.tabId ?? sess.activeTabId
+    if (initialId !== undefined) assertNoPendingUserInput(host.transport, initialId)
     const initial = initialId !== undefined ? host.getTrackedTab(initialId) : undefined
     if (initial) controls.set(initial.tabId, initial.session.takeoverSignal)
     const controlFor = (id = options.tabId ?? sess.activeTabId) => id === undefined ? undefined : controls.get(id)
     let autoTracedTab: BrowserPilotTab | null = null
     const trackTab = async (t: BrowserPilotTab): Promise<BrowserPilotTab> => {
+      assertNoPendingUserInput(host.transport, t.tabId)
       controlFor(t.tabId)?.throwIfAborted()
       t.session.takeoverSignal.throwIfAborted()
       controls.set(t.tabId, t.session.takeoverSignal)
@@ -319,6 +322,7 @@ export async function executeInSessionSandbox(
             return current
           }
           controlFor(targetId)?.throwIfAborted()
+          assertNoPendingUserInput(host.transport, targetId)
           await host.transport.activateTab(targetId)
           return await getTab(targetId)
         },

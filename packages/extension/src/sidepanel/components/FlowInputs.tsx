@@ -1,6 +1,6 @@
 import { render } from 'preact'
-import type { ExtensionLanguage } from '@browserpilot/protocol'
-import { inputLabel } from '../shortcut-editor.js'
+import { shortcutDateValue, type ExtensionLanguage } from '@browserpilot/protocol'
+import { dateLabel, inputLabel } from '../shortcut-editor.js'
 import { flowTitle } from '../flow-copy.js'
 import type { FlowPreview } from '../flow-model.js'
 
@@ -8,6 +8,8 @@ import type { FlowPreview } from '../flow-model.js'
  * Values never enter chat, the flow preview, or the panel's run history. */
 export function askFlowInputs(flow: FlowPreview, names: string[], lang: ExtensionLanguage, recheck: boolean, sites: string[] = [], chosenPage?: string) {
   const zh = lang === 'zh'
+  const now = new Date()
+  const dates = new Map(flow.steps.flatMap(s => s.inputName && s.datePreset ? [[s.inputName, s.datePreset] as const] : []))
   const dialog = document.createElement('dialog')
   dialog.className = 'flow-dialog flow-inputs'
   dialog.setAttribute('aria-label', sites.length ? zh ? '确认目标网站' : 'Review destinations' : zh ? '本次运行参数' : 'Inputs for this run')
@@ -32,7 +34,17 @@ export function askFlowInputs(flow: FlowPreview, names: string[], lang: Extensio
           <strong>{zh ? '将访问其他网站' : 'This flow visits another site'}</strong>
           <p>{sites.join(' → ')}</p>
         </div>}
-        {names.length > 0 && <p>{zh ? '仅本次使用，不会写入快捷流。' : 'Used for this run only. Nothing is saved to the flow.'}</p>}
+        {dates.size > 0 && <div class="flow-dates">
+          <p>{zh ? '按本机日期自动计算' : 'Based on the local date'}</p>
+          {[...dates].map(([key, preset]) => {
+            const date = shortcutDateValue(preset, now)
+            return <div key={key}>
+              <bdi>{inputLabel(key, zh)} · {dateLabel(preset, zh)}</bdi>
+              <time dateTime={date}>{date}</time>
+            </div>
+          })}
+        </div>}
+        {names.length > 0 && <p>{zh ? '手动填写的内容仅本次使用。' : 'Manual inputs are used for this run only.'}</p>}
         {names.map(key => <label key={key}>{inputLabel(key, zh)}
           <input name={key} required maxLength={4096} pattern=".*\S.*" autoComplete="off" />
         </label>)}

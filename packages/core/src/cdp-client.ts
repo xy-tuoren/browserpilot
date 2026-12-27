@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events'
 import type { FrameInfo, PageActivity } from '@browserpilot/protocol'
-import { queryFrameId } from './locator/evaluator.js'
+import { AMBIGUOUS_FRAME, queryFrameId } from './locator/evaluator.js'
+import { assertNoPendingUserInput, beginGesture, forgetGestures, isUserInputPending } from './user-input.js'
 import type { CDPEventPacket, CDPSendOptions, CDPTransport } from './transport.js'
 
 export interface ChildFrameSession {
@@ -171,7 +172,7 @@ export class TabCDPSession {
 
   /** Presentation never delays a trusted input or retries it on failure. */
   showActivity(action: PageActivity['action'], target: Omit<PageActivity, 'action'> = {}): void {
-    if (this.takeover.signal.aborted) return
+    if (this.takeover.signal.aborted || isUserInputPending(this.transport, this.tabId)) return
     const { point, box, direction, waitId, finished } = target
     if (this.transport.showActivity) {
       void this.transport.showActivity(this.tabId, {
@@ -184,6 +185,7 @@ export class TabCDPSession {
 
   /** Retire this handle permanently. A later, explicit attach gets a new session. */
   releaseToUser(): void {
+    forgetGestures(this)
     this.takeover.abort(new Error(`The user took over tab ${this.tabId}. Stop the current operation.`))
   }
 
@@ -193,7 +195,20 @@ export class TabCDPSession {
     options?: CDPSendOptions,
   ): Promise<T> {
     this.takeover.signal.throwIfAborted()
-    return await this.transport.send<T>(this.tabId, method, params, options)
+    // An actionability check started before a handoff can resolve while the
+    // user is still typing. Guard the final input dispatch as well as tool entry.
+    if (method.startsWith('Input.') || /^Page\.(?:navigate|reload|close)/.test(method)) {
+      assertNoPendingUserInput(this.transport, this.tabId)
+    }
+    const finish = method.startsWith('Input.dispatch') ? beginGesture(this, method, params) : undefined
+    let failed = true
+    try {
+      const result = await this.transport.send<T>(this.tabId, method, params, options)
+      failed = false
+      return result
+    } finally {
+      finish?.(failed)
+    }
   }
 
   async enableDomain(domain: string, params?: Record<string, unknown>): Promise<void> {
@@ -518,21 +533,27 @@ export class TabCDPSession {
    * Resolves a frame specifier (frameId, sessionId, iframe locator or chain, frame name, or URL substring/regex)
    * into an execution context in the CDP session that owns the selected document.
    */
-  async resolveFrame(frameQuery: string): Promise<ResolvedFrameContext | null> {
+  async resolveFrame(frameQuery: string, options: { frames?: FrameInfo[]; strict?: boolean } = {}): Promise<ResolvedFrameContext | null> {
     const query = frameQuery.trim()
     if (!query) return null
 
-    const frames = await this.listFrames()
+    const frames = options.frames ?? await this.listFrames()
+    const matchOne = (matches: FrameInfo[]) => {
+      if (options.strict && matches.length > 1) {
+        throw new Error(AMBIGUOUS_FRAME)
+      }
+      return matches[0]
+    }
     const sessionRootId = this.frameRoots.get(query)
     const direct = frames.find((f) => f.frameId === query)
       ?? frames.find((f) => f.frameId === sessionRootId)
-      ?? frames.find((f) => f.name === query)
+      ?? matchOne(frames.filter((f) => f.name === query))
     if (direct) return await this.resolveFrameContext(direct)
 
     // Keep exact URLs ahead of substring/regex matches (including sibling URLs with the same prefix).
     const subframes = frames.filter((f) => f.parentId !== undefined || f.sessionId)
     const preferred = [...subframes, ...frames.filter((f) => f.parentId === undefined && !f.sessionId)]
-    const exactUrl = preferred.find((f) => f.url === query)
+    const exactUrl = matchOne(preferred.filter((f) => f.url === query))
     if (exactUrl) return await this.resolveFrameContext(exactUrl)
 
     // Resolve selectors against their owner elements, even when siblings have the same URL or srcdoc.
@@ -541,14 +562,14 @@ export class TabCDPSession {
       || /(?:^|[\s>+~])(?:iframe|frame)\b/i.test(query)
       || /^(?:xpath|testid|title|role|label|text)=/i.test(query)
     if (looksLikeLocator) {
-      const frameId = await queryFrameId(this, query)
+      const frameId = await queryFrameId(this, query, options.strict)
       const match = frameId && frames.find((f) => f.frameId === frameId)
       if (match) return await this.resolveFrameContext(match)
-      if (chain) return null
+      if (chain || options.strict) return null
     }
 
     const needle = query.toLowerCase()
-    const partial = preferred.find((f) => f.url.toLowerCase().includes(needle) || f.name?.toLowerCase().includes(needle))
+    const partial = matchOne(preferred.filter((f) => f.url.toLowerCase().includes(needle) || f.name?.toLowerCase().includes(needle)))
     if (partial) return await this.resolveFrameContext(partial)
     let pattern: RegExp
     try {
@@ -556,7 +577,7 @@ export class TabCDPSession {
     } catch {
       return null
     }
-    const match = preferred.find((f) => pattern.test(f.url))
+    const match = matchOne(preferred.filter((f) => pattern.test(f.url)))
     return match ? await this.resolveFrameContext(match) : null
   }
 
@@ -622,6 +643,8 @@ export class TabCDPSession {
   }
 
   dispose(): void {
+    forgetGestures(this)
+    this.emitter.emit('browserpilot.sessionDisposed', {})
     this.unsubscribeTransport()
     this.emitter.removeAllListeners()
   }

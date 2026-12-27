@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { NATIVE_HOST_NAME } from '@browserpilot/protocol'
 import { ensureBrowserPilotHome, getBrowserPilotHomeDir } from './config.js'
+import { withFileLock } from './file-store.js'
 
 const execFileAsync = promisify(execFile)
 const rawDir = path.dirname(fileURLToPath(import.meta.url))
@@ -179,6 +180,52 @@ export interface SyncExtensionResult {
   synced: boolean
 }
 
+async function checkExtensionBundle(dir: string): Promise<string> {
+  const manifest = JSON.parse(await fs.readFile(path.join(dir, 'manifest.json'), 'utf8'))
+  if (manifest.manifest_version !== 3 || typeof manifest.version !== 'string' || !manifest.version ||
+      manifest.background?.service_worker !== 'background.js' || manifest.side_panel?.default_path !== 'sidepanel.html') {
+    throw new Error('Incomplete BrowserPilot extension manifest. Reinstall or rebuild BrowserPilot before setup.')
+  }
+  for (const name of ['background.js', 'content-script.js', 'sidepanel.html', 'sidepanel.js', 'popup.html', 'popup.js']) {
+    const file = await fs.stat(path.join(dir, name)).catch(() => null)
+    if (!file?.isFile() || !file.size) throw new Error(`Missing extension file ${name}. Reinstall or rebuild BrowserPilot before setup.`)
+  }
+  return manifest.version
+}
+
+async function replaceExtension(source: string, dest: string, version: string) {
+  const root = await fs.mkdtemp(path.join(path.dirname(dest), '.extension-install-'))
+  const staged = path.join(root, 'next')
+  const backup = path.join(root, 'previous')
+  let preserveBackup = false
+  try {
+    await fs.cp(source, staged, { recursive: true })
+    if (await checkExtensionBundle(staged) !== version) throw new Error('The extension changed during setup. Please retry.')
+    try {
+      await fs.rename(dest, backup)
+      preserveBackup = true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    try {
+      await fs.rename(staged, dest)
+    } catch (error) {
+      if (preserveBackup) {
+        try {
+          await fs.rename(backup, dest)
+          preserveBackup = false
+        } catch {
+          throw new Error(`Extension update failed. Previous files retained at ${backup}.`, { cause: error })
+        }
+      }
+      throw error
+    }
+    preserveBackup = false
+  } finally {
+    if (!preserveBackup) await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 }).catch(() => {})
+  }
+}
+
 /**
  * Copies the bundled Chrome MV3 extension into a stable, upgrade-proof path
  * (`~/.browserpilot/extension`) so Node.js or npm version upgrades never break
@@ -186,15 +233,13 @@ export interface SyncExtensionResult {
  */
 export async function syncExtensionToHome(
   sourceExtDir: string,
-  options: { dryRun?: boolean } = {},
+  options: { dryRun?: boolean; expectedVersion?: string } = {},
 ): Promise<SyncExtensionResult> {
   const destDir = getStableExtensionDir()
-  let version: string | null = null
-  try {
-    const manifestRaw = await fs.readFile(path.join(sourceExtDir, 'manifest.json'), 'utf8')
-    const manifest = JSON.parse(manifestRaw) as { version?: string }
-    version = manifest.version ?? null
-  } catch {}
+  const version = await checkExtensionBundle(sourceExtDir)
+  if (options.expectedVersion && options.expectedVersion !== version) {
+    throw new Error(`Bundled extension v${version} does not match CLI v${options.expectedVersion}. Reinstall or rebuild BrowserPilot.`)
+  }
 
   let synced = false
   if (!options.dryRun) {
@@ -202,8 +247,7 @@ export async function syncExtensionToHome(
     const resolvedSrc = await fs.realpath(sourceExtDir).catch(() => path.resolve(sourceExtDir))
     const resolvedDest = await fs.realpath(destDir).catch(() => path.resolve(destDir))
     if (resolvedSrc !== resolvedDest) {
-      await fs.rm(destDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 80 }).catch(() => {})
-      await fs.cp(sourceExtDir, destDir, { recursive: true, force: true })
+      await withFileLock(destDir, () => replaceExtension(sourceExtDir, destDir, version))
       synced = true
     }
   }

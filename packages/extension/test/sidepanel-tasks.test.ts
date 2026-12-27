@@ -37,6 +37,32 @@ describe('task display and data boundaries', () => {
     expect(flowSites(mixed)).toEqual(['test.example'])
   })
 
+  it('keeps just the outstanding question and visible choices when archiving an agent tool', () => {
+    const msg: ChatMessage = {
+      id: 'reply', role: 'assistant', text: 'Ready', thinking: '', permissions: [],
+      tools: [
+        { callId: 'earlier', name: 'ask_question', status: 'ok',
+          input: { questions: [{ question: 'Previous choice?', options: ['Old question'] }] } },
+        { callId: 'pending', name: 'functions.request_user_input_async', status: 'ok',
+          input: { internal: 'private-note', questions: [{
+            title: 'Fields?', multiple: true, source: 'private-origin',
+            options: [{ label: 'Order ID (Recommended)', description: 'Public explanation', extra: 'private-hint' }, 'Price'],
+          }] }, output: 'Awaiting user selection' },
+      ],
+    }
+    const archive = (messages: ChatMessage[]) => sanitizeConversationForStorage({ id: 'c', agentId: 'test', title: 'Orders', updatedAt: 1, messages })
+    const saved = archive([msg])
+    expect(JSON.stringify(saved)).not.toMatch(/private-|Old question/)
+    expect(saved.messages[0].tools[1].input).toMatchObject({
+      questions: [{ question: 'Fields?', multiSelect: true, options: [
+        { label: 'Order ID (Recommended)', description: 'Public explanation' }, { label: 'Price' },
+      ] }],
+    })
+    const answered = archive([msg, { ...msg, role: 'user', id: 'answer', text: 'Accepted', tools: [] }])
+    expect(JSON.stringify(answered)).not.toMatch(/private-|Fields\?|Previous choice\?|Public explanation/)
+    expect(JSON.stringify(msg)).toContain('private-origin')
+  })
+
   it('keeps browser tool details out of history without removing replay placeholders or question answers', () => {
     const msg: ChatMessage = {
       role: 'assistant', id: 'a', text: 'ok', thinking: '', permissions: [],

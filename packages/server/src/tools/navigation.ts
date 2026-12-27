@@ -1,4 +1,4 @@
-import { waitForPageLoad, type BrowserPilotTab } from '@browserpilot/core'
+import { assertNoPendingUserInput, waitForPageLoad, type BrowserPilotTab } from '@browserpilot/core'
 import { wrapUntrustedPageContent, type TabGroupColor } from '@browserpilot/protocol'
 import { actionResult, observePage } from './observation.js'
 import { assertBrowserOnlyUrl, isBrowserOnlyUrl } from './access-policy.js'
@@ -44,14 +44,15 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: 'browser_find',
     description:
-      'Find UI elements by natural-language description (English or Chinese, e.g. "search input", "login button", "关闭按钮") across DOM, Shadow DOM & iframes, returning ranked matches with live clickable [eN] refs.',
+      'Find a control by English or Chinese description across DOM, shadow roots and frames. Returns ranked live refs.',
     inputSchema: {
       type: 'object',
       properties: {
         query: { type: 'string', description: 'Natural-language description of the element to locate' },
         limit: { type: 'number', description: 'Max matches to return (default 8)' },
         viewportOnly: { type: 'boolean', description: 'Only return elements visible in the current viewport' },
-        includeIframes: { type: 'boolean', description: 'Search cross-origin OOPIF iframes too (default true)' },
+        frame: { type: 'string', description: 'One frame by ID, unique name, URL or iframe selector chain' },
+        includeIframes: { type: 'boolean', description: 'Search child documents (default true)' },
         tabId: { type: 'number' },
         sessionId: { type: 'string' },
       },
@@ -68,7 +69,7 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
   },
   {
     name: 'browser_open_tab',
-    description: 'Open a new Chrome tab (auto-attached with zero clicks) and optionally navigate to a URL.',
+    description: 'Open and attach a new tab, optionally at a URL.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -139,7 +140,7 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: 'browser_snapshot',
     description:
-      'Capture semantic AXTree snapshot with short refs (e1, e2...). Supports diff, search, scope, viewportOnly, maxChars & frame.',
+      'Read an accessibility snapshot with actionable refs (e1, e2...).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -154,11 +155,11 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
         },
         viewportOnly: {
           type: 'boolean',
-          description: 'Viewport-intersecting elements only (best for huge tables/feeds)',
+          description: 'Visible viewport only for large tables and feeds',
         },
         maxChars: {
           type: 'number',
-          description: 'Maximum snapshot text length including the header and truncation notice, before optional wrapping (default 32000, unlimited for search, 0 disables)',
+          description: 'Limit including headers, before wrapping (32000, search unlimited, 0 disables)',
         },
         showDiffSinceLastCall: { type: 'boolean', description: 'Diff since last snapshot (default true)' },
         includeText: { type: 'boolean' },
@@ -175,7 +176,7 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: 'browser_screenshot',
     description:
-      'Capture a clean CSS-scaled screenshot (viewport, fullPage, clip, or 2x zoomed region) with optional coordinate grid overlay for Canvas/Figma/PDF targeting.',
+      'Capture a CSS-scaled page or region. Use grid or zoom for canvas and PDF targets.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -185,8 +186,8 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
         format: { type: 'string', enum: ['png', 'jpeg', 'webp'] },
         quality: { type: 'number' },
         maxDimension: { type: 'number', description: 'Downscale longest edge to save vision tokens (default 1440)' },
-        path: { type: 'string', description: 'Optional local file path to save the screenshot' },
-        grid: { type: 'boolean', description: 'Overlay a translucent pixel coordinate grid with axis labels (useful for Canvas/PDF)' },
+        path: { type: 'string', description: 'Local output file' },
+        grid: { type: 'boolean', description: 'Overlay CSS pixel coordinates' },
         gridStep: { type: 'number', description: 'Grid spacing in CSS pixels (default 200, or 50 when zoomed)' },
         clip: {
           type: 'object',
@@ -194,7 +195,7 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
         },
         zoom: {
           type: 'object',
-          description: 'Crop & upscale a viewport region (e.g. 2x zoom into tiny icons/charts)',
+          description: 'Crop and enlarge a viewport region',
           properties: {
             x: { type: 'number' },
             y: { type: 'number' },
@@ -364,10 +365,14 @@ export async function executeNavigationTool(
     }
 
     case 'browser_find': {
+      if (args.frame !== undefined && (args.includeIframes === false || !String(args.frame).trim())) {
+        throw new Error('Use a frame selector or exclude iframes, not both.')
+      }
       const tab = await resolveTab()
       const query = String(args.query ?? '')
       markObservation(tab)
       const matches = await tab.page.find(query, {
+        frame: args.frame as string | undefined,
         limit: typeof args.limit === 'number' ? args.limit : undefined,
         viewportOnly: Boolean(args.viewportOnly),
         includeIframes: args.includeIframes as boolean | undefined,
@@ -379,7 +384,7 @@ export async function executeNavigationTool(
       const lines = matches.map((m, i) => {
         const label = m.name || m.text || m.placeholder || '(unnamed)'
         const vpTag = m.inViewport ? '' : ' [offscreen]'
-        const frameTag = m.frameUrl ? ` [iframe: ${m.frameUrl.slice(0, 48)}]` : ''
+        const frameTag = m.frameId ? ` [frame=${m.frameId}]` : ''
         return `${i + 1}. [${m.ref}] ${m.role} "${label}" (score=${m.score}, locator=${m.recommendedLocator}, box=${m.box.x},${m.box.y},${m.box.width}x${m.box.height})${vpTag}${frameTag}`
       })
       return { ...textResult(`Found ${matches.length} match(es) for "${query}":\n${lines.join('\n')}`, { matches }), structuredContent }
@@ -440,6 +445,7 @@ export async function executeNavigationTool(
         const target = (await manager.listTabs()).find((tab) => tab.tabId === targetId)
         assertBrowserOnlyUrl(target?.url ?? '')
       }
+      assertNoPendingUserInput(manager.getTransport(), targetId)
       await manager.getTransport().activateTab(targetId)
       const selectNoGroup = Boolean(args.noGroup)
       const selectAttachOpts = selectNoGroup

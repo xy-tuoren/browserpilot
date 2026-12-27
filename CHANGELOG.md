@@ -4,6 +4,35 @@ All notable changes to **BrowserPilot** (`browserpilot-cdp`) are documented in t
 
 > BrowserPilot follows pre-1.0 Semantic Versioning (`0.x.y`) while core APIs, extension UX, and real-world site compatibility continue to mature toward `1.0.0`.
 
+## [Unreleased]
+
+## [0.6.0] - 2026-12-27
+
+### Added
+- Reuse a saved flow with today's date, yesterday, tomorrow, this Monday, the start of this month, or either end of last month. Preview dates when saving. Paired checks use the same local calendar day.
+- Run `doctor --check` to see update guidance separately from connection readiness. Preview setup with `setup --dry-run` before changing versions.
+- Read Markdown tables in chat with aligned columns and a pinned first column on wide tables. Copy the finished reply without tool output or reasoning.
+- Reply to structured agent questions in Chat, return to pending answers from Tasks, and review choices before sending. The CLI supports interactive answers and a one-use `ask --reply` address for scripts.
+- Ask for a choice on the page with `handoff --choices`. Manual steps, choices and action approvals have distinct controls and a visible deadline.
+- Search within a specific iframe using `find --frame` or restrict a search to the main document with `--main-only`. Use `wait --exact-text` or `assert_text_exact` to verify a whole status or count.
+
+### Changed
+- Updated the side panel and toolbar popup with monochrome controls, compact line icons and clearer empty states. Agent activity and questions use steel blue, while permission requests retain warning colors.
+- Text-only requests leave the tab free until the first browser action. A pending human decision protects the same tab against competing BrowserPilot input on that connection.
+- Reusable flows can span a question in chat or on the page. The preview explains which steps will run without asking again. Manual work is excluded from replay.
+- Task details explain failed checks, changed targets and blocked clicks, and let users switch back to the tab without repeating the action.
+
+### Fixed
+- Search virtual lists with overlapping viewports by default. A miss reports whether scrolling reached an edge, stopped moving or hit the step limit.
+- Accept named inputs in CLI shortcut files. Keep unbound parameters out of direct replay and batch execution. Validate native dates before replacing an existing value.
+- Defer service upgrades when a browser has attached tabs. Preserve newer services, stage the unpacked extension before replacing it and verify the restarted version.
+- Disable Send for blank drafts while keeping Stop reachable during an agent run. In the popup, preserve unsaved settings across state updates and confirm saves and clipboard copies only on success.
+- Match iframe targets through clipped and transformed ancestors. Recheck the parent frames after a person reviews an action. Stop when a frame cannot be projected safely.
+- Wait for the daemon handshake before showing Connected. Clear the stale client identity on a native bridge restart and ignore late messages from the old connection.
+- Keep page prompts from interrupting a key press, mouse drag or touch gesture. A separately approved key release still works in strict mode.
+- Reject scoped searches, exact checks and on-page choices when a legacy daemon would ignore the required option.
+- Keep unsent drafts separate when switching conversations. A failed continuation no longer silently opens a new agent session.
+
 ## [0.5.6] - 2026-12-17
 
 ### Changed

@@ -375,6 +375,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           ...controlPreferences(),
           paused: bgState.config.paused,
           status: 'Active',
+          mode: tid !== undefined && bgState.attachedTabs.get(tid)?.handoffActive ? 'handoff' : 'working',
           codegenActive: isCodegenTab,
           codegenAssertMode: isCodegenTab && bgState.codegen.assertMode,
         }
@@ -481,6 +482,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === 'browserpilot:get-daemon-connection') {
     // Only allow privileged extension views (Side Panel / Popup), never web page content scripts
     if (_sender.id !== chrome.runtime.id || _sender.tab) {
+      safeRespond(null)
+      return false
+    }
+    if (!bgState.bridgeReady) {
       safeRespond(null)
       return false
     }

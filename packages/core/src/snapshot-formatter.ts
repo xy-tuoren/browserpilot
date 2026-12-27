@@ -1,5 +1,6 @@
 import { createTwoFilesPatch } from 'diff'
 import { CONTROL_BAR_LABEL, type RefTarget, type SnapshotOptions } from '@browserpilot/protocol'
+import { decisionCardLabels } from './page/decision-card.js'
 
 export interface RawAXValue {
   type?: string
@@ -232,6 +233,7 @@ export function formatAXTree(nodes: RawAXNode[], options: FormatAXTreeOptions = 
     // Keep the extension accessible to humans without turning its live status
     // and takeover button into page content or actionable agent refs.
     if (role === 'group' && (node.name?.value === CONTROL_BAR_LABEL.zh || node.name?.value === CONTROL_BAR_LABEL.en)) return
+    if (role === 'dialog' && decisionCardLabels.has(String(node.name?.value))) return
 
     const children = (node.childIds ?? [])
       .map((id) => nodeMap.get(id))
@@ -506,113 +508,3 @@ export function presentSnapshot(text: string, options: SnapshotOptions): Budgete
   const filtered = options.search === undefined ? text : filterSnapshotLines(text, options.search)
   return limitSnapshotText(filtered, options.maxChars)
 }
-
-interface RawDOMSnapshotDoc {
-  nodes?: {
-    backendNodeId?: number[]
-    contentDocumentIndex?: { index?: number[]; value?: number[] }
-  }
-  layout?: { nodeIndex?: number[]; bounds?: number[][] }
-  scrollOffsetX?: number
-  scrollOffsetY?: number
-  contentWidth?: number
-  contentHeight?: number
-}
-
-export interface RawDOMSnapshot {
-  documents?: RawDOMSnapshotDoc[]
-}
-
-export function extractVisibleBackendIds(
-  snap: RawDOMSnapshot | null,
-  viewport: { vw: number; vh: number; scrollX: number; scrollY: number },
-  marginPx = 120,
-): Set<number> | undefined {
-  const docs = snap?.documents
-  if (!docs || docs.length === 0) return undefined
-
-  const visible = new Set<number>()
-  const visitedDocs = new Set<number>()
-  // A linked document may be unvisited because its iframe (or an ancestor) is offscreen.
-  // Only genuinely unlinked documents are eligible for the fallback below.
-  const linkedDocs = new Set(docs.flatMap((doc) => doc.nodes?.contentDocumentIndex?.value ?? []))
-
-  const collectDoc = (
-    docIdx: number,
-    viewBox: { minX: number; maxX: number; minY: number; maxY: number },
-  ): void => {
-    if (visitedDocs.has(docIdx)) return
-    visitedDocs.add(docIdx)
-    const doc = docs[docIdx]
-    const backendIds = doc?.nodes?.backendNodeId
-    const nodeIndices = doc?.layout?.nodeIndex
-    const bounds = doc?.layout?.bounds
-    if (!backendIds || !nodeIndices || !bounds) return
-
-    // Map nodeIndex -> bounding rect for iframe contentDocument visibility checks
-    const rectByNodeIndex = new Map<number, number[]>()
-    for (let i = 0; i < nodeIndices.length; i++) {
-      const idx = nodeIndices[i]
-      const rect = bounds[i]
-      if (!rect || rect.length < 4) continue
-      const [x, y, w, h] = rect
-      if (w <= 0 || h <= 0) continue
-      rectByNodeIndex.set(idx, rect)
-      const bid = backendIds[idx]
-      if (!bid) continue
-      if (x + w >= viewBox.minX && x <= viewBox.maxX && y + h >= viewBox.minY && y <= viewBox.maxY) {
-        visible.add(bid)
-      }
-    }
-
-    // Traverse same-origin sub-documents (iframes) linked via contentDocumentIndex
-    const cdi = doc.nodes?.contentDocumentIndex
-    if (cdi?.index && cdi?.value) {
-      const len = Math.min(cdi.index.length, cdi.value.length)
-      for (let i = 0; i < len; i++) {
-        const ownerNodeIdx = cdi.index[i]
-        const childDocIdx = cdi.value[i]
-        const ownerRect = rectByNodeIndex.get(ownerNodeIdx)
-        if (!ownerRect) continue
-        const [ix, iy, iw, ih] = ownerRect
-        // Skip sub-documents whose host iframe is completely outside the visible viewport
-        if (ix + iw < viewBox.minX || ix > viewBox.maxX || iy + ih < viewBox.minY || iy > viewBox.maxY) {
-          continue
-        }
-        const childDoc = docs[childDocIdx]
-        const childScrollX = childDoc?.scrollOffsetX ?? 0
-        const childScrollY = childDoc?.scrollOffsetY ?? 0
-        collectDoc(childDocIdx, {
-          minX: childScrollX - marginPx,
-          maxX: childScrollX + iw + marginPx,
-          minY: childScrollY - marginPx,
-          maxY: childScrollY + ih + marginPx,
-        })
-      }
-    }
-  }
-
-  collectDoc(0, {
-    minX: viewport.scrollX - marginPx,
-    maxX: viewport.scrollX + viewport.vw + marginPx,
-    minY: viewport.scrollY - marginPx,
-    maxY: viewport.scrollY + viewport.vh + marginPx,
-  })
-
-  // Fallback for any same-origin sub-document without a contentDocumentIndex link
-  for (let d = 1; d < docs.length; d++) {
-    if (visitedDocs.has(d) || linkedDocs.has(d)) continue
-    const childDoc = docs[d]
-    const cx = childDoc?.scrollOffsetX ?? 0
-    const cy = childDoc?.scrollOffsetY ?? 0
-    collectDoc(d, {
-      minX: cx - marginPx,
-      maxX: cx + viewport.vw + marginPx,
-      minY: cy - marginPx,
-      maxY: cy + viewport.vh + marginPx,
-    })
-  }
-
-  return visible.size > 0 ? visible : undefined
-}
-

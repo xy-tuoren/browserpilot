@@ -1,4 +1,4 @@
-import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { clickTestControl, findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
 import { type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
@@ -291,10 +291,10 @@ describe('@browserpilot/core parity & performance suite (fuzzy find, GIF creator
       await expect.poll(async () => (await choices()).has(name), { timeout: 5000 }).toBe(true)
       const backendNodeId = (await choices()).get(name)
       const { model } = await docsTab.session.send<{ model: { border: number[] } }>('DOM.getBoxModel', { backendNodeId })
-      const [left, top, right, , , bottom] = model.border
+      const [left, , right] = model.border
       expect(left).toBeGreaterThanOrEqual(0)
       expect(right).toBeLessThanOrEqual(320)
-      await docsTab.page.click({ x: (left + right) / 2, y: (top + bottom) / 2 })
+      await clickTestControl(docsTab.session, name)
     }
     await expect.poll(async () => (await choices()).has('Allow Once'), { timeout: 5000 }).toBe(true)
     expect((await choices()).has('Deny')).toBe(true)

@@ -1,10 +1,11 @@
-import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
+import { clickTestControl, findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
 import { type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { PageInputDriver } from '../src/page/input.js'
 import { DirectCDPTransport, SessionManager } from '../src/index.js'
 
 const chromeBin = findTestChrome()
@@ -223,13 +224,44 @@ describe.skipIf(!chromeBin)('@browserpilot/core v1.3.0 UX & interaction capabili
 
     // 6. Interactive Human Handoff card & resume flow
     const handoffPromise = tab.page.requestHumanHandoff('Please confirm details and click resume', { timeoutMs: 8000 })
-    await new Promise((r) => setTimeout(r, 150))
-    expect(await tab.page.evaluate('Boolean(document.getElementById("__browserpilot_handoff_host"))')).toBe(true)
-    // Simulate user clicking "Done, Continue AI" inside the closed Shadow DOM via the registered binding
-    await tab.page.evaluate('globalThis.__browserpilotHandoffDone("resume")')
+    await clickTestControl(tab.session, '我已完成，继续执行')
     const handoffRes = await handoffPromise
     expect(handoffRes.resumed).toBe(true)
     expect(handoffRes.cancelled).toBe(false)
     expect(await tab.page.evaluate('Boolean(document.getElementById("__browserpilot_handoff_host"))')).toBe(false)
   }, 30_000)
+
+  it('cancels interrupted input without clicking the source or blocking the next human handoff', async () => {
+    if (!manager || !transport) throw new Error('Browser fixture failed to initialize')
+    const tab = await manager.openTab({ url: baseUrl })
+    await tab.page.navigate(baseUrl, { waitUntil: 'load' })
+    await tab.page.evaluate(`(() => {
+      document.querySelector('#cookie-overlay').remove()
+      window.events = []
+      for (const type of ['mousedown', 'click', 'touchstart', 'touchend', 'touchcancel']) {
+        document.querySelector('#covered-btn').addEventListener(type, () => window.events.push(type))
+      }
+    })()`)
+    const input = new PageInputDriver(tab.session)
+    const send = transport.send.bind(transport)
+    const spy = vi.spyOn(transport, 'send').mockImplementation(async (...args) => {
+      const params = args[2]
+      if ((params?.type === 'mouseMoved' && params.buttons) || params?.type === 'touchMove') {
+        throw new Error('Move interrupted')
+      }
+      return send(...args)
+    })
+    const from = { x: 60, y: 60 }
+    const to = { x: 180, y: 180 }
+    try {
+      await expect(input.mouseStroke([from, to])).rejects.toThrow('Move interrupted')
+      await expect(input.touchSwipe(from, to)).rejects.toThrow('Move interrupted')
+    } finally {
+      spy.mockRestore()
+    }
+    expect(await tab.page.evaluate('window.events')).toEqual(['mousedown', 'touchstart', 'touchcancel'])
+    const pending = tab.page.requestHumanHandoff('Continue?', { timeoutMs: 8000 })
+    await clickTestControl(tab.session, '我已完成，继续执行')
+    expect((await pending).resumed).toBe(true)
+  }, 15_000)
 })

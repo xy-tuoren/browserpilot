@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto'
+import { pageRequest } from './task-events.js'
 import { observePage } from './observation.js'
 import type { ToolDispatchContext } from './types.js'
-import type { BrowserPilotTab, ResolvedElement } from '@browserpilot/core'
+import { framePointUnchanged, type BrowserPilotTab, type ResolvedElement } from '@browserpilot/core'
 import { canCommitAction, classifyActionRisk, matchesDomainPattern, type ApprovalMode, type ExtensionConfig } from '@browserpilot/protocol'
 import { addTrustedDomain, isUrlTrustedForApproval, normalizeMemoryDomain } from '../shortcuts-memory.js'
 
@@ -58,6 +58,7 @@ interface ApprovalInput {
   element?: ResolvedElement
   point?: { x: number; y: number }
   activationKey?: 'Enter' | 'Space'
+  keyPhase?: 'down' | 'up'
   detail?: string
   explicitMode?: ApprovalMode
 }
@@ -131,7 +132,7 @@ async function stillMatchesApproval(
       return node && (this.contains(node) || (node.matches('button,a[href],[role="button"]') && node.contains(this)) ||
         Array.from(this.labels || []).some(label => label.contains(node)));
     }`)
-    if (!hit) return false
+    if (!hit || !await framePointUnchanged(tab.session, input.element)) return false
   }
   if (input.element || input.point || input.activationKey) {
     const current = await readActionEvidence(tab, input)
@@ -192,21 +193,21 @@ export async function enforceActionApproval(tab: BrowserPilotTab, input: Approva
   const expiresAt = Math.min(Date.now() + 45_000, (ctx?.call?.deadline ?? Infinity) - 3_000)
   const timeoutMs = expiresAt - Date.now()
   if (timeoutMs <= 0) throw new ApprovalError('approval_expired', 'No time left for page approval. Action not sent.')
-  ctx?.call?.onApproval?.({ status: 'waiting_for_approval', action: input.action, tabId: tab.tabId, expiresAt })
-  const id = randomUUID()
-  const source = ctx?.shortcutRun ? 'flow' : ctx?.shortcutCapture ? 'chat' : ctx?.call?.source ?? 'mcp'
-  const bridge = tab.session.transport as { rpc?: (method: string, params: Record<string, unknown>) => Promise<unknown> }
-  const notify = (closed: boolean) => {
-    void bridge.rpc?.('extension.pageApproval', { id, runId: ctx?.call?.taskId, source, action: input.action, tabId: tab.tabId, expiresAt, closed })
-      .catch(() => {})
-  }
   checkCancelled()
-  notify(false)
+  const close = pageRequest(tab, ctx, input.action, expiresAt, input.keyPhase === 'up')
+  const point = input.element?.center ?? input.point
+  const box = input.element?.box
   const res = await tab.page.requestActionApproval({
-    signal, timeoutMs, action: input.action, detail, reason: assessment.reason, allowSiteTrust,
-  }).finally(() => notify(true))
+    signal, timeoutMs, action: input.keyPhase ? 'key_' + input.keyPhase : input.action, detail, reason: assessment.reason, allowSiteTrust,
+    targetLabel: !input.detail && (input.action === 'click' || input.action === 'tap') ? targetText : undefined,
+    target: point && {
+      cx: point.x, cy: point.y, x: box?.x ?? point.x, y: box?.y ?? point.y,
+      width: box?.width ?? 0, height: box?.height ?? 0,
+    },
+  }).finally(close)
   checkCancelled()
   if (res.timedOut || Date.now() >= expiresAt) throw new ApprovalError('approval_expired', 'Page approval timed out. Action not sent.')
+  if (res.pageChanged) throw new ApprovalError('approval_changed', 'The page changed during approval. Inspect it before retrying.')
   if (!res.approved) throw new ApprovalError('approval_denied', 'Page approval denied. Action not sent.')
 
   if (!await stillMatchesApproval(tab, input, meta.url, evidence)) {

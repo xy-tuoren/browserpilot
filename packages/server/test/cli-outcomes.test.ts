@@ -9,7 +9,9 @@ import { checkDemoPage } from '../src/cli/demo.js'
 import { startDemoSite } from '../src/demo-page.js'
 import { runCli } from './helpers/cli.js'
 
-describe('CLI outcomes with a running daemon and no connected browser', () => {
+// Multi-command cases launch several fresh Node processes. Keep the helper's
+// per-command deadline, but allow for their combined startup time on Windows CI.
+describe('CLI outcomes with a running daemon and no connected browser', { timeout: 15_000 }, () => {
   const daemon = new BrowserPilotDaemon()
   let home: string
   beforeAll(async () => {

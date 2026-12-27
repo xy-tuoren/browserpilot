@@ -38,7 +38,7 @@ export class ShortcutRun {
 
   noteActionFailure(reason: ActionabilityError['reason']): void {
     this.actionFailure = reason === 'animating' ? 'unstable'
-      : reason === 'readonly' || reason === 'disabled' || reason === 'occluded' ? reason : 'not-interactive'
+      : reason === 'readonly' || reason === 'disabled' || reason === 'occluded' || reason === 'frame_transform' ? reason : 'not-interactive'
   }
 
   private tab?: BrowserPilotTab

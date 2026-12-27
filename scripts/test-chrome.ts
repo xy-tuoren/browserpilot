@@ -76,3 +76,33 @@ export async function stopTestChrome(proc?: ChildProcess | null): Promise<void> 
     proc.kill('SIGTERM')
   })
 }
+
+/** Activate a real, labelled control in a test page, including closed shadow UI.
+ * Never short-circuit a BrowserPilot permission prompt through a JavaScript binding. */
+export async function clickTestControl(session: {
+  tabId: number
+  transport: { send(tabId: number, method: string, params: Record<string, unknown>): Promise<unknown> }
+  send<T>(method: string, params?: Record<string, unknown>): Promise<T>
+}, label: string, timeout = 5000) {
+  const until = Date.now() + timeout
+  do {
+    const { nodes } = await session.send<{
+      nodes: Array<{ name?: { value?: string }; ignored?: boolean; backendDOMNodeId?: number }>
+    }>('Accessibility.getFullAXTree')
+    const backendNodeId = nodes.find(n => n.name?.value === label && !n.ignored && n.backendDOMNodeId)?.backendDOMNodeId
+    if (backendNodeId) {
+      await session.send('DOM.scrollIntoViewIfNeeded', { backendNodeId })
+      const { model } = await session.send<{ model: { border: number[] } }>('DOM.getBoxModel', { backendNodeId })
+      const [x0, y0, , , x1, y1] = model.border
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        // The automation session itself is locked while waiting for the user.
+        await session.transport.send(session.tabId, 'Input.dispatchMouseEvent', {
+          type, x: (x0 + x1) / 2, y: (y0 + y1) / 2, button: 'left', clickCount: 1,
+        })
+      }
+      return
+    }
+    await new Promise(resolve => setTimeout(resolve, 40))
+  } while (Date.now() < until)
+  throw new Error('Expected visible control ' + label)
+}

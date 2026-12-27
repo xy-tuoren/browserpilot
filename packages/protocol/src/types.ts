@@ -7,6 +7,8 @@ export interface TabInfo {
   title: string
   active: boolean
   attached: boolean
+  /** Access at discovery time, independent of whether the debugger is attached. */
+  controlStatus?: 'ready' | 'paused' | 'restricted' | 'blocked' | 'navigating'
   groupId?: number
   groupTitle?: string
   targetId?: string
@@ -105,6 +107,8 @@ export interface ExtensionConfig {
 
 export interface ExtensionState {
   connected: boolean
+  /** The transport is starting or waiting for the daemon to acknowledge the extension. */
+  connecting?: boolean
   transport: 'native' | 'websocket' | 'disconnected'
   extensionId: string
   version: string

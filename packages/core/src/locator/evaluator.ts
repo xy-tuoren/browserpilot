@@ -4,6 +4,8 @@ import { isSnapshotRefSyntax, SnapshotRefError, type SnapshotEngine } from '../s
 import { splitLocatorChain } from './parser.js'
 
 export type LocatorVisibilityMode = 'prefer-visible' | 'visible-only' | 'any'
+type QueryMode = 'first' | 'count' | 'unique-frame'
+export const AMBIGUOUS_FRAME = 'Ambiguous frame. Use the frame ID from browser_frames or a unique iframe selector.'
 
 export interface LocatorQueryResult {
   objectId?: string
@@ -38,7 +40,7 @@ const IS_VISIBLE = `function isVisible(el) {
 function buildInPageChainEvaluator(
   stages: string[],
   visibilityMode: LocatorVisibilityMode,
-  mode: 'first' | 'count',
+  mode: QueryMode,
 ): string {
   return `(() => {
     const STAGES = ${JSON.stringify(stages)};
@@ -436,6 +438,9 @@ function buildInPageChainEvaluator(
         ? roots.find((el) => el.tagName === 'IFRAME' && isVisible(el)) || roots.find((el) => el.tagName === 'IFRAME')
         : null
       if (matchedIframe) {
+        // A disambiguating nth/first/last stage is handled above. A chain
+        // must not silently descend into the first of multiple owners.
+        if (RETURN_MODE === 'unique-frame' && roots.length > 1) return 'ambiguous';
         const iframe = matchedIframe
         const r = iframe.getBoundingClientRect()
         const win = iframe.ownerDocument?.defaultView || window
@@ -482,6 +487,7 @@ function buildInPageChainEvaluator(
     if (RETURN_MODE === 'count') {
       return finalList.length;
     }
+    if (RETURN_MODE === 'unique-frame' && finalList.length > 1) return 'ambiguous';
     const chosen = finalList[0] || null;
     if (!chosen) return null;
     if (!globalThis.__bpLocatorMetaMap) globalThis.__bpLocatorMetaMap = new WeakMap();
@@ -491,7 +497,7 @@ function buildInPageChainEvaluator(
 }
 
 /** Read the embedded frame's CDP identity before releasing its owner element. */
-async function readFrameIdAndRelease(session: TabCDPSession, objectId: string, sessionId?: string): Promise<string | undefined> {
+export async function readFrameIdAndRelease(session: TabCDPSession, objectId: string, sessionId?: string): Promise<string | undefined> {
   try {
     const { node } = await session.send<{ node: { nodeName: string; frameId?: string; contentDocument?: { frameId?: string } } }>(
       'DOM.describeNode', { objectId }, { sessionId },
@@ -529,9 +535,10 @@ async function evaluateStages(
   session: TabCDPSession,
   stages: string[],
   opts: {
-    mode: 'first' | 'count'
+    mode: QueryMode
     visibilityMode: LocatorVisibilityMode
     sessionId?: string
+    frameId?: string
     contextId?: number
     frameOffset: { x: number; y: number }
     skipMetaRead?: boolean
@@ -551,6 +558,7 @@ async function evaluateStages(
     return miss
   }
   if (opts.mode === 'count' && typeof obj?.value === 'number') return { ...miss, count: obj.value }
+  if (opts.mode === 'unique-frame' && obj?.value === 'ambiguous') throw new Error(AMBIGUOUS_FRAME)
   if (!obj?.objectId) return unresolved()
 
   if (obj.subtype !== 'node') {
@@ -569,6 +577,7 @@ async function evaluateStages(
     return await evaluateStages(session, stages.slice(handoff.nextStage), {
       ...opts,
       sessionId: route.sessionId,
+      frameId: handoff.frameId,
       contextId: route.contextId,
       frameOffset: { x: opts.frameOffset.x + handoff.offsetX, y: opts.frameOffset.y + handoff.offsetY },
     })
@@ -578,6 +587,7 @@ async function evaluateStages(
     return {
       objectId: obj.objectId,
       sessionId: opts.sessionId,
+      frameId: opts.frameId,
       frameOffset: opts.frameOffset,
       count: 1,
     }
@@ -600,6 +610,7 @@ async function evaluateStages(
   return {
     objectId: obj.objectId,
     sessionId: opts.sessionId,
+    frameId: opts.frameId,
     frameOffset: {
       x: opts.frameOffset.x + meta.offsetX,
       y: opts.frameOffset.y + meta.offsetY,
@@ -722,8 +733,12 @@ export async function countLocatorMatches(
 }
 
 /** Resolve an iframe owner with the same locator grammar as actions, including `>>` chains. */
-export async function queryFrameId(session: TabCDPSession, selector: string): Promise<string | undefined> {
-  const owner = await queryLocator(session, selector, { visibilityMode: 'any', skipMetaRead: true })
+export async function queryFrameId(session: TabCDPSession, selector: string, strict = false): Promise<string | undefined> {
+  const stages = splitLocatorChain(selector)
+  if (!stages.length) return undefined
+  const owner = await evaluateStages(session, stages, {
+    mode: strict ? 'unique-frame' : 'first', visibilityMode: 'any', skipMetaRead: true, frameOffset: { x: 0, y: 0 },
+  })
   if (owner.objectId) return await readFrameIdAndRelease(session, owner.objectId, owner.sessionId)
   return undefined
 }

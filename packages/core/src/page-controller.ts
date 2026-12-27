@@ -43,7 +43,7 @@ import {
   waitForPageFileChooser,
   type PageFormsDeps,
 } from './page/forms.js'
-import { requestActionApproval, requestHumanHandoff, type ActionApprovalOptions, type ActionApprovalResult } from './page/handoff.js'
+import { requestActionApproval, requestHumanHandoff, type ActionApprovalOptions, type ActionApprovalResult, type HumanHandoffOptions } from './page/handoff.js'
 import { modifierBitmask, PageInputDriver } from './page/input.js'
 import { READ_ASSERTION_TEXT, textMismatch } from './page/assertion.js'
 import { isSensitiveInput } from './page/sensitive-input.js'
@@ -242,18 +242,20 @@ export class PageController {
 
   /** Poll after re-renders. Keep both the form value and the expectation out of trace labels and errors. */
   async assertLocator(
-    selector: string, kind: 'text' | 'value', expected: string, timeoutMs = 5_000,
+    selector: string, kind: 'text' | 'text_exact' | 'value', expected: string, timeoutMs = 5_000,
     onFailure?: (diagnostic: AssertionDiagnostic) => void,
     signal?: AbortSignal,
   ): Promise<void> {
     const action = `assert_${kind}`
     const title = `${action} ${selector}`
-    const read = kind === 'text' ? READ_ASSERTION_TEXT
+    const text = kind !== 'value'
+    const read = text ? READ_ASSERTION_TEXT
       : `function() { return { text: this.isContentEditable ? this.innerText : ('value' in this ? String(this.value) : null) }; }`
-    const wanted = kind === 'text' ? expected.replace(/\s+/g, ' ').trim() : expected
-    if (kind === 'text' && !wanted) throw new Error('Expected text cannot be empty')
+    const wanted = text ? expected.replace(/\s+/g, ' ').trim() : expected
+    if (text && !wanted) throw new Error('Expected text cannot be empty')
     await this.runTraced({ action, title, target: selector, captureBeforeImmediately: true }, async () => {
-      let diagnostic: AssertionDiagnostic = { kind, problem: 'unreadable' }
+      const diagnosticKind = text ? 'text' : 'value'
+      let diagnostic: AssertionDiagnostic = { kind: diagnosticKind, problem: 'unreadable' }
       try {
         await waitForCondition(async () => {
           const sample = await sampleLocator<{ text: string | null; preview?: boolean }>(
@@ -263,16 +265,16 @@ export class PageController {
             throw new SnapshotRefError(`Stale snapshot ref "${selector}". Take a fresh snapshot before checking again.`)
           }
           if (sample.state !== 'visible') {
-            diagnostic = { kind, problem: 'not-visible' }
+            diagnostic = { kind: diagnosticKind, problem: 'not-visible' }
             return false
           }
-          if (kind === 'text') {
+          if (text) {
             const actual = (sample.value.text ?? '').replace(/\s+/g, ' ').trim()
-            if (actual.includes(wanted)) return true
+            if (kind === 'text_exact' ? actual === wanted : actual.includes(wanted)) return true
             if (onFailure) diagnostic = textMismatch(selector, wanted, actual, Boolean(sample.value.preview))
             return false
           }
-          diagnostic = { kind, problem: 'mismatch' }
+          diagnostic = { kind: 'value', problem: 'mismatch' }
           return sample.value.text === wanted
         }, { timeoutMs, description: title, signal })
       } catch (cause) {
@@ -528,13 +530,17 @@ export class PageController {
     x: number, y: number, underOwnPill = false,
     options: { button?: MouseButton; clickCount?: number; modifiers?: number } = {},
   ): Promise<void> {
+    await this.dispatchAtTarget(underOwnPill, () => this.mouseClick(x, y, options))
+  }
+
+  private async dispatchAtTarget(underOwnPill: boolean, dispatch: () => Promise<void>): Promise<void> {
     if (underOwnPill) {
       await this.evaluate(
         `(() => { const h = document.getElementById('__browserpilot_ui_host'); if (h) h.style.display = 'none'; })()`,
       ).catch(() => {})
     }
     try {
-      await this.mouseClick(x, y, options)
+      await dispatch()
     } finally {
       if (underOwnPill) {
         await this.evaluate(
@@ -704,10 +710,7 @@ export class PageController {
         return
       }
 
-      await this.mouseMove(start.x, start.y)
-      await this.mouseDown(start.x, start.y)
-      await this.mouseMove(end.x, end.y, { steps: options.steps ?? 12 })
-      await this.mouseUp(end.x, end.y)
+      await this.mouseStroke([start, end], { stepsPerSegment: options.steps ?? 12 })
     } finally {
       releaseResolvedElement(this.session, startEl)
       releaseResolvedElement(this.session, endEl)
@@ -727,7 +730,7 @@ export class PageController {
       },
       async (markReady) => {
         if (typeof targetOrCoords === 'string') {
-          const el = await this.resolveElement(targetOrCoords, timeoutMs)
+          const { el, underOwnPill } = await resolveActionableForClick(this.actionabilityDeps, targetOrCoords, { timeoutMs })
           try {
             await beforeActivate?.(el)
           } finally {
@@ -735,7 +738,7 @@ export class PageController {
           }
           await markReady({ box: el.box, point: el.center })
           this.session.showActivity('tap', { point: el.center, box: el.box })
-          await this.input.touchTap(el.center.x, el.center.y)
+          await this.dispatchAtTarget(underOwnPill, () => this.input.touchTap(el.center.x, el.center.y))
         } else {
           await beforeActivate?.()
           await markReady({ point: targetOrCoords })
@@ -938,7 +941,7 @@ export class PageController {
   // Human Handoff, Capture, PDF & Evaluation
   // ============================================================================
 
-  requestHumanHandoff(message: string, options: { timeoutMs?: number; language?: 'zh' | 'en' } = {}): Promise<HumanHandoffResult> {
+  requestHumanHandoff(message: string, options: HumanHandoffOptions = {}): Promise<HumanHandoffResult> {
     return requestHumanHandoff(
       {
         session: this.session,

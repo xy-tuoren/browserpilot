@@ -55,6 +55,7 @@ export interface ScrollUntilOptions {
   /** Optional scroll container target selector/ref (auto-detects main scrollable container if omitted) */
   container?: string
   direction?: 'up' | 'down' | 'left' | 'right'
+  /** Explicit CSS pixels per step. Defaults to 85% of the visible scrollport, up to 550px. */
   amount?: number
   maxScrolls?: number
   delayMs?: number
@@ -64,6 +65,7 @@ export interface ScrollUntilResult {
   found: boolean
   attempts: number
   lastScroll?: ScrollResult
+  stoppedBy?: 'edge' | 'stalled' | 'limit'
 }
 
 export interface DragOptions {
@@ -113,6 +115,9 @@ export interface InitScriptEntry {
 
 export interface HumanHandoffResult {
   resumed: boolean
+  /** Zero-based, present only after the user explicitly sends a choice. */
+  choiceIndex?: number
+  pageChanged?: boolean
   cancelled: boolean
   timedOut: boolean
   elapsedMs: number
@@ -153,6 +158,9 @@ export interface ResolvedElement {
   objectId: string
   backendNodeId?: number
   sessionId?: string
+  frameId?: string
+  /** Point verified inside the owning document before projecting to the tab. */
+  localPoint?: { x: number; y: number }
   frameOffset?: { x: number; y: number }
   /** Offset from the OOPIF session viewport to the top-level viewport. */
   sessionOffset?: { x: number; y: number }

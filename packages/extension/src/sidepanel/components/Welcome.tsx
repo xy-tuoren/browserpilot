@@ -1,3 +1,4 @@
+import { PanelIllustration } from './PanelIllustration.js'
 import { useState } from 'preact/hooks'
 import { MESSAGES } from '../../i18n.js'
 import type { AgentStatus } from '../chat-utils.js'
@@ -7,6 +8,7 @@ import { safeSendMessage } from '../api.js'
 export interface WelcomeProps {
   panel: PanelFlows
   connected: boolean
+  connecting?: boolean
   agentStatus: AgentStatus
   pageHost?: string
   onRefreshAgents: () => void
@@ -35,7 +37,8 @@ function Offline({ zh }: { zh: boolean }) {
     await safeSendMessage({ type: 'browserpilot:reconnect' })
     setTimeout(() => setRetrying(false), 1500)
   }
-  return <div class="chat-welcome">
+  return <div class="chat-welcome welcome-setup">
+    <PanelIllustration scene="connection" />
     <h2>{zh ? '连接本地服务' : 'Connect to BrowserPilot'}</h2>
     <p>{zh ? '首次使用请在终端运行下面命令完成安装与桥接，再点击下方重连。' : 'First time? Run this command in a terminal to install & link the local bridge, then reconnect.'}</p>
     <div class="welcome-command">
@@ -49,8 +52,13 @@ function Offline({ zh }: { zh: boolean }) {
   </div>
 }
 
-export function WelcomeView({ panel, connected, agentStatus, pageHost, onRefreshAgents, onOpenAgents, onQuickPrompt, creatingShortcut, inspectingFlow, onFlowExample }: WelcomeProps) {
+export function WelcomeView({ panel, connected, connecting, agentStatus, pageHost, onRefreshAgents, onOpenAgents, onQuickPrompt, creatingShortcut, inspectingFlow, onFlowExample }: WelcomeProps) {
   const zh = panel.lang === 'zh'
+  if (connecting) return <div class="chat-welcome welcome-setup" role="status">
+    <PanelIllustration scene="connection" />
+    <h2>{zh ? '正在连接本地服务' : 'Connecting to BrowserPilot'}</h2>
+    <p>{zh ? '可以先写任务。连接后，由你确认发送。' : 'You can start typing. Send your request when connected.'}</p>
+  </div>
   if (!connected) return <Offline zh={zh} />
   if (inspectingFlow && agentStatus === 'available') {
     return <div class="chat-welcome inspect-welcome">
@@ -87,8 +95,9 @@ export function WelcomeView({ panel, connected, agentStatus, pageHost, onRefresh
       </div>
     </div>
   }
-  return <div class="chat-welcome">
+  return <div class="chat-welcome welcome-home">
     {agentStatus === 'loading' ? <p role="status">{zh ? '正在检查本地 Agent…' : 'Checking for local agents…'}</p> : agentStatus === 'available' ? <>
+      <PanelIllustration scene="chat" />
       <h2>{t.chatWelcomeTitle}</h2>
       <p>{t.chatWelcomeDesc}</p>
       <div class="chat-quick-prompts">
@@ -98,12 +107,13 @@ export function WelcomeView({ panel, connected, agentStatus, pageHost, onRefresh
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d={icon} /></svg>
             <span>{text}</span>
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M6 18 18 6M6 6h12v12" />
+              <path d="M20 5v8a3 3 0 0 1-3 3H4m5-5-5 5 5 5" />
             </svg>
           </button>
         ))}
       </div>
     </> : <>
+      <PanelIllustration scene="connection" />
       <h2>{zh ? '连接本地 Agent' : 'Connect a local agent'}</h2>
       <p>{agentStatus === 'failed' ? t.chatAgentsFailed : t.chatNoAgents}</p>
       <div class="welcome-actions">

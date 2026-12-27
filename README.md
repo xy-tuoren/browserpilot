@@ -60,6 +60,8 @@ browserpilot doctor --smoke
 
 `setup` pairs the store extension using Native Messaging. `doctor --smoke` checks a temporary local page and closes it afterward. Try **Flows → Run local demo** without an agent. Preview installation with `browserpilot setup --dry-run`.
 
+**Updating an existing install?** Run `npm install -g browserpilot-cdp@latest`, then `browserpilot setup --dry-run`. Use `browserpilot setup --unpacked` for the local unpacked extension or `browserpilot setup` for the store extension. If the service update is deferred because tabs are attached, finish those tasks, release the tabs and run setup again. Check with `browserpilot doctor --check`. Chrome Web Store updates are distributed separately.
+
 ### 3. Connect your AI Agent
 
 - **Option A — Agent Skill + CLI (Lowest context token usage)**
@@ -107,7 +109,8 @@ browserpilot setup --dry-run --show-token            # Reveal token for manual p
 | What you want to do | Where to start | How to check the result |
 | --- | --- | --- |
 | Ask about an open page | Choose the page in **Chat** and edit the prompt | Follow progress in **Tasks** and return to the reply |
-| Repeat a verified task | Select **Save as flow**, or **Flows → ⋯ → Save as template** | Choose which fields to ask for and review the final check |
+| Answer a follow-up | Select **Reply** in **Tasks** to reopen the conversation | Review the answers before sending. Approve sensitive actions separately on the original tab |
+| Repeat a verified task | Select **Save as flow**, or **Flows → ⋯ → Save as template** | Preview date rules such as **End of last month**, choose what to ask each run and review the final check |
 | Fix a broken target | In **Tasks**, select **Ask AI to diagnose** | Review the suggested locator on the original page and save a separate copy |
 | Run a script | Start with `browserpilot snapshot -i --viewport --json` | Use the same browser and tab IDs for the action and a `wait` check |
 | Monitor an external agent | Open **Tasks** while the CLI or MCP is working | Go to the original page for approvals. Check unconfirmed results before retrying |
@@ -116,7 +119,7 @@ browserpilot setup --dry-run --show-token            # Reveal token for manual p
 
 | Local check | Full output | Smaller output | Reduction |
 | --- | --- | --- | --- |
-| MCP tool definitions | 60 tools, 41,798 bytes with `--full` | 22 tools, 16,519 bytes by default | 60.5% |
+| MCP tool definitions | 60 tools, 42,519 bytes with `--full` | 22 tools, 16,103 bytes by default | 62.1% |
 | Table with 11,000+ DOM nodes | About 20,517 tokens | About 242 tokens with `snapshot -i --viewport`, 53 with a targeted scope | 98.8% using the viewport |
 | Inspect the page after a click | `click` then `snapshot` | `click --diff` or `returnDiff: true` | One fewer tool call |
 
@@ -152,6 +155,9 @@ JS
 browserpilot open https://example.com --background --no-group --json  # Silent background tab + strict JSON
 browserpilot snapshot -i --viewport --json                            # Inspect the viewport and get target IDs
 browserpilot snapshot --scope "#modal" --frame "iframe#outer >> iframe#inner"
+browserpilot find "Check orders" --frame "iframe#outer >> iframe#inner" --viewport --json
+browserpilot wait --selector "#count" --exact-text "1" --json         # Match 1 exactly, so 10 fails the check
+browserpilot handoff "Choose an export format" --choices '["CSV","PDF"]' --json
 browserpilot click e3 --diff && browserpilot fill e4 "hello" --diff   # Trusted action + inline page diff
 browserpilot console --level error --since-last                       # Deduplicated incremental console errors
 browserpilot network --failed                                         # Failed requests (secrets auto-redacted)

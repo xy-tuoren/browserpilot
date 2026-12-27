@@ -67,6 +67,12 @@ workflowsCtrl.flows.approvalTitle = id => state?.attachedTabs.find(tab => tab.ta
 workflowsCtrl.flows.onTaskChange = () => {
   const flows = workflowsCtrl.flows
   $('tab-activity').classList.toggle('has-dot', !!flows.hasTask)
+  const zh = flows.lang === 'zh'
+  const notice = flows.approvals.length ? zh ? '有网页请求等你处理' : 'A page needs your input'
+    : flows.pendingReplies.length ? zh ? '有对话等你回答' : 'Chat awaiting a reply'
+      : flows.hasTask ? zh ? '有任务进展' : 'Task update available' : ''
+  if (notice) $('tab-activity').setAttribute('aria-description', notice)
+  else $('tab-activity').removeAttribute('aria-description')
   if (state && activeTab === 'activity') drawControlledTabs(state)
 }
 workflowsCtrl.flows.openAgent = (run, page) => {
@@ -234,7 +240,7 @@ function render(next: ExtensionState): void {
   setButtonLabel(detachBtn, lang === 'zh' ? '断开全部受控页' : 'Detach all controlled tabs')
   detachBtn.title = t.detachAll
 
-  $('tab-chat').textContent = t.tabChat
+  $('lbl-tab-chat').textContent = t.tabChat
   $('lbl-tab-activity').textContent = t.tabActivity
   const tabFlowsEl = $('tab-workflows')
   $('lbl-tab-workflows').textContent = t.tabWorkflows
@@ -267,7 +273,7 @@ function render(next: ExtensionState): void {
 
   const errs = next.recentErrors ?? []
   const nets = next.recentFailedRequests ?? []
-  chatCtrl.onStateChanged(lang, next.connected, { errors: errs, failedRequests: nets })
+  chatCtrl.onStateChanged(lang, next.connected, { errors: errs, failedRequests: nets }, next.connecting)
   workflowsCtrl.setLanguage(lang)
   workflowsCtrl.flows.setPaused(next.config.paused)
   workflowsCtrl.flows.setActivities(next.recentActivity, next.attachedTabs.length, next.recentTasks, next.pageApprovals)
@@ -276,8 +282,9 @@ function render(next: ExtensionState): void {
   const status = paused ? 'paused' : next.connected ? 'on' : ''
   $('sp-dot').className = 'dot ' + status
   const statusEl = $('sp-status')
-  statusEl.textContent = paused ? t.statusPaused : !next.connected ? t.statusOffline : t.statusNative
+  statusEl.textContent = paused ? t.statusPaused : next.connected ? t.statusNative : next.connecting ? t.statusConnecting : t.statusOffline
   statusEl.title = next.connected && next.transport !== 'native' ? t.statusWs : statusEl.textContent
+  $('sp-dot').title = statusEl.title
   statusEl.className = 'status ' + status
   const pauseBtn = $('sp-pause')
   if (pauseBtn.dataset.paused !== String(paused)) {
@@ -295,15 +302,17 @@ function render(next: ExtensionState): void {
   const isWorkflowsTab = activeTab === 'workflows'
   const isSecurityTab = activeTab === 'security'
 
-  $('tab-chat').classList.toggle('active', isChatTab)
-  $('tab-activity').classList.toggle('active', isActivityTab)
-  $('tab-workflows').classList.toggle('active', isWorkflowsTab)
-  $('tab-security').classList.toggle('active', isSecurityTab)
+  $('primary-tabs').setAttribute('aria-label', lang === 'zh' ? '主要页面' : 'Main sections')
+  for (const button of primaryTabs) {
+    const selected = button.id === 'tab-' + activeTab
+    button.classList.toggle('active', selected)
+    button.setAttribute('aria-selected', String(selected))
+    button.tabIndex = selected ? 0 : -1
+  }
 
   $('wf-sub-shortcuts').hidden = flowsSubTab === 'shortcuts'
   $('wf-create-ai').hidden = flowsSubTab === 'record'
   $<HTMLButtonElement>('wf-sub-record').disabled = flowsSubTab === 'record'
-  document.querySelectorAll('.tabs .tab-btn').forEach((el) => el.setAttribute('aria-pressed', String(el.classList.contains('active'))))
   $('wf-shortcuts-pane').style.display = flowsSubTab === 'shortcuts' ? '' : 'none'
   $('wf-record-pane').style.display = flowsSubTab === 'record' ? '' : 'none'
   $('wf-run-strip').hidden = isActivityTab
@@ -312,7 +321,11 @@ function render(next: ExtensionState): void {
   $('sp-main').classList.toggle('chat-mode', isChatTab)
   $('chat-section').style.display = isChatTab ? 'flex' : 'none'
   $('tabs-section').style.display = isActivityTab ? '' : 'none'
-  $('feed-section').style.display = isActivityTab ? '' : 'none'
+  $('controlled-tabs').hidden = !next.attachedTabs.length
+  // A connection success is already visible in the header. Retain the full
+  // technical timeline as soon as there is an operation or a warning.
+  $('activity-log').hidden = !next.recentActivity.some(item =>
+    item.status === 'error' || (item.action !== 'bridge.connect' && item.action !== 'bridge.ready'))
   $('workflows-section').style.display = isWorkflowsTab ? '' : 'none'
   $('security-section').style.display = isSecurityTab ? '' : 'none'
 
@@ -367,6 +380,22 @@ async function refresh(): Promise<void> {
   const s = await safeSendMessage<ExtensionState>({ type: 'browserpilot:get-state' })
   if (s) render(s)
 }
+
+const primaryTabs = Array.from(document.querySelectorAll<HTMLButtonElement>('#primary-tabs [role="tab"]'))
+$('primary-tabs').addEventListener('keydown', event => {
+  if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.isComposing) return
+  const index = primaryTabs.indexOf(event.target as HTMLButtonElement)
+  if (index < 0) return
+  const count = primaryTabs.length
+  const next = event.key === 'ArrowRight' ? (index + 1) % count
+    : event.key === 'ArrowLeft' ? (index + count - 1) % count
+    : event.key === 'Home' ? 0 : event.key === 'End' ? count - 1 : -1
+  if (next < 0) return
+  event.preventDefault()
+  if (next === index) return
+  primaryTabs[next].click()
+  primaryTabs[next].focus({ preventScroll: true })
+})
 
 $('tab-chat').addEventListener('click', () => {
   closeAllCustomSelects()

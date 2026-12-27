@@ -261,6 +261,34 @@ describe.skipIf(!chromeBin)('project review core regressions', () => {
     expect(await page.locator('button').isVisible()).toBe(true)
   })
 
+  it.each(['down', 'left'] as const)('pages %s without skipping rows mounted only inside a small viewport', async (direction) => {
+    const horizontal = direction === 'left'
+    await page.navigate(origin + '/blank', { waitUntil: 'load' })
+    await page.evaluate(`
+      const horizontal = ${horizontal}
+      document.body.innerHTML = '<div id="list" style="width:160px;height:160px;overflow:auto">' +
+        '<div style="position:relative;' + (horizontal ? 'width:1800px;height:72px' : 'height:1800px') + '"></div></div>'
+      const list = document.querySelector('#list')
+      const space = list.firstChild
+      if (horizontal) list.scrollLeft = 1640
+      list.onscroll = () => {
+        const offset = horizontal ? 1640 - list.scrollLeft : list.scrollTop
+        const position = horizontal ? 'right:260px' : 'top:260px'
+        space.innerHTML = offset >= 130 && offset <= 260
+          ? '<div style="position:absolute;' + position + '"><span>Juniper Archive <small>· #347</small></span>' +
+            '<button aria-label="Pin Juniper Archive">Pin</button></div>' : ''
+      }
+    `)
+    const options = { direction, container: horizontal ? '#list' : undefined, maxScrolls: 2, delayMs: 75 }
+    const result = await page.scrollUntil('role=button[name="Pin Juniper Archive"]', options)
+    expect(result).toMatchObject({ found: true, attempts: 1 })
+    expect(await page.locator('text="Juniper Archive"').isVisible()).toBe(false)
+    expect(await page.locator('text=Juniper Archive').isVisible()).toBe(true)
+    const explicit = await page.scrollUntil('#absent', { ...options, amount: 480, maxScrolls: 1 })
+    const delta = horizontal ? 'scrollX' : 'scrollY'
+    expect(Math.abs(explicit.lastScroll![delta] - result.lastScroll![delta])).toBeGreaterThanOrEqual(460)
+  })
+
   it('keeps the last concrete input failure if the next lookup times out', async () => {
     await page.navigate(origin + '/blank', { waitUntil: 'load' })
     await page.evaluate(`document.body.innerHTML = '<input id="gone" readonly>'
@@ -270,6 +298,29 @@ describe.skipIf(!chromeBin)('project review core regressions', () => {
     await expect(page.fill('#gone', 'private draft', { timeoutMs: 400 })).rejects.toThrow(/read-only/i)
     expect(await page.evaluate('document.querySelector("#gone") === null')).toBe(true)
     await expect(page.fill('#missing', 'private draft', { timeoutMs: 150 })).rejects.toThrow(/waiting for element "#missing"/)
+  })
+
+  it('updates a native date once without clearing other parts first and rejects invalid calendar dates', async () => {
+    await page.navigate(origin + '/blank', { waitUntil: 'load' })
+    await page.evaluate(`
+      document.body.innerHTML = '<input id="day" type="date" value="2024-01-31">'
+      window.changes = []
+      for (const type of ['input', 'change']) {
+        document.addEventListener(type, event => window.changes.push(type + ':' + event.target.value))
+      }
+    `)
+    await page.fill('#day', '2024-02-29', { timeoutMs: 900 })
+    expect(await page.locator('#day').inputValue()).toBe('2024-02-29')
+    expect(await page.evaluate('window.changes')).toEqual(['input:2024-02-29', 'change:2024-02-29'])
+    await expect(page.fill('#day', '2025-02-29', { timeoutMs: 600 })).rejects.toThrow(/date/i)
+    await page.evaluate("document.querySelector('#day').max = '2024-03-01'")
+    await expect(page.fill('#day', '2024-03-02')).rejects.toThrow(/allowed range/)
+    await expect(page.fill('#day', '123', { clear: false })).rejects.toThrow(/valid date/)
+    expect(await page.locator('#day').inputValue()).toBe('2024-02-29')
+    expect(await page.evaluate('window.changes.length')).toBe(2)
+    await page.fill('#day', '')
+    expect(await page.locator('#day').inputValue()).toBe('')
+    expect(await page.evaluate('window.changes.slice(-2)')).toEqual(['input:', 'change:'])
   })
 
   it('rechecks a field after it becomes editable without duplicating the edit', async () => {

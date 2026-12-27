@@ -1,8 +1,9 @@
 import { useRef, useState } from 'preact/hooks'
-import { isChatCommandName, type ChatShortcut, type ExtensionLanguage, type ReplayFlowStep } from '@browserpilot/protocol'
+import { isChatCommandName, type ChatShortcut, type ExtensionLanguage, type ReplayFlowStep, type ShortcutDatePreset } from '@browserpilot/protocol'
+import { FlowParameter } from './FlowParameter.js'
 import { MESSAGES } from '../../i18n.js'
 import type { ChatMessage } from '../chat-utils.js'
-import { configureInputs, inputLabel, issueLabel, stepDescription, suggestShortcut } from '../shortcut-editor.js'
+import { configureInputs, inputLabel, issueLabel, stepDescription, stepLocator, suggestShortcut } from '../shortcut-editor.js'
 
 export type SaveChatShortcut = (msg: ChatMessage, name: string, title: string, steps: ReplayFlowStep[]) => Promise<void>
 
@@ -21,6 +22,7 @@ export function SaveShortcut({ msg, lang, draft, existing, save, view }: Props) 
   const [name, setName] = useState('')
   const [title, setTitle] = useState('')
   const [fixed, setFixed] = useState(new Map<string, string>())
+  const [dates, setDates] = useState(new Map<string, ShortcutDatePreset>())
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [saved, setSaved] = useState(msg.savedAs)
@@ -42,6 +44,7 @@ export function SaveShortcut({ msg, lang, draft, existing, save, view }: Props) 
     setName(suggestion.name)
     setTitle(suggestion.title)
     setFixed(new Map())
+    setDates(new Map(steps.flatMap(step => step.inputName && step.datePreset ? [[step.inputName, step.datePreset] as const] : [])))
     setError('')
     dialog.current?.showModal()
     queueMicrotask(() => dialog.current?.querySelector('input')?.select())
@@ -55,7 +58,7 @@ export function SaveShortcut({ msg, lang, draft, existing, save, view }: Props) 
     }
     let template
     try {
-      template = configureInputs(steps, fixed)
+      template = configureInputs(steps, fixed, dates)
     } catch {
       setError(zh ? '请填写有效的固定内容，避免保存敏感信息。' : 'Enter valid fixed text without sensitive information.')
       return
@@ -102,24 +105,39 @@ export function SaveShortcut({ msg, lang, draft, existing, save, view }: Props) 
             <p>{steps[0].action === 'navigate' ? zh ? '在当前标签页打开起始页面。' : 'Opens the starting page in the current tab.'
               : start ? zh ? '请从原页面开始 · ' + start : 'Start on the original page · ' + start
               : zh ? '请从原页面开始。' : 'Start on the original page.'}</p>
-            <ol>{steps.map((step, index) =>
-              <li key={index}><span>{index + 1}</span><bdi>{stepDescription(step, lang)}</bdi></li>)}</ol>
+            {draft.afterAnswer && <p class="flow-choice-note">{zh
+              ? '下次将按本次选择执行以下步骤，不会重复提问。'
+              : 'Replay follows the steps chosen this time. It will skip the question.'}</p>}
+            <ol>{steps.map((step, index) => {
+              const locator = stepLocator(step)
+              return <li key={index}><span>{index + 1}</span><bdi>{stepDescription(step, lang)}</bdi>
+                {locator && <code title={locator}>{locator}</code>}
+              </li>
+            })}</ol>
           </div>
           {names.map(key => <div key={key} class="flow-param">
-            <label><strong>{inputLabel(key, zh)}</strong>
-              <select disabled={busy} value={fixed.has(key) ? 'fixed' : 'ask'} onChange={event => {
-                const copy = new Map(fixed)
-                if (event.currentTarget.value === 'ask') copy.delete(key)
-                else copy.set(key, '')
-                setFixed(copy)
-              }}>
-                <option value="ask">{zh ? '每次询问' : 'Ask each run'}</option>
-                <option value="fixed">{zh ? '固定内容' : 'Fixed text'}</option>
-              </select>
-            </label>
+            <FlowParameter label={inputLabel(key, zh)} zh={zh} busy={busy} allowFixed
+              value={fixed.has(key) ? 'fixed' : dates.get(key) ?? 'ask'} choose={mode => {
+                setFixed(previous => {
+                  const copy = new Map(previous)
+                  if (mode === 'fixed') copy.set(key, '')
+                  else copy.delete(key)
+                  return copy
+                })
+                setDates(previous => {
+                  const copy = new Map(previous)
+                  if (mode === 'fixed' || mode === 'ask') copy.delete(key)
+                  else copy.set(key, mode)
+                  return copy
+                })
+                setError('')
+              }} />
             {fixed.has(key) && <input aria-label={inputLabel(key, zh)} required maxLength={4096} autoComplete="off" disabled={busy}
               placeholder={zh ? '明文保存在本机，请勿填写密码' : 'Stored locally in plain text. No passwords.'}
-              value={fixed.get(key)} onInput={e => setFixed(new Map(fixed).set(key, e.currentTarget.value))} />}
+              value={fixed.get(key)} onInput={e => {
+                const text = e.currentTarget.value
+                setFixed(previous => new Map(previous).set(key, text))
+              }} />}
           </div>)}
         </div>
         {error && <div class="flow-save-error" role="alert">{error}</div>}

@@ -1,6 +1,8 @@
 import type { BoundingBox } from '@browserpilot/protocol'
 import type { TabCDPSession } from '../cdp-client.js'
 import { queryLocator } from '../locator.js'
+import { projectBox } from './frame-transform.js'
+import { elementFrameId, FrameTransformError, measureFrameBox, projectFramePoint } from './frame-viewport.js'
 import { isSnapshotRefSyntax, SnapshotRefError } from '../snapshot.js'
 import { sleep, waitForCondition, WaitTimeoutError } from '../wait.js'
 import {
@@ -30,7 +32,7 @@ export async function resolveElement(
   deps: ActionabilityDeps,
   target: string,
   timeoutMs: number = 8_000,
-  options: { allowHidden?: boolean; strict?: boolean; needBackendNodeId?: boolean } = {},
+  options: { allowHidden?: boolean; strict?: boolean; needBackendNodeId?: boolean; deferFrameProjection?: boolean } = {},
 ): Promise<ResolvedElement> {
   const tabId = deps.session.tabId
   const trimmedTarget = target.trim()
@@ -52,6 +54,7 @@ export async function resolveElement(
       `Stale snapshot ref "${target}" (${label}) is no longer attached to the DOM. Take a fresh snapshot${locatorHint}.`,
     )
   }
+  let frameRect: RawViewportRectResult | undefined
   const resolved = await waitForCondition<ResolvedElement | { __strictAbort: true } | { __staleAbort: true }>(
     async () => {
       strictError = null
@@ -65,6 +68,7 @@ export async function resolveElement(
       let objectId: string | undefined
       let backendNodeId: number | undefined
       let sessionId: string | undefined
+      let frameId = refTarget?.frameId
       let frameOffset: { x: number; y: number } | undefined
       let sessionOffset: { x: number; y: number } | undefined
 
@@ -120,6 +124,7 @@ export async function resolveElement(
         }
         objectId = hit.objectId
         sessionId = hit.sessionId
+        frameId = hit.frameId
         if (hit.frameOffset.x !== 0 || hit.frameOffset.y !== 0) {
           frameOffset = hit.frameOffset
         }
@@ -255,7 +260,12 @@ export async function resolveElement(
         box = { x: 0, y: 0, width: 0, height: 0 }
       }
 
-      if (sessionId) {
+      // Click/fill will project a hit-tested point after stability checks. Other
+      // interactions use the transformed box immediately after resolution.
+      frameRect = rawRect?.inFrame && rawRect.width > 0 && rawRect.height > 0 ? rawRect : undefined
+      if (frameRect) {
+        frameOffset = undefined
+      } else if (sessionId) {
         sessionOffset = await getIframeOffset(deps, refTarget?.frameId, sessionId)
         // The element may live in a same-origin iframe nested inside this OOPIF session.
         frameOffset = {
@@ -276,6 +286,7 @@ export async function resolveElement(
         objectId,
         backendNodeId,
         sessionId,
+        frameId,
         frameOffset,
         sessionOffset,
         box,
@@ -295,12 +306,22 @@ export async function resolveElement(
   if ('__staleAbort' in resolved) {
     throw new SnapshotRefError(`Stale snapshot ref "${target}" is no longer attached to the DOM.`)
   }
+  if (frameRect && !options.deferFrameProjection) {
+    try {
+      return await measureFrameBox(deps.session, resolved, frameRect.localOwner)
+    } catch (error) {
+      releaseResolvedElement(deps.session, resolved)
+      throw error
+    }
+  }
   return resolved
 }
 
 
 interface FusedActionableCheckResult {
   ok: boolean
+  inFrame?: boolean
+  localOwner?: boolean
   reason?: string
   occluder?: string
   underOwnPill?: boolean
@@ -493,7 +514,8 @@ const FUSED_CLICK_ACTIONABLE_FN = `async function(_isCrossOrigin, checkReadOnly,
         if (uiHost) uiHost.style.display = prevDisplay;
       }
       if (isSameOrRelated(this, hit)) {
-        return { ok: true, box: prev, clickX: pt.x, clickY: pt.y, underOwnPill, isContentEditable };
+        return { ok: true, box: prev, clickX: pt.x, clickY: pt.y, underOwnPill, isContentEditable,
+          inFrame: win !== win.top, localOwner: !!win.frameElement };
       }
       if (!primaryHit && hit) primaryHit = hit;
     }
@@ -555,7 +577,7 @@ const FUSED_CLICK_ACTIONABLE_FN = `async function(_isCrossOrigin, checkReadOnly,
   return { ok: false, reason: 'offscreen', box: prev, underOwnPill };
 }`
 
-type ActionBlocker = 'not_checkable' | 'not_selectable' | 'not_found' | 'ambiguous' | 'detached' | 'offscreen' | 'animating' | 'disabled' | 'readonly' | 'pointer-events-none' | 'occluded'
+type ActionBlocker = 'frame_transform' | 'not_checkable' | 'not_selectable' | 'not_found' | 'ambiguous' | 'detached' | 'offscreen' | 'animating' | 'disabled' | 'readonly' | 'pointer-events-none' | 'occluded'
 
 export class ActionabilityError extends Error {
   constructor(readonly reason: ActionBlocker, message: string, options?: ErrorOptions) {
@@ -620,6 +642,30 @@ async function checkClickActionableOnce(
   }
 
   if (val.ok) {
+    if (val.inFrame && val.box && val.clickX !== undefined && val.clickY !== undefined) {
+      const localPoint = { x: val.clickX, y: val.clickY }
+      try {
+        const frameId = await elementFrameId(session, el, val.localOwner)
+        const projected = await projectFramePoint(session, frameId, localPoint, true)
+        if (projected.blocked) {
+          return {
+            ok: false,
+            error: new ActionabilityError(projected.blocked, projected.blocked === 'offscreen'
+              ? 'The target frame is outside its parent viewport.' : 'The target frame is occluded by another element.'),
+          }
+        }
+        const { center, transform } = projected
+        current = {
+          ...current, center, frameId, localPoint,
+          frameOffset: { x: center.x - localPoint.x, y: center.y - localPoint.y },
+          box: projectBox(transform, val.box),
+        }
+        val.underOwnPill ||= projected.underOwnPill
+      } catch (error) {
+        if (error instanceof FrameTransformError) return { ok: false, error: new ActionabilityError('frame_transform', error.message) }
+        return { ok: false, error: new ActionabilityError('detached', 'Could not verify the frame containing the target.') }
+      }
+    }
     return {
       ok: true,
       el: current,
@@ -694,7 +740,9 @@ async function resolveActionable(deps: ActionabilityDeps, target: string, option
 
     let el: ResolvedElement
     try {
-      el = await resolveElement(deps, target, Math.max(0, remaining), { strict: options.strict })
+      el = await resolveElement(deps, target, Math.max(0, remaining), {
+        strict: options.strict, deferFrameProjection: !options.force,
+      })
     } catch (error) {
       if (last && error instanceof WaitTimeoutError && !error.cause) {
         throw new ActionabilityError(last.reason, error.message + '. Previous check: ' + last.message, { cause: error })
@@ -710,6 +758,7 @@ async function resolveActionable(deps: ActionabilityDeps, target: string, option
     if (check.ok) return { el: check.el, underOwnPill: check.underOwnPill, isContentEditable: check.isContentEditable }
     releaseResolvedElement(deps.session, el)
     last = check.error
+    if (last.reason === 'frame_transform') throw last
     const timeLeft = deadline - Date.now()
     if (timeLeft <= 0) throw last
     await sleep(Math.min(timeLeft, last.reason === 'detached' ? 35 : 80))

@@ -13,49 +13,38 @@
     }
     body {
       width: 320px;
-      max-width: 100vw;
+      max-width: 100%;
       color: var(--text);
       font: 13px/1.5 var(--font-sans);
       -webkit-font-smoothing: antialiased;
       transition: background 140ms ease, color 140ms ease;
     }
+    html { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
     button, input, select { font-family: inherit; }
 
-    /* Top Block: Brand Header + Hierarchical Action Strip */
     .top {
-      padding: 12px 13px 11px;
+      padding: 11px 14px 13px;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 12px;
     }
-    .header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-    .brand-group {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      min-width: 0;
-    }
+    .header, .brand-group { display: flex; align-items: center; gap: 6px; }
+    .header { justify-content: space-between; }
+    .brand-group { min-width: 0; }
+    .brand-group img { flex: none; opacity: .89; }
     .brand {
-      font: 500 13.5px/1 var(--font-mono);
+      font: 600 14px/1.25 var(--font-mono);
       color: var(--text-strong);
-      letter-spacing: -0.025em;
+      letter-spacing: -.04em;
       white-space: nowrap;
     }
-    .status-text {
-      font-size: 12px;
-      font-weight: 400;
-      line-height: 1;
-      color: var(--muted);
-      white-space: nowrap;
-      padding-left: 2px;
-    }
-    .status-text.on { color: var(--muted-strong); }
+    .brand-group .dot { margin-left: 3px; }
+    .status-text { font-size: 12px; color: var(--muted); white-space: nowrap; }
     .status-text.paused { color: var(--pill-warn-text); }
+    #btn-pause:not(.warn) .resume-icon, #btn-pause.warn svg:first-child { display: none; }
+    @media (max-width: 306px) {
+      .brand-group img { display: none; }
+    }
 
     .header-tools {
       display: inline-flex;
@@ -86,12 +75,12 @@
       padding: 0;
     }
     .icon-ghost svg {
-      width: 12.5px;
-      height: 12.5px;
+      width: 16px;
+      height: 16px;
       opacity: 0.85;
     }
 
-    /* Hierarchical Action Row: Wide Primary CTA + Quiet Secondary + Icon Reconnect */
+    /* Frequent actions stay beside the connection status. */
     .action-row {
       flex-wrap: wrap;
       display: flex;
@@ -104,7 +93,7 @@
       align-items: center;
       justify-content: center;
       gap: 5px;
-      height: 31px;
+      height: 34px;
       border: 1px solid var(--border);
       background: var(--btn-bg);
       color: var(--text-strong);
@@ -119,7 +108,7 @@
     }
     button:active:not(:disabled) { transform: scale(0.985); }
     button:hover { background: var(--btn-hover); }
-    button svg { width: 13px; height: 13px; flex: none; opacity: 0.8; }
+    button svg { width: 15px; height: 15px; flex: none; opacity: 0.8; }
 
     button.primary {
       flex: 1;
@@ -146,12 +135,19 @@
     }
     button.warn:hover { border-color: var(--pill-warn-text); }
     button.icon-action {
-      width: 31px;
+      width: 34px;
       padding: 0;
       flex: none;
       color: var(--muted-strong);
     }
     button.icon-action:hover { color: var(--text-strong); }
+    @media (max-width: 320px) {
+      .action-row { gap: 5px; }
+      .action-row button:not(.icon-action) { padding-inline: 7px; }
+    }
+    @media (max-width: 306px) {
+      .action-row .primary svg { display: none; }
+    }
     button.sm {
       height: 28px;
       padding: 0 7px;
@@ -160,7 +156,7 @@
       border-radius: var(--radius-control);
       flex: none;
     }
-    button.full { width: 100%; height: 29px; font-size: 12px; border-radius: var(--radius-control); }
+    button.full { width: 100%; height: 34px; font-size: 12px; border-radius: var(--radius-control); }
 
     .sr-only {
       position: absolute;
@@ -171,41 +167,51 @@
       white-space: nowrap;
     }
     .panel-wrap {
-      padding: 0 13px 11px;
+      padding: 0 13px 13px;
     }
     .settings-surface {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
       background: var(--surface);
-      border: 1px solid var(--border);
+      border: 1px solid var(--divider);
       border-radius: var(--radius-panel);
-      overflow: hidden;
+      box-shadow: var(--shadow-low);
+      padding: 4px;
     }
     .tile {
+      position: relative;
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      min-height: 37px;
-      padding: 0 10px;
+      gap: 11px;
+      min-height: 39px;
+      padding: 0 9px;
       cursor: pointer;
       user-select: none;
-      transition: background 110ms ease;
+      border-radius: var(--radius-control);
+      transition: background 120ms ease;
     }
-    .tile:hover { background: var(--surface-hover); }
-    .tile:nth-child(odd) { border-right: 1px solid var(--divider); }
-    .tile:nth-child(1),
-    .tile:nth-child(2) { border-bottom: 1px solid var(--divider); }
+    .tile:hover { background: var(--surface-subtle); }
+    .tile svg { width: 17px; height: 17px; color: var(--glyph); }
+    .tile .switch { margin-left: auto; }
     .row-label {
       color: var(--text);
-      font-size: 12px;
-      font-weight: 400;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      font-size: 13px;
+      font-weight: 450;
     }
+    #popup-feedback {
+      position: sticky;
+      bottom: 0;
+      background: var(--err-soft);
+      color: var(--err);
+      padding: 9px 14px;
+      font-size: 12px;
+      line-height: 1.5;
+      text-wrap: pretty;
+    }
+    #popup-feedback:empty { display: none; }
+    #btn-reconnect[aria-busy="true"] svg { animation: reconnect 1.1s linear infinite; }
+    @keyframes reconnect { to { transform: rotate(360deg); } }
+    button:disabled { cursor: default; opacity: .65; }
 
-    /* Clean Hairline Sections (Controlled Tabs + Advanced) */
+    /* Controlled tabs and advanced settings */
     .divider-section {
       border-top: 1px solid var(--divider);
       padding: 9px 13px;
@@ -215,7 +221,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      min-height: 20px;
+      min-height: 26px;
     }
     .section-title {
       display: inline-flex;
@@ -311,7 +317,7 @@
       font-size: 12px;
       font-weight: 500;
       color: var(--muted-strong);
-      min-height: 20px;
+      min-height: 26px;
       transition: color 120ms ease;
     }
     details.advanced summary:hover { color: var(--text-strong); }
@@ -328,7 +334,7 @@
       color: var(--text-strong);
     }
     .adv-body {
-      margin-top: 9px;
+      margin-top: 12px;
       display: flex;
       flex-direction: column;
       gap: 7px;
@@ -342,7 +348,7 @@
     }
     input[type="text"], input[type="password"] {
       width: 100%;
-      height: 28px;
+      height: 32px;
       background: var(--surface);
       border: 1px solid var(--border-strong);
       color: var(--text-strong);
@@ -357,13 +363,16 @@
       box-shadow: 0 0 0 2px var(--accent-soft);
     }
     .ext-id {
-      font: 12px/1.3 var(--font-mono);
+      width: 100%;
+      border: 0;
+      min-width: 0;
+      font: 12px/1.3 var(--font-sans);
       color: var(--muted);
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
+      height: auto;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 2px 6px;
+      text-align: left;
       padding: 5px 8px;
       border-radius: var(--radius-control);
       background: var(--surface);
@@ -371,20 +380,24 @@
     }
     .ext-id:hover { color: var(--text-strong); background: var(--surface-hover); }
     .ext-id-val {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      min-width: 0;
+      grid-column: 1 / -1;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      user-select: all;
       font-family: var(--font-mono);
     }
+    .ext-id svg { grid-row: 1; grid-column: 2; }
   </style>
 </head>
 <body>
   <div class="top">
     <div class="header">
       <div class="brand-group">
-        <span id="status-dot" class="dot"></span>
+        <img src="icons/icon-32.png" width="22" height="22" alt="" />
         <span class="brand">BrowserPilot</span>
-        <span id="status-badge" class="status-text">未连接</span>
+        <span id="status-dot" class="dot" aria-hidden="true"></span>
+        <span id="status-badge" class="status-text" role="status">未连接</span>
       </div>
       <div class="header-tools">
         <button id="btn-lang" class="icon-ghost" type="button" title="Switch to English">EN</button>
@@ -397,11 +410,12 @@
     <div class="action-row">
       <button id="btn-sidepanel" class="primary" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
-        <span class="btn-label">侧边栏</span>
+        <span class="btn-label">打开侧栏</span>
       </button>
       <button id="btn-pause" class="secondary" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="9" y1="5" x2="9" y2="19"/><line x1="15" y1="5" x2="15" y2="19"/></svg>
-        <span class="btn-label">暂停</span>
+        <svg class="resume-icon" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-linejoin="round" aria-hidden="true"><path d="M6 4v16l13-8Z"/></svg>
+        <span class="btn-label">全部暂停</span>
       </button>
       <button id="btn-reconnect" class="icon-action" type="button" title="重连" aria-label="重连">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
@@ -413,19 +427,23 @@
   <div class="panel-wrap">
     <div class="settings-surface">
       <label id="row-auto-attach" class="tile">
-        <span id="lbl-auto-attach" class="row-label">自动连接</span>
+        <svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M8 6.5h.1m4 5.5v5m-2.5-2.5h5"/></svg>
+        <span id="lbl-auto-attach" class="row-label">按需接管网页</span>
         <span class="switch"><input id="opt-auto-attach" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
       </label>
       <label id="row-highlights" class="tile">
-        <span id="lbl-highlights" class="row-label">目标高亮</span>
+        <svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2m8 0h2a2 2 0 0 1 2 2v2m0 8v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3.2"/></svg>
+        <span id="lbl-highlights" class="row-label">高亮操作目标</span>
         <span class="switch"><input id="opt-highlights" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
       </label>
       <label id="row-cursor" class="tile">
-        <span id="lbl-cursor" class="row-label">虚拟光标</span>
+        <svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 3.5 20 10l-7 2.7L10 20Z"/><path d="m13 13 6 6"/></svg>
+        <span id="lbl-cursor" class="row-label">显示 AI 光标</span>
         <span class="switch"><input id="opt-cursor" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
       </label>
       <label id="row-groups" class="tile">
-        <span id="lbl-groups" class="row-label">AI 新标签分组</span>
+        <svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="8" width="14" height="12" rx="2.5"/><path d="M7 4h11a3 3 0 0 1 3 3v9M3 12h14"/></svg>
+        <span id="lbl-groups" class="row-label">AI 标签页分组</span>
         <span class="switch"><input id="opt-groups" class="switch-input" type="checkbox" /><span class="switch-slider"></span></span>
       </label>
     </div>
@@ -462,14 +480,16 @@
         <div>
           <button id="btn-save-settings" class="full" type="button">保存设置</button>
         </div>
-        <div id="ext-id-row" class="ext-id" title="点击复制">
+        <button type="button" id="ext-id-row" class="ext-id" title="点击复制">
           <span id="lbl-ext-id">扩展 ID</span>
           <span id="ext-id" class="ext-id-val">—</span>
-        </div>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M4 16V5a2 2 0 0 1 2-2h10"/></svg>
+        </button>
       </div>
     </details>
   </div>
 
+  <div id="popup-feedback" role="status" aria-live="polite"></div>
   <script type="module" src="popup.js"></script>
 </body>
 </html>

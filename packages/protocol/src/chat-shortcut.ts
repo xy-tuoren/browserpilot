@@ -1,7 +1,8 @@
-import { isWorkflowAssertion, SENSITIVE_ASSERTION_LABEL, validateWorkflowSteps, type ReplayFlowStep } from './workflow.js'
+import { isWorkflowAssertion, SENSITIVE_ASSERTION_LABEL, validateWorkflowSteps, waitAssertion, type ReplayFlowStep } from './workflow.js'
+import { isShortcutDatePreset, shortcutDateValue, type ShortcutDateField, type ShortcutDatePreset } from './shortcut-dates.js'
 
-export type ShortcutIssue = 'sensitive' | 'target' | 'unsupported' | 'multiple-tabs' | 'incomplete'
-export type ChatShortcut = { steps: ReplayFlowStep[]; checked: boolean } | { issue: ShortcutIssue }
+export type ShortcutIssue = 'sensitive' | 'target' | 'unsupported' | 'multiple-tabs' | 'incomplete' | 'manual-step'
+export type ChatShortcut = { steps: ReplayFlowStep[]; checked: boolean; afterAnswer?: true } | { issue: ShortcutIssue }
 
 export function isChatCommandName(name: unknown): name is string {
   return typeof name === 'string' && /^[a-z0-9_][a-z0-9_-]{0,47}$/.test(name) && !name.endsWith('-')
@@ -87,11 +88,12 @@ export function chatToolStep(name: string, args: Record<string, unknown>): Repla
       return { action: 'drag', ...options('fromTarget', 'toTarget', 'mode') }
     case 'browser_wait': {
       if (args.popup || args.responseUrl || args.fn !== undefined) return
-      if (args.expectedText !== undefined || args.expectedValue !== undefined) {
+      const assertion = waitAssertion(args)
+      if (assertion) {
         if (args.frame || typeof args.selector !== 'string') return
         return {
-          action: args.expectedValue !== undefined ? 'assert_value' : 'assert_text',
-          target: args.selector, value: args.expectedValue ?? args.expectedText, ...options('timeoutMs'),
+          action: assertion,
+          target: args.selector, value: args.expectedExactText ?? args.expectedValue ?? args.expectedText, ...options('timeoutMs'),
         }
       }
       if (args.selector && !args.frame && (!args.state || args.state === 'visible')) {
@@ -106,6 +108,8 @@ function fieldName(step: ReplayFlowStep, used: Set<string>): string {
   const target = step.target ?? ''
   const match = /(?:^#|^\.|^testid=|\[name=["']|[#.])([a-zA-Z][\w-]{0,29})(?:$|["']\])/.exec(target)
   const base = /search|query|keyword|搜索|关键词/i.test(target) ? 'query'
+    : /(?:start|from)[-_ ]?date|开始日期|起始日期/i.test(target) ? 'start_date'
+    : /(?:end|to)[-_ ]?date|结束日期|截止日期/i.test(target) ? 'end_date'
     : /date|日期/i.test(target) ? 'date' : match?.[1]?.toLowerCase() || 'input'
   let result = base
   for (let n = 2; used.has(result); n++) result = base + n
@@ -114,11 +118,16 @@ function fieldName(step: ReplayFlowStep, used: Set<string>): string {
 }
 
 /** The draft never copies typed text. A check of the same value follows the corresponding runtime input. */
-export function makeChatShortcut(raw: ReplayFlowStep[], checked = false): ChatShortcut | undefined {
-  if (!raw.length) return
-  if (raw.length > 100) return { issue: 'unsupported' }
+export function makeChatShortcut(raw: ReplayFlowStep[], checked = false, previous: ReplayFlowStep[] = []): ChatShortcut | undefined {
+  if (!raw.length && !previous.length) return
+  if (raw.length + previous.length > 100) return { issue: 'unsupported' }
   try {
-    const steps = validateWorkflowSteps(raw)
+    // A previous turn already has runtime inputs. Validate it separately,
+    // then reserve its names while parameterizing this turn's new values.
+    const steps = [
+      ...(previous.length ? validateShortcutTemplate(previous) : []),
+      ...(raw.length ? validateWorkflowSteps(raw) : []),
+    ]
     const issue = makeInputs(steps)
     if (issue) return { issue }
     if (steps.every(step => step.action === 'wait' || isWorkflowAssertion(step.action))) return
@@ -147,7 +156,7 @@ function makeInputs(steps: ReplayFlowStep[]): ShortcutIssue | undefined {
       if (!value) { inputs.delete(target); continue }
       step.inputName = fieldName(step, names)
       inputs.set(target, { name: step.inputName, value })
-    } else if (step.action === 'assert_value' || step.action === 'assert_text') {
+    } else if (step.action === 'assert_value' || step.action === 'assert_text' || step.action === 'assert_text_exact') {
       const value = String(step.value ?? step.text)
       const related = step.action === 'assert_value' ? inputs.get(target) :
         [...inputs.values()].find(input => input.value === value)
@@ -164,10 +173,31 @@ function makeInputs(steps: ReplayFlowStep[]): ShortcutIssue | undefined {
 
 /** A user-requested template copy can skip only the initial navigation, on exactly its original web origin. */
 export function reusableShortcut(
-  original: ReplayFlowStep[], options: { fromCurrentPage?: boolean; askForValues?: boolean },
+  original: ReplayFlowStep[], options: { fromCurrentPage?: boolean; askForValues?: boolean; dateFields?: ShortcutDateField[] },
 ): ReplayFlowStep[] {
   const steps = validateShortcutTemplate(original)
   if (steps.length > 100 || steps.some(step => shortcutStepIssue(step))) throw new Error('Unsupported or sensitive steps.')
+  if (options.askForValues && makeInputs(steps)) throw new Error('Fields cannot be converted safely.')
+  // The panel can see step indices but never receives fixed field contents. Apply
+  // choices before removing a navigation, and update every linked check together.
+  if (options.dateFields !== undefined) {
+    if (!Array.isArray(options.dateFields) || options.dateFields.length > steps.length) throw new Error('Invalid date fields.')
+    const updates = new Map<string, ShortcutDatePreset | null>()
+    for (const { index, datePreset } of options.dateFields) {
+      const step = steps[index]
+      if (!Number.isSafeInteger(index) || !step?.inputName || !['fill', 'type'].includes(step.action) ||
+          updates.has(step.inputName) || (datePreset !== null && !isShortcutDatePreset(datePreset))) {
+        throw new Error('Invalid date field.')
+      }
+      updates.set(step.inputName, datePreset)
+    }
+    for (const step of steps) {
+      if (!step.inputName || !updates.has(step.inputName)) continue
+      const preset = updates.get(step.inputName)
+      if (preset) step.datePreset = preset
+      else delete step.datePreset
+    }
+  }
   if (options.fromCurrentPage) {
     const first = steps.shift()!
     if (!['navigate', 'goto'].includes(first.action) || !steps.length) throw new Error('No starting page to replace.')
@@ -176,30 +206,40 @@ export function reusableShortcut(
       (s.expectedOrigin && s.expectedOrigin !== origin))) throw new Error('Expected a single site.')
     for (const step of steps) step.expectedOrigin = origin
   }
-  if (options.askForValues && makeInputs(steps)) throw new Error('Fields cannot be converted safely.')
   return validateShortcutTemplate(steps)
 }
 
+export function shortcutInputNames(steps: readonly Pick<ReplayFlowStep, 'inputName' | 'datePreset'>[]): string[] {
+  return Array.from(new Set(steps.flatMap(s => s.inputName && !s.datePreset ? [s.inputName] : [])))
+}
+
 /** Validate templates before saving. Substitute whole values only, never commands, selectors or URLs. */
-export function bindShortcutInputs(steps: ReplayFlowStep[], values?: Record<string, string>): ReplayFlowStep[] {
+export function bindShortcutInputs(steps: ReplayFlowStep[], values?: Record<string, string>, now = new Date()): ReplayFlowStep[] {
+  const rules = new Map<string, ShortcutDatePreset | undefined>()
   return validateWorkflowSteps(steps.map(step => {
     if (step.inputName === undefined) return step
-    const { inputName: name, ...copy } = step
+    const { inputName: name, datePreset, ...copy } = step
     if (typeof name !== 'string' || !/^[a-z][\w-]{0,39}$/.test(name) ||
-        !['fill', 'type', 'assert_value', 'assert_text'].includes(step.action) ||
+        !['fill', 'type', 'assert_value', 'assert_text', 'assert_text_exact'].includes(step.action) ||
         step.value !== undefined || step.text !== undefined) throw new Error('Invalid shortcut input.')
-    const value = values && Object.hasOwn(values, name) ? values[name] : undefined
+    if (rules.has(name) && rules.get(name) !== datePreset) throw new Error('Conflicting shortcut input rules: ' + name)
+    rules.set(name, datePreset)
+    const supplied = values && Object.hasOwn(values, name)
+    if (datePreset !== undefined && (!isShortcutDatePreset(datePreset) || supplied || shortcutStepIssue(step) ||
+        SENSITIVE_ASSERTION_LABEL.test(step.target ?? step.selector ?? ''))) throw new Error('Invalid shortcut date field: ' + name)
+    const value = datePreset ? shortcutDateValue(datePreset, now) : supplied ? values[name] : undefined
     if (typeof value !== 'string' || !value.trim() || value.length > 4096) throw new Error('Missing or invalid shortcut input: ' + name)
     return { ...copy, [step.action === 'type' ? 'text' : 'value']: value }
   }))
 }
 
 export function validateShortcutTemplate(steps: ReplayFlowStep[]): ReplayFlowStep[] {
-  const placeholders = Object.fromEntries(steps.filter(s => s?.inputName).map(s => [s.inputName, 'example']))
+  const placeholders = Object.fromEntries(shortcutInputNames(steps).map(name => [name, 'example']))
   const validated = bindShortcutInputs(steps, placeholders)
   return validated.map((step, i) => {
     if (!steps[i].inputName) return step
     const { value, text, ...copy } = step
-    return { ...copy, inputName: steps[i].inputName }
+    const { inputName, datePreset } = steps[i]
+    return { ...copy, inputName, ...(datePreset && { datePreset }) }
   })
 }

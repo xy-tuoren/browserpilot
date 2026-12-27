@@ -1,4 +1,5 @@
 import type http from 'node:http'
+import { pageDigest, type AgentReplies } from './agent/replies.js'
 import {
   resolveAgentPermissionMode,
   isChatCommandName,
@@ -42,9 +43,10 @@ import { executeTool, type ToolRuntimeContext } from './tools.js'
 
 export interface ExtendedRouteHelpers {
   agentRunner: AgentRunner
+  replies: AgentReplies
   demos: DemoSessions
   shortcutRuns: Map<string, ShortcutRun>
-  resolveExecutionTarget: (target: BrowserTarget) => Promise<ResolvedBrowserTarget>
+  previewChatTarget: (target: BrowserTarget) => Promise<ResolvedBrowserTarget & { url: string }>
   createToolContext: () => ToolRuntimeContext
   endTurn?: (options?: {
     clientId?: string
@@ -231,9 +233,24 @@ export async function handleExtendedDaemonRoutes(
     return true
   }
 
-  if (method === 'POST' && (url.pathname === '/api/agent/chat' || url.pathname === '/api/agent/inspect')) {
-    const body = await readJsonBody(req)
+  if (method === 'POST' && ['/api/agent/chat', '/api/agent/inspect', '/api/agent/reply'].includes(url.pathname)) {
+    const input = await readJsonBody(req)
+    if (input.replyId !== undefined && url.pathname !== '/api/agent/reply') {
+      throw new HttpRequestError(400, 'Use the reply endpoint to continue a question.')
+    }
+    const body = input.replyId === undefined ? input : helpers.replies.take(input.replyId, input)
+    const offlineReply = input.replyId !== undefined && body.clientId === undefined
+    if (offlineReply && createToolContext().listClients().length) {
+      throw new HttpRequestError(409, 'The browser context changed. Answer not sent.')
+    }
     const digest = body.inspectPageDigest
+    const replyDigest = body.replyPageDigest
+    if (!offlineReply && (url.pathname === '/api/agent/reply' || replyDigest !== undefined) &&
+        (url.pathname === '/api/agent/inspect' || digest !== undefined ||
+          typeof replyDigest !== 'string' || !/^[0-9a-f]{64}$/.test(replyDigest) ||
+          typeof body.clientId !== 'string' || !body.clientId || !Number.isSafeInteger((body.activeTab as AgentChatRequest['activeTab'])?.tabId))) {
+      throw new HttpRequestError(400, 'Select the original page to answer this question.')
+    }
     if ((url.pathname === '/api/agent/inspect' || digest !== undefined) &&
         (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest) ||
         !body.clientId || !Number.isSafeInteger((body.activeTab as AgentChatRequest['activeTab'])?.tabId))) {
@@ -251,6 +268,9 @@ export async function handleExtendedDaemonRoutes(
         : undefined
     const chatReq: AgentChatRequest = {
       inspectPageDigest: digest,
+      replyId: typeof body.replyId === 'string' ? body.replyId : undefined,
+      replyPageDigest: typeof replyDigest === 'string' ? replyDigest : undefined,
+      replyRunId: replyDigest && typeof body.replyRunId === 'string' ? body.replyRunId : undefined,
       prepareShortcut: body.prepareShortcut === true,
       createShortcut: body.createShortcut === true,
       ...(previousShortcutSteps ? { previousShortcutSteps } : {}),
@@ -272,12 +292,19 @@ export async function handleExtendedDaemonRoutes(
 
     // Context-only agents can still work offline. Explicit selections must be live
     // before starting a process, and a chat never follows a later default change.
-    if (body.clientId !== undefined || createToolContext().listClients().length) {
-      const target = await helpers.resolveExecutionTarget({
+    const explicitCliTab = body.requestReply === true && chatReq.activeTab?.tabId !== undefined
+    if (body.clientId !== undefined || explicitCliTab || createToolContext().listClients().length) {
+      const target = await helpers.previewChatTarget({
         clientId: body.clientId as string | undefined, tabId: chatReq.activeTab?.tabId,
       })
       chatReq.clientId = target.clientId
       chatReq.activeTab = { ...chatReq.activeTab, tabId: target.tabId }
+      if (replyDigest && (body.clientId !== target.clientId || pageDigest(target.url) !== replyDigest)) {
+        throw new HttpRequestError(409, 'The original page changed. Answer not sent.')
+      }
+      if (chatReq.activeTab.url && chatReq.activeTab.url !== target.url) {
+        throw new HttpRequestError(409, 'The selected page changed. Check the current page before sending.')
+      }
     }
 
     const writeEvent = beginEventStream(req, res, helpers)
@@ -288,7 +315,11 @@ export async function handleExtendedDaemonRoutes(
     })
 
     try {
-      await agentRunner.runChat(chatReq, writeEvent, ac.signal)
+      if (body.requestReply === true && !digest && !chatReq.prepareShortcut) {
+        await helpers.replies.run(chatReq, agentRunner, createToolContext(), writeEvent, ac.signal)
+      } else {
+        await agentRunner.runChat(chatReq, writeEvent, ac.signal)
+      }
     } finally {
       finished = true
       if (!res.writableEnded && !res.destroyed) {
@@ -322,7 +353,8 @@ export async function handleExtendedDaemonRoutes(
   }
 
   // Older daemons must not interpret a create-only request as an upsert.
-  if (method === 'POST' && url.pathname === '/api/shortcuts/from-chat') {
+  // Distinct paths prevent an older service silently ignoring calendar rules.
+  if (method === 'POST' && ['/api/shortcuts/from-chat', '/api/shortcuts/from-chat/dated'].includes(url.pathname)) {
     const { name, description, steps } = await readJsonBody(req)
     if (!isChatCommandName(name) ||
         typeof description !== 'string' || !description.trim() || description.length > 64 ||
@@ -346,7 +378,7 @@ export async function handleExtendedDaemonRoutes(
     return true
   }
 
-  if (method === 'POST' && url.pathname === '/api/shortcuts/copy') {
+  if (method === 'POST' && ['/api/shortcuts/copy', '/api/shortcuts/copy/dated'].includes(url.pathname)) {
     const saved = await copyShortcut(await readJsonBody(req), createToolContext())
     sendJson(res, 200, { ok: true, name: saved.name })
     return true

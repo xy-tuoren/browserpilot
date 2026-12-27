@@ -2,6 +2,7 @@ import { detectDefaultExtensionLanguage, resolveLang } from '../i18n.js'
 import { pendingApprovals, recentTasks } from './task-history.js'
 import {
   activitySummary,
+  tabControlStatus,
   BROWSERPILOT_VERSION,
   compressRecordedSteps,
   DEFAULT_DAEMON_HOST,
@@ -78,6 +79,7 @@ export type TransportMode = 'native' | 'websocket' | 'disconnected'
 export const bgState = {
   config: { ...DEFAULT_CONFIG } as ExtensionConfig,
   transportMode: 'disconnected' as TransportMode,
+  bridgeReady: false,
   runtimeDaemon: null as {
     httpUrl: string
     token: string
@@ -147,6 +149,7 @@ export async function getSingleTabInfo(tabId: number): Promise<TabInfo | undefin
     title: t.title || '',
     active: Boolean(t.active),
     attached: Boolean(rec),
+    controlStatus: tabControlStatus(t.url, bgState.config, !!t.pendingUrl),
     groupId: gid,
     groupTitle,
     openerTabId: t.openerTabId,
@@ -176,6 +179,7 @@ export async function listAllTabs(): Promise<TabInfo[]> {
       title: t.title || '',
       active: Boolean(t.active),
       attached: Boolean(rec),
+      controlStatus: tabControlStatus(t.url, bgState.config, !!t.pendingUrl),
       groupId: gid,
       groupTitle: gid !== undefined ? groupTitleById.get(gid) : undefined,
       openerTabId: t.openerTabId,
@@ -189,7 +193,8 @@ export async function listAllTabs(): Promise<TabInfo[]> {
 export async function getExtensionState(): Promise<ExtensionState> {
   const tabs = await listAllTabs()
   return {
-    connected: bgState.transportMode !== 'disconnected',
+    connected: bgState.bridgeReady && bgState.transportMode !== 'disconnected',
+    connecting: !bgState.bridgeReady && bgState.transportMode !== 'disconnected',
     transport: bgState.transportMode,
     extensionId: chrome.runtime.id,
     version: BROWSERPILOT_VERSION,
@@ -322,6 +327,12 @@ export function updateBadge(): void {
     return
   }
 
+  if (!bgState.bridgeReady) {
+    void chrome.action.setBadgeText({ text: '' }).catch(() => {})
+    setActionTitle(zh ? 'BrowserPilot — 正在连接本地服务' : 'BrowserPilot — Connecting')
+    return
+  }
+
   void chrome.action.setBadgeText({ text: count > 0 ? String(count) : 'ON' }).catch(() => {})
   void chrome.action.setBadgeBackgroundColor({ color: count > 0 ? '#151515' : '#555555' }).catch(() => {})
 
@@ -412,7 +423,7 @@ export function controlPreferences() {
 
 export function pushControlBanner(
   tabId: number,
-  opts: { active: boolean; status?: string; mode?: 'working' | 'handoff' },
+  opts: { active: boolean; status?: string; mode?: 'working' | 'handoff'; clearDecision?: boolean },
 ): void {
   // Progress from an operation finishing after takeover must not revive the controls.
   const attachment = bgState.attachedTabs.get(tabId)
@@ -420,11 +431,14 @@ export function pushControlBanner(
   const payload = {
     type: 'browserpilot:control-banner',
     active: opts.active,
+    clearDecision: !opts.active || opts.clearDecision === true,
     attached: Boolean(attachment),
     ...controlPreferences(),
     status: opts.status,
     paused: bgState.config.paused,
-    mode: opts.mode ?? 'working',
+    // A preference change or page reload must not redraw the floating controls
+    // over an active user decision.
+    mode: attachment?.handoffActive ? 'handoff' : opts.mode ?? 'working',
   }
   void chrome.tabs.sendMessage(tabId, payload).catch(async () => {
     if (bgState.attachedTabs.get(tabId) !== attachment) return
@@ -434,6 +448,8 @@ export function pushControlBanner(
           target: { tabId },
           func: () => {
             document.getElementById('__browserpilot_ui_host')?.remove()
+            document.getElementById('__browserpilot_handoff_host')?.remove()
+            document.getElementById('__browserpilot_approval_host')?.remove()
           },
         })
         .catch(() => {})

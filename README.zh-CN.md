@@ -60,6 +60,8 @@ browserpilot doctor --smoke
 
 `setup` 配对商店版扩展并注册本地连接，无需手填令牌。`doctor --smoke` 会在临时标签页验证读取，随后关闭该页。没有安装 Agent 时，可在侧边栏打开 **快捷流 → 运行本地示例**。运行 `browserpilot setup --dry-run` 可提前预览变更。
 
+**已有安装如何更新？** 运行 `npm install -g browserpilot-cdp@latest`，再用 `browserpilot setup --dry-run` 预览。使用本机解压版时执行 `browserpilot setup --unpacked`，使用商店版时执行 `browserpilot setup`。如果提示受控标签页仍在使用，请等任务完成并释放标签页后再执行一次。最后运行 `browserpilot doctor --check`。Chrome 商店版扩展由商店单独更新。
+
 ### 3. 接入你的 AI Agent
 
 - **方式 A — Agent Skill + CLI（最省上下文 Token）**
@@ -107,7 +109,8 @@ browserpilot setup --dry-run --show-token            # 手动配对时查看令�
 | 想做什么 | 从哪里开始 | 怎么确认结果 |
 | --- | --- | --- |
 | 让 AI 处理已打开的网页 | 在 **对话** 里选好网页，编辑指令后发送 | 到 **任务** 查看进度，点 **回到对话** 看结果 |
-| 重复执行验证过的操作 | 在回复下方保存快捷流，或选 **快捷流 → ⋯ → 另存为模板** | 选择每次要询问的内容，确认末尾有检查步骤 |
+| 回答 AI 的追问 | 在 **任务 → 继续回答** 回到原对话 | 逐题核对后发送。网页操作需要授权时，到原标签页单独确认 |
+| 重复执行验证过的操作 | 在回复下方保存快捷流，或选 **快捷流 → ⋯ → 另存为模板** | 预览「上月末」等动态日期，选择每次要询问的内容，核对最后一步 |
 | 修复失效的元素 | 在失败任务里选 **请 AI 排查** | 回到原网页核对建议，检查通过后另存副本 |
 | 用脚本控制网页 | 先运行 `browserpilot snapshot -i --viewport --json` | 用相同的浏览器和标签页编号执行操作，再用 `wait` 核对结果 |
 | 查看外部 Agent 的操作 | 在 CLI 或 MCP 执行期间打开 **任务** | 需要确认时前往原网页，遇到结果待核对时先检查页面 |
@@ -116,7 +119,7 @@ browserpilot setup --dry-run --show-token            # 手动配对时查看令�
 
 | 测试项 | 全量输出 | 精简输出 | 减少量 |
 | --- | --- | --- | --- |
-| MCP 工具定义 | `--full` 返回 60 个工具，共 41,798 字节 | 默认返回 22 个工具，共 16,519 字节 | 60.5% |
+| MCP 工具定义 | `--full` 返回 60 个工具，共 42,519 字节 | 默认返回 22 个工具，共 16,103 字节 | 62.1% |
 | 11,000 多个 DOM 节点的表格 | 约 20,517 tokens | `snapshot -i --viewport` 约 242 tokens，指定局部范围约 53 tokens | 视口模式减少 98.8% |
 | 点击后观察变化 | 先调用 `click`，再调用 `snapshot` | `click --diff` 或 `returnDiff: true` | 少 1 次工具调用 |
 
@@ -152,6 +155,9 @@ JS
 browserpilot open https://example.com --background --no-group --json  # 静默后台打开并输出纯 JSON
 browserpilot snapshot -i --viewport --json                            # 查看当前视口并取得目标编号
 browserpilot snapshot --scope "#modal" --frame "iframe#outer >> iframe#inner"
+browserpilot find "核对订单" --frame "iframe#outer >> iframe#inner" --viewport --json
+browserpilot wait --selector "#count" --exact-text "1" --json         # 精确核对数量，10 不会被当成 1
+browserpilot handoff "选择导出格式" --choices '["CSV","PDF"]' --json
 browserpilot click e3 --diff && browserpilot fill e4 "hello" --diff   # 可信交互并附带单轮页面 Diff
 browserpilot console --level error --since-last                       # 去重后的增量控制台报错
 browserpilot network --failed                                         # 失败请求详情（默认自动脱敏）

@@ -4,6 +4,8 @@ import { createDemoVideo, renderTraceViewerHtml, type ExecSandboxMode, type PdfO
 import {
   bindShortcutInputs,
   isChatCommandName,
+  SHORTCUT_DATE_PRESETS,
+  shortcutInputNames,
   shortcutStepIssue,
   validateShortcutTemplate,
   type BookmarkBatchItemInput,
@@ -201,15 +203,17 @@ export const CONTEXT_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: 'browser_shortcuts',
     description:
-      'List, save, inspect, run, or delete local /name workflow shortcuts. On action="save" during a chat turn, omit "steps" to save this turn’s captured replayable actions.',
+      'Manage local /name flows. Omit steps on save to use this chat turn’s captured actions.',
     inputSchema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['list', 'save', 'get', 'run', 'delete'] },
         name: { type: 'string', description: 'ASCII /command slug (e.g. "daily-check"); use "description" for Chinese titles' },
-        inputs: { type: 'object', description: 'Runtime inputs keyed by inputName' },
-        description: { type: 'string', description: 'Display title shown in Side Panel (supports Chinese)' },
-        steps: { type: 'array', items: { type: 'object' }, description: 'Declarative steps (omit in chat to save captured steps)' },
+        inputs: { type: 'object', description: 'Manual inputName fields only' },
+        description: { type: 'string', description: 'Side panel title (any language)' },
+        steps: { type: 'array', items: { type: 'object' }, description:
+          'Replace a value with inputName. For local YYYY-MM-DD share inputName and datePreset with linked checks. ' +
+          'Rules (Monday first): ' + SHORTCUT_DATE_PRESETS.join(', ') },
         code: { type: 'string', description: 'Exec JS snippet (requires Allow Local Tools)' },
         tabId: { type: 'number' },
         sessionId: { type: 'string' },
@@ -372,12 +376,12 @@ export const CONTEXT_TOOL_DEFINITIONS: ToolDefinition[] = [
         tabId: { type: 'number' },
         tabGroup: {
           type: 'string',
-          description: 'Short task name for the Chrome Tab Group on opened or attached tabs.',
+          description: 'Group name for opened or attached tabs',
         },
         timeoutMs: { type: 'number' },
         tracePath: {
           type: 'string',
-          description: 'Optional .html or .json file path to automatically record a visual Trace Viewer report for this execution (saved even on error)',
+          description: 'Save a trace (.html or .json) even on failure',
         },
         sandboxMode: {
           type: 'string',
@@ -387,7 +391,7 @@ export const CONTEXT_TOOL_DEFINITIONS: ToolDefinition[] = [
         verboseErrors: {
           type: 'boolean',
           description:
-            'Include deduplicated page console/CSP errors in successful exec output (default false: emits a compact 1-line summary when page errors occurred)',
+            'Include console/CSP errors on success (default summary only)',
         },
       },
       required: ['code'],
@@ -682,6 +686,7 @@ export async function executeContextTool(
           sensitive: 'Cannot save shortcut: sensitive fields or credential values were detected.',
           target: 'Cannot save shortcut: a target used a transient snapshot ref (e.g. e12) or could not be reliably located. Use a stable selector (#id, role=button[name="..."]) or omit "steps" to save captured actions.',
           'multiple-tabs': 'Cannot save shortcut: actions spanned multiple tabs. Complete reusable steps on a single tab.',
+          'manual-step': 'This flow requires a manual step. Start a new flow after the user completes that step.',
           incomplete: 'Cannot save shortcut: one or more browser actions failed or did not complete.',
           unsupported: 'Cannot save shortcut: contains unsupported actions, non-HTTP(S) URLs, or exceeds 100 steps.',
         })[issue]
@@ -731,14 +736,14 @@ export async function executeContextTool(
           code: hasCode ? String(args.code) : undefined,
         })
         ctx.shortcutCapture?.markSaved(saved.name)
-        const inputNames = Array.from(
-          new Set((saved.steps ?? []).flatMap((s) => (s.inputName ? [s.inputName] : []))),
-        )
+        const inputNames = shortcutInputNames(saved.steps ?? [])
+        const dates = [...new Set((saved.steps ?? []).flatMap(s => s.datePreset ? [s.datePreset] : []))]
         const details = [
           saved.description ? `"${saved.description}"` : '',
           saved.steps ? `${saved.steps.length} step${saved.steps.length === 1 ? '' : 's'}` : 'JS script',
           usedCaptured ? 'captured from session' : '',
           inputNames.length ? `inputs: ${inputNames.join(', ')}` : '',
+          dates.length ? `local dates: ${dates.join(', ')}` : '',
         ]
           .filter(Boolean)
           .join(', ')

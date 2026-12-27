@@ -151,6 +151,25 @@ rl.on('line', (line) => {
       });
       return;
     }
+    if (text.includes('ASK_FORMAT')) {
+      const update = (fields) => send({ jsonrpc: '2.0', method: 'session/update',
+        params: { sessionId: loadedFrom || 'acp_sess_1', update: { toolCallId: 'choose_1', ...fields } } });
+      update({sessionUpdate: 'tool_call', title: 'AskUserQuestion', rawInput: {}});
+      update({sessionUpdate: 'tool_call_update', status: 'pending', rawInput: { questions: [
+        { question: 'Which format?', options: ['CSV (Recommended)', 'Printable PDF'] },
+        { question: 'What columns?', multiSelect: true, options: ['Title', 'Quantity'] },
+      ] }});
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      return;
+    }
+    if (text.includes('REPLY_FORMAT')) {
+      send({ jsonrpc: '2.0', method: 'session/update', params: {
+        sessionId: loadedFrom || 'acp_sess_1',
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Continued ' + loadedFrom + ' turn ' + turnCount } }
+      }});
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      return;
+    }
     if (text.includes('SLOW_CANCEL')) {
       const t = setTimeout(() => {
         send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
@@ -455,6 +474,96 @@ process.stdout.write(prompt.includes('remembered_selector') ? 'HAS_MEMORY' : 'NO
     const evs4 = await collectSseEvents(res4)
     const delta4 = evs4.filter((e) => e.type === 'delta').map((e) => e.text).join('')
     expect(delta4).toContain('LOADED=persisted_acp_99')
+  })
+
+  it('returns needs_input and continues an ACP question exactly once using the original session', async () => {
+    await writeDaemonRuntimeInfo(daemon.getConfig())
+    const pending = await runCli(tempHome, ['ask', 'ASK_FORMAT', '--agent', 'test-acp', '-s', 'format_session', '--json'],
+      5000, undefined, '1\n')
+    expect(pending.code).toBe(2)
+    const result = JSON.parse(pending.stdout)
+    expect(result).toMatchObject({
+      status: 'needs_input', next: 'reply', agentId: 'test-acp', sessionId: 'format_session',
+      questions: [
+        { question: 'Which format?', multiSelect: false, options: [
+          { index: 1, label: 'CSV', recommended: true }, { index: 2, label: 'Printable PDF' },
+        ] },
+        { question: 'What columns?', multiSelect: true },
+      ],
+    })
+    expect(result.replyId).toMatch(/^[a-f0-9]{24}$/)
+    expect(result.expiresAt).toBeGreaterThan(Date.now())
+    const reply = ['ask', 'REPLY_FORMAT', '--reply', result.replyId, '--json']
+    const wrong = await runCli(tempHome, [...reply, '--permission-mode', 'auto'])
+    expect(wrong.code).toBe(1)
+    expect(JSON.parse(wrong.stdout).error).toMatch(/permission/i)
+    const [first, second] = await Promise.all([runCli(tempHome, reply), runCli(tempHome, reply)])
+    const [good, duplicate] = [first, second].sort((a,b) => a.code - b.code)
+    expect(good.code).toBe(0)
+    expect(JSON.parse(good.stdout)).toMatchObject({
+      status: 'completed', sessionId: 'format_session', text: 'Continued format_session turn 2',
+    })
+    expect(duplicate.code).toBe(1)
+    expect(JSON.parse(duplicate.stdout).error).toMatch(/expired|answered/i)
+  }, 15_000)
+
+  it('normalizes choice titles and free text from a request_user_input_async JSONL adapter', async () => {
+    await writeDaemonRuntimeInfo(daemon.getConfig())
+    const script = path.join(mockDir, 'question-titles.mjs')
+    await fs.writeFile(script, [
+      { type: 'tool_call', name: 'functions.request_user_input_async', callId: 'ask', input: { questions: [
+        { title: 'Fields?', options: ['Order ID', 'Price'], multiple: true },
+        { title: 'Additional instructions?' },
+      ] } },
+      { type: 'done', text: 'Choose fields.' },
+    ].map(event => 'console.log(JSON.stringify(' + JSON.stringify(event) + '))').join('\n'))
+    await saveCustomAgentAdapter({ id: 'fields', name: 'Questions', protocol: 'jsonl', command: process.execPath, args: [script] })
+    try {
+      const run = await runCli(tempHome, ['ask', 'Export', '--agent', 'fields', '--json'])
+      expect(run.code).toBe(2)
+      expect(JSON.parse(run.stdout)).toMatchObject({
+        status: 'needs_input', next: 'new_prompt',
+        questions: [{ question: 'Fields?', multiSelect: true }, { question: 'Additional instructions?', options: [] }],
+      })
+    } finally { await removeCustomAgentAdapter('fields') }
+  })
+
+  it('does not offer a reply token when the adapter emits a session ID it cannot resume', async () => {
+    await writeDaemonRuntimeInfo(daemon.getConfig())
+    const script = path.join(mockDir, 'once.mjs')
+    await fs.writeFile(script, [
+      { type: 'session', sessionId: 'once' },
+      { type: 'tool_call', name: 'ask_question', callId: 'q', input: { questions: [{ question: 'Your format?' }] } },
+      { type: 'done', text: 'Choose a format.' },
+    ].map(event => 'console.log(JSON.stringify(' + JSON.stringify(event) + '))').join('\n'))
+    await saveCustomAgentAdapter({ id: 'once', name: 'One turn', protocol: 'jsonl', command: process.execPath, args: [script] })
+    try {
+      const run = await runCli(tempHome, ['ask', 'Export', '--agent', 'once', '--json'])
+      expect(run.code).toBe(2)
+      const response = JSON.parse(run.stdout)
+      expect(response).toMatchObject({ status: 'needs_input', next: 'new_prompt', questions: [{ question: 'Your format?' }] })
+      expect(response.replyId).toBeUndefined()
+    } finally { await removeCustomAgentAdapter('once') }
+  })
+
+  it('requires a connected browser for an explicit CLI tab, even for a text-only agent', async () => {
+    await writeDaemonRuntimeInfo(daemon.getConfig())
+    const result = await runCli(tempHome, ['ask', 'Check status', '--agent', 'test-stdio', '--tab', '42', '--json'])
+    expect(result.code).toBe(1)
+    expect(result.stdout).not.toContain('STDIO_OK')
+    expect(JSON.parse(result.stdout).error).toMatch(/no browser connected/i)
+  })
+
+  it('prints questions and a usable continuation in a non-interactive terminal and ignores piped choices', async () => {
+    await writeDaemonRuntimeInfo(daemon.getConfig())
+    const pending = await runCli(tempHome, ['ask', 'ASK_FORMAT', '--agent', 'test-acp', '-s', 'format_plain', '--lang', 'zh'],
+      5000, undefined, '2\n')
+    expect(pending.code).toBe(2)
+    const text = pending.stdout + pending.stderr
+    expect(text).toMatch(/Which format\?[\s\S]*CSV[\s\S]*What columns\?[\s\S]*Quantity/)
+    expect(text).toMatch(/browserpilot ask --reply [a-f0-9]{24}/)
+    expect(text).toContain('多选')
+    expect(text).not.toContain('[tool] AskUserQuestion')
   })
 
   it('reports and denies an unattended CLI permission immediately, even if stdin contains an answer', async () => {

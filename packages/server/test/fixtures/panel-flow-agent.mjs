@@ -42,6 +42,43 @@ if (prompt.includes('[BrowserPilot read-only inspection]')) {
   emit({ type: 'done', text: '原目标不可见，建议检查计数按钮。\nBP_TARGET: #apply' })
   process.exit(0)
 }
+if (prompt.includes('核对清单范围')) {
+  const manual = prompt.includes('手动')
+  await call('browser_fill', { target: field, value: 'sample note' })
+  const decision = await call('browser_handoff', {
+    message: manual ? '检查清单' : '选择一个清单',
+    ...(manual ? {} : { choices: ['完整列表', '待处理清单'] }),
+    timeoutMs: 8000,
+  })
+  if (!manual && decision.structuredContent?.choiceIndex !== 1) throw new Error('Wrong choice')
+  const fresh = await call('browser_snapshot', { interactiveOnly: true, showDiffSinceLastCall: false })
+  const next = fresh.content[0].text.match(/\[(e\d+)\] button/)?.[1]
+  await call('browser_click', { target: next })
+  await call('browser_wait', { selector: '#apply', expectedExactText: '1' })
+  emit({ type: 'done', text: '已核对结果。' })
+  process.exit(0)
+}
+if (prompt.includes('整理订单并核对结果')) {
+  emit({ type: 'session', sessionId: 'phased-export' })
+  await call('browser_fill', { target: field, value: 'sample note' })
+  await call('browser_wait', { selector: '#notes', expectedValue: 'sample note' })
+  await call('browser_wait', { selector: '#gate', timeoutMs: 5500 })
+  emit({ type: 'tool_call', name: 'functions.request_user_input_async', callId: 'format', input: {
+    context: 'private-adapter-state',
+    questions: [{ title: '选择要核对的订单范围', options: ['仅待处理', '全部订单'] }],
+  } })
+  emit({ type: 'done', text: '已填写备注，请选择要核对的订单范围。' })
+  process.exit(0)
+}
+if (process.argv[4] === 'phased-export') {
+  if (!prompt.includes('[1] 仅待处理')) throw new Error('Wrong answer')
+  emit({ type: 'session', sessionId: 'phased-export' })
+  await call('browser_click', { target: button })
+  await call('browser_wait', { selector: '#apply', expectedExactText: '1' })
+  emit({ type: 'done', text: '已筛选待处理订单，核对到 1 笔。' })
+  process.exit(0)
+}
+
 if (prompt.includes('wait for takeover')) {
   await new Promise(resolve => setTimeout(resolve, 30_000))
   process.exit(1)

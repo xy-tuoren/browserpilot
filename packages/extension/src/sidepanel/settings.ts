@@ -270,7 +270,7 @@ export function mountSettings(isActive: () => boolean, refresh: () => Promise<vo
     setText('sp-lbl-agents', t.localAgentsHeading)
     setText('sp-lbl-advanced', zh() ? '高级设置' : 'Advanced settings')
     setText('sp-lbl-connection', zh() ? '本地服务与连接' : 'Local connection')
-    setText('sec-connection-value', next.connected ? t.statusNative : t.statusOffline)
+    setText('sec-connection-value', next.connected ? t.statusNative : next.connecting ? t.statusConnecting : t.statusOffline)
     setText('sec-profile-heading', t.profileLabelHeading)
     input('sec-profile-input').placeholder = t.profileLabelPlaceholder
     setText('sp-lbl-daemon-url', t.daemonUrlLabel)
@@ -326,7 +326,7 @@ export function mountSettings(isActive: () => boolean, refresh: () => Promise<vo
       renderChips(kind, entries)
     }
 
-    setText('sp-lbl-auto-attach', cn ? '自动连接标签页' : 'Auto-attach tabs')
+    setText('sp-lbl-auto-attach', cn ? t.autoAttach : 'Auto-attach tabs')
     $('sp-row-auto-attach').title = t.autoAttachTip
     setText('sp-lbl-auto-release', cn ? '任务结束后自动释放控制' : 'Auto-release after tasks')
     $('sp-row-auto-release').title = t.autoReleaseTip
@@ -348,8 +348,8 @@ export function mountSettings(isActive: () => boolean, refresh: () => Promise<vo
     }
     setText('sp-lbl-cues', cn ? '控制提示' : 'Control cues')
     setText('sp-lbl-glow', cn ? '页面边缘光晕' : 'Page edge glow')
-    setText('sp-lbl-cursor', cn ? 'AI 虚拟光标' : 'AI pointer')
-    setText('sp-lbl-highlights', cn ? '操作目标高亮' : 'Highlight action targets')
+    setText('sp-lbl-cursor', t.ghostCursor)
+    setText('sp-lbl-highlights', t.highlights)
     setText('sp-lbl-captions', cn ? '操作文字提示' : 'Action captions')
     setText('sp-lbl-animations', cn ? '动画效果' : 'Animations')
     setText('sec-cues-hint', cn ? '控制期间始终保留暂停和接管按钮。' : 'Pause and take over remain available during control.')

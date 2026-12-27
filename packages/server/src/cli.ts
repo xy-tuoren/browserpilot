@@ -143,7 +143,14 @@ async function main(): Promise<'keep-alive' | void> {
     onApproval: notice => {
       if (flags.json) return console.error(JSON.stringify(notice))
       const seconds = Math.max(0, Math.ceil((notice.expiresAt - Date.now()) / 1000))
-      console.error(detectSystemLocale({ flag: flags.lang }) === 'zh'
+      const zh = detectSystemLocale({ flag: flags.lang }) === 'zh'
+      if (notice.action === 'handoff_choice') return console.error(zh
+        ? `请你选择 · 标签页 ${notice.tabId}。请在网页上选择并发送，剩余 ${seconds} 秒。`
+        : `Choose an option in tab ${notice.tabId}. Send your answer or cancel within ${seconds}s.`)
+      if (notice.status === 'waiting_for_user') return console.error(zh
+        ? `需要你操作 · 标签页 ${notice.tabId}。请在网页上完成或取消，剩余 ${seconds} 秒。`
+        : `Your turn · tab ${notice.tabId}. Complete or cancel the step in the browser within ${seconds}s.`)
+      console.error(zh
         ? `等待网页确认 · 标签页 ${notice.tabId} · ${notice.action}。请在网页上允许或拒绝，剩余 ${seconds} 秒。`
         : `Waiting for page approval · tab ${notice.tabId} · ${notice.action}. Allow or deny in the browser within ${seconds}s.`)
     },

@@ -2,6 +2,7 @@ import {
   colorForGroupName,
   DEFAULT_TAB_GROUP_TITLE,
   isRestrictedUrl,
+  tabControlStatus,
   type SessionInfo,
   type TabGroupColor,
   type TabInfo,
@@ -13,6 +14,7 @@ import {
 } from './session-sandbox.js'
 import { BrowserPilotTab } from './tab.js'
 import type { CDPTransport } from './transport.js'
+import { assertNoPendingUserInput, isUserInputPending } from './user-input.js'
 import { sleep } from './wait.js'
 
 export type { ExecSandboxMode, SessionExecOptions, SessionExecResult } from './session-sandbox.js'
@@ -44,6 +46,17 @@ interface InternalSession {
 
 const MAX_NON_DEFAULT_SESSIONS = 50
 const SESSION_IDLE_TTL_MS = 24 * 60 * 60 * 1000
+
+function unambiguousTab(tabs: TabInfo[]) {
+  // Several Chrome windows can each have an active tab. Direct CDP cannot
+  // infer focus from the order of target discovery either.
+  const active = tabs.filter(tab => tab.active)
+  const selected = active.length === 1 ? active[0] : tabs.length === 1 ? tabs[0] : undefined
+  if (!selected || isRestrictedUrl(selected.url)) {
+    throw new Error('Cannot confirm the active tab. List browserpilot tabs and specify --tab <id> (MCP tabId).')
+  }
+  return selected
+}
 
 /**
  * Multi-session manager + isolated stateful JS execution sandbox.
@@ -114,6 +127,7 @@ export class SessionManager {
     tabId: number,
     options?: { tabGroup?: string; tabGroupColor?: TabGroupColor; noGroup?: boolean },
   ): Promise<BrowserPilotTab> {
+    assertNoPendingUserInput(this.transport, tabId)
     const explicitGroup = !options?.noGroup ? options?.tabGroup?.trim() : undefined
     const existing = this.tabs.get(tabId)
     if (existing?.isInitialized() && this.attachedTabIds.has(tabId)) {
@@ -141,6 +155,27 @@ export class SessionManager {
 
   async listTabs(): Promise<TabInfo[]> {
     return await this.transport.listTabs()
+  }
+
+  /** Select a tab for a conversation without acquiring control, showing
+   * an overlay, creating a page, or changing the user's tab groups. */
+  async previewTab(tabId?: number): Promise<TabInfo> {
+    const tabs = await this.listTabs()
+    const tab = tabId === undefined ? unambiguousTab(tabs) : tabs.find(item => item.tabId === tabId)
+    if (!tab) throw new Error('The selected tab is no longer open. Select another page.')
+    let status = tab.controlStatus
+    if (!status) {
+      // Older extensions do not report per-tab status. Check their rules
+      // without attaching. Direct CDP has no extension-specific policy.
+      const config = await this.transport.getExtensionConfig?.()
+      if (this.transport.getExtensionConfig && !config) throw new Error('Cannot verify current browser access rules.')
+      status = tabControlStatus(tab.url, config)
+    }
+    if (status === 'paused') throw new Error('BrowserPilot is paused. Resume browser control to continue.')
+    if (status === 'blocked') throw new Error('Site blocked by BrowserPilot domain rules.')
+    if (status === 'navigating') throw new Error('The selected page is navigating. Check the destination before continuing.')
+    if (status !== 'ready' || !tab.url || isRestrictedUrl(tab.url)) throw new Error('Cannot access a restricted browser page.')
+    return tab
   }
 
   /**
@@ -315,6 +350,7 @@ export class SessionManager {
   }
 
   async closeTab(tabId: number): Promise<void> {
+    assertNoPendingUserInput(this.transport, tabId)
     this.openedByAgentTabs.delete(tabId)
     const tab = this.tabs.get(tabId)
     if (tab) {
@@ -354,6 +390,9 @@ export class SessionManager {
       for (const tabId of this.openedByAgentTabs.keys()) targetIds.add(tabId)
     }
 
+    for (const id of targetIds) {
+      if (isUserInputPending(this.transport, id)) targetIds.delete(id)
+    }
     const closedTabIds: number[] = []
     const detachedTabIds: number[] = []
 
@@ -441,13 +480,7 @@ export class SessionManager {
     const allTabs = await this.listTabs()
     const attachable = allTabs.filter((t) => !isRestrictedUrl(t.url))
     if (options?.requireUnambiguous) {
-      // Direct CDP cannot infer focus from discovery order. Extensions can
-      // report several active tabs, one in each window.
-      const active = allTabs.filter((tab) => tab.active)
-      const selected = active.length === 1 ? active[0] : allTabs.length === 1 ? allTabs[0] : undefined
-      if (!selected || isRestrictedUrl(selected.url)) {
-        throw new Error('Cannot confirm the active tab. List browserpilot tabs and specify --tab <id> (MCP tabId).')
-      }
+      const selected = unambiguousTab(allTabs)
       const tab = await this.getOrAttachTab(selected.tabId, attachOpts)
       if (session) session.activeTabId = tab.tabId
       return tab

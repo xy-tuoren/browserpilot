@@ -88,7 +88,8 @@ describe('checking a saved flow from the side panel', () => {
     send({ type: 'finish', status: 'failed', completed: 2, reason: 'assertion' })
     await vi.waitFor(() => expect(content()).toContain('第 3 步'))
     expect(content()).toContain('2 / 3')
-    expect(content()).toContain('核对文字')
+    expect(content()).toContain('检查是否包含指定文字')
+    expect(content()).not.toContain('核对完整文字')
     expect(content()).toContain('重新运行')
     expect(document.body.innerHTML).not.toMatch(/private-/)
     await panel.refreshShortcuts()
@@ -387,7 +388,7 @@ describe('checking a saved flow from the side panel', () => {
 
   it('keeps the local example in Flows only, including without an agent and after a verified full pass', async () => {
     vi.stubGlobal('localStorage', win.localStorage)
-    document.body.insertAdjacentHTML('beforeend', '<div id="chat-messages"></div><div id="chat-banner"></div><button id="chat-send"></button>')
+    document.body.insertAdjacentHTML('beforeend', '<div id="chat-messages"></div><div id="chat-banner"></div><textarea id="chat-input">/orders</textarea><button id="chat-send"></button>')
     const chat = new SidePanelChatController(panel.flows)
     chat.init()
     chat.onStateChanged('zh', true)

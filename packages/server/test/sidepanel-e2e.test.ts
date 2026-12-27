@@ -1,150 +1,13 @@
-import { execFileSync, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import fs from 'node:fs/promises'
-import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
 import { expect, it, vi } from 'vitest'
-import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
-import { monoContrast } from '../../../scripts/test-contrast.js'
-import { BrowserCDP, poll } from '../../extension/test/helpers/browser-cdp.js'
 import * as agentRegistry from '../src/agent/index.js'
 import { writeDaemonRuntimeInfo } from '../src/config.js'
-import { BrowserPilotDaemon, DaemonClient, executeTool, listShortcuts, saveShortcut } from '../src/index.js'
-
-const chrome = findTestChrome(true)
-
-async function attach(browser: BrowserCDP, targetId: string) {
-  const { sessionId } = await browser.send<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true })
-  const evaluate = async (expression: string) => {
-    const { result, exceptionDetails } = await browser.send<{ result: { value: unknown; description?: string }; exceptionDetails?: unknown }>(
-      'Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId,
-    )
-    if (exceptionDetails) throw new Error(result.description || expression)
-    return result.value
-  }
-  const wait = async (expression: string) =>
-    poll(async () => await evaluate(expression) ? true : undefined, expression, 6_000)
-  const click = (selector: string) => evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()')
-  return { sessionId, evaluate, wait, click }
-}
-
-/** Chrome requires a user gesture. Use a click in our own test popup to open the real side panel.
- * Loading sidepanel.html in an ordinary tab would (correctly) be denied daemon access. */
-async function openPanel(browser: BrowserCDP, extensionId: string) {
-  const root = 'chrome-extension://' + extensionId
-  const { targetId } = await browser.send<{ targetId: string }>('Target.createTarget', { url: root + '/popup.html' })
-  const popup = await attach(browser, targetId)
-  await popup.wait('document.readyState === "complete" && !!chrome.sidePanel')
-  const windowId = await popup.evaluate('chrome.windows.getCurrent().then(w => w.id)')
-  await popup.evaluate(`document.addEventListener('click', (event) => {
-    event.preventDefault()
-    event.stopImmediatePropagation()
-    chrome.sidePanel.open({ windowId: ${windowId} }).then(() => window.panelOpened = true)
-  }, { capture: true, once: true })`)
-  for (const type of ['mousePressed', 'mouseReleased']) {
-    await browser.send('Input.dispatchMouseEvent', { type, x: 11, y: 11, button: 'left', clickCount: 1 }, popup.sessionId)
-  }
-  await popup.wait('window.panelOpened')
-  await browser.send('Target.closeTarget', { targetId })
-  const panel = await poll(async () => (await browser.targets()).find((t) => t.url === root + '/sidepanel.html'), 'side panel')
-  return attach(browser, panel.targetId)
-}
-
-type View = Awaited<ReturnType<typeof attach>>
-
-// Exercise the visible buttons inside the closed shadow root with real mouse input.
-async function clickCardButton(browser: BrowserCDP, page: View, name: string) {
-  const id = await poll(async () => {
-    const { nodes } = await browser.send<{ nodes: Array<{ name?: { value?: string }; backendDOMNodeId?: number }> }>(
-      'Accessibility.getFullAXTree', {}, page.sessionId,
-    )
-    return nodes.find(node => node.name?.value === name)?.backendDOMNodeId
-  }, name, 5000)
-  const { model: { border } } = await browser.send<{ model: { border: number[] } }>(
-    'DOM.getBoxModel', { backendNodeId: id }, page.sessionId,
-  )
-  const x = (border[0] + border[4]) / 2
-  const y = (border[1] + border[5]) / 2
-  for (const event of ['mousePressed', 'mouseReleased']) {
-    await browser.send('Input.dispatchMouseEvent', { type: event, x, y, button: 'left', clickCount: 1 }, page.sessionId)
-  }
-}
-
-async function switchLanguage(panel: View, returnTo: '#tab-chat' | '#tab-workflows' | '#tab-activity') {
-  await panel.click('#tab-security')
-  const previous = await panel.evaluate('document.documentElement.lang')
-  await panel.click('#sp-lang')
-  await panel.wait('document.querySelector("#lang-en").offsetWidth > 0')
-  await panel.click(previous === 'en' ? '#lang-zh' : '#lang-en')
-  await panel.wait(`document.documentElement.lang !== ${JSON.stringify(previous)}`)
-  await panel.click('#sp-lang')
-  await panel.click(returnTo)
-}
-
-async function withPanel(check: (context: {
-  browser: BrowserCDP
-  daemon: BrowserPilotDaemon
-  url: string
-  page: View
-  panel: View
-  disconnect: () => Promise<void>
-  reconnect: () => Promise<unknown>
-}) => Promise<void>) {
-  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'bp-panel-')))
-  vi.stubEnv('BROWSERPILOT_HOME', path.join(root, 'config'))
-  vi.stubEnv('BROWSERPILOT_APPROVAL_MODE', 'off')
-  const daemon = new BrowserPilotDaemon()
-  const site = http.createServer((_req, res) => {
-    res.setHeader('Content-Type', 'text/html; charset=utf-8')
-    res.end(`<title>Orders</title><button id="apply" onclick="this.textContent=Number(this.textContent)+1">0</button>
-      <div id="gate" hidden>Ready</div><span id="total">4</span><input id="notes" aria-label="Notes">`)
-  })
-  let proc: ReturnType<typeof spawnTestChrome> | undefined
-  let cdp: BrowserCDP | undefined
-  try {
-    await new Promise<void>((resolve) => site.listen(0, '127.0.0.1', resolve))
-    const url = 'http://127.0.0.1:' + (site.address() as { port: number }).port + '/orders?section=private-query'
-    const { host, port, token } = await daemon.start({ port: 0, persistRuntime: false })
-    const extension = path.join(root, 'unpacked')
-    const profile = path.join(root, 'profile')
-    execFileSync(process.execPath, [path.resolve(import.meta.dirname, '../../extension/build.mjs')], {
-      env: {
-        ...process.env, BROWSERPILOT_OUT_DIR: extension,
-        BROWSERPILOT_DAEMON_URL: 'ws://' + host + ':' + port + '/extension', BROWSERPILOT_AUTH_TOKEN: token,
-      },
-    })
-    proc = spawnTestChrome(chrome, [
-      '--disable-gpu', '--remote-debugging-port=0', '--window-size=1280,870',
-      ...(process.env.CI ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
-      '--disable-extensions-except=' + extension, '--load-extension=' + extension, '--user-data-dir=' + profile, url,
-    ], { stdio: 'ignore' })
-    const debugPort = await poll(async () => {
-      const text = await fs.readFile(path.join(profile, 'DevToolsActivePort'), 'utf8').catch(() => '')
-      return Number(text.split('\n')[0]) || undefined
-    }, 'Chrome test profile')
-    const browser = cdp = await BrowserCDP.connect(debugPort)
-    const extensionId = await poll(async () =>
-      daemon.createToolContext().listClients().find((client) => client.transport === 'extension-ws')?.extensionId, 'connected extension')
-    const target = await poll(async () => (await browser.targets()).find((t) => t.url === url), 'orders page')
-    const page = await attach(browser, target.targetId)
-    const panel = await openPanel(browser, extensionId)
-    await panel.wait('document.querySelector("#sp-status.on")')
-    await check({
-      browser, daemon, url, page, panel,
-      disconnect: () => daemon.stop(),
-      reconnect: () => daemon.start({ host, port, token, persistRuntime: false }),
-    })
-  } finally {
-    cdp?.close()
-    await stopTestChrome(proc)
-    await daemon.stop()
-    site.closeAllConnections()
-    await new Promise<void>((resolve) => site.close(() => resolve()))
-    vi.unstubAllEnvs()
-    await fs.rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })
-  }
-}
+import { monoContrast } from '../../../scripts/test-contrast.js'
+import { poll } from '../../extension/test/helpers/browser-cdp.js'
+import { DaemonClient, executeTool, listShortcuts, saveShortcut } from '../src/index.js'
+import { attach, chrome, clickCardButton, switchLanguage, withPanel } from './helpers/sidepanel.js'
 
 it.skipIf(!chrome)('uses the settings approval mode for real page input, including trust and revocation', async () => {
   await withPanel(async ({ browser, daemon, page, panel }) => {
@@ -431,7 +294,7 @@ it.skipIf(!chrome)('remembers execution permissions per agent across messages, n
       }
       const send = async (id: string, mode: string) => {
         const n = run.mock.calls.length + 1
-        await panel.evaluate('document.getElementById("chat-input").value = "Message ' + n + '"')
+        await panel.fill('#chat-input', 'Message ' + n)
         await panel.click('#chat-send')
         await expect.poll(() => run.mock.calls.length).toBe(n)
         expect(run.mock.calls[n - 1][0]).toMatchObject({ agentId: id, permissionMode: mode, allowLocalTools: mode !== 'browser-only' })
@@ -512,6 +375,19 @@ it.skipIf(!chrome)('promotes a scoped MCP batch with snapshot refs and replays i
       expect(await panel.evaluate('document.querySelector(".flow-proof").innerText')).toContain('已核对')
       expect(await panel.evaluate('document.querySelectorAll(".flow-draft li").length')).toBe(5)
       expect(await panel.evaluate('document.querySelector(".save-flow").innerText')).not.toContain('sample note')
+      const chooseInput = (mode: string) => panel.evaluate(`(() => {
+        const select = document.querySelector('.save-flow .flow-param select')
+        select.value = ${JSON.stringify(mode)}
+        select.dispatchEvent(new Event('change'))
+      })()`)
+      await chooseInput('fixed')
+      await panel.wait('!!document.querySelector(".save-flow .flow-param input")')
+      await write('.save-flow .flow-param input', 'discard this')
+      await chooseInput('today')
+      await panel.wait('!!document.querySelector(".save-flow .flow-param time")')
+      expect(await panel.evaluate('document.querySelector(".save-flow .flow-param input")')).toBeNull()
+      await chooseInput('ask')
+      await panel.wait('!document.querySelector(".save-flow .flow-param time")')
       await write('.flow-name', '订单备注与核对')
       await write('.flow-command input', 'orders')
       await saveShortcut({ name: 'orders', steps: [{ action: 'click', target: '#original' }] })
@@ -569,7 +445,7 @@ it.skipIf(!chrome)('keeps a normal chat action after its button disappears and r
         args: [path.join(import.meta.dirname, 'fixtures/panel-flow-agent.mjs'), url, '{{prompt}}'],
       })
       const send = async (text: string) => {
-        await panel.evaluate('document.querySelector("#chat-input").value=' + JSON.stringify(text))
+        await panel.fill('#chat-input', text)
         await panel.click('#chat-send')
       }
       await panel.wait('document.querySelector("#chat-agent").value==="example"')
@@ -632,7 +508,7 @@ it.skipIf(!chrome)('allows sidepanel AI in browser-only mode to directly save ca
         args: [path.join(import.meta.dirname, 'fixtures/panel-flow-agent.mjs'), url, '{{prompt}}'],
       })
       const send = async (text: string) => {
-        await panel.evaluate('document.querySelector("#chat-input").value=' + JSON.stringify(text))
+        await panel.fill('#chat-input', text)
         await panel.click('#chat-send')
       }
       await panel.wait('document.querySelector("#chat-agent").value==="example"')
@@ -938,6 +814,10 @@ it.skipIf(!chrome)('shows the live approval target and keeps redacted CLI and MC
     await panel.wait('document.querySelector(".task-approval")?.innerText.includes("MCP")')
     expect(await panel.evaluate('document.querySelector("#sp-tabs").textContent')).not.toMatch(/暂无受控|No (?:active|controlled|attached) tabs/i)
     expect(await panel.evaluate('document.querySelector(".task-approval").innerText')).toContain('Orders')
+    const { nodes } = await browser.send<{ nodes: Array<{ name?: { value: string } }> }>('Accessibility.getFullAXTree', {}, page.sessionId)
+    const visible = nodes.map(n => n.name?.value).join(' ')
+    expect(visible).toContain('Click “Delete account”')
+    expect(visible).not.toContain('click #apply')
     await clickCardButton(browser, page, 'Deny')
     expect((await click).structuredContent).toMatchObject({ status: 'rejected', reason: 'approval_denied' })
     await panel.wait('!document.querySelector(".task-approval") && document.querySelectorAll(".task-summary").length===2')
@@ -1032,6 +912,47 @@ it.skipIf(!chrome)('pins a failed flow diagnosis, scopes both agent transports t
   }
 }, 24_000)
 
+it.skipIf(!chrome)('makes a dated copy without exposing old values, then runs the date and linked check with no prompt', async () => {
+  await withPanel(async ({ panel, page, browser }) => {
+    await page.evaluate("document.querySelector('#notes').type = 'date'")
+    await saveShortcut({ name: 'report', steps: [
+      { action: 'fill', target: '#notes', value: '2001-04-02' },
+      { action: 'assert_value', target: '#notes', value: '2001-04-02' },
+      { action: 'click', target: '#apply' },
+    ] })
+    await browser.send('Emulation.setDeviceMetricsOverride', { width: 310, height: 600, deviceScaleFactor: 1, mobile: false }, panel.sessionId)
+    await panel.click('#tab-workflows')
+    await panel.wait('!!document.querySelector(".flow-more")')
+    await panel.click('.flow-more')
+    await panel.click('.flow-copy')
+    await panel.wait('!!document.querySelector(".copy-flow[open]")')
+    const choose = (mode: string) => panel.evaluate(`(() => {
+      const control = document.querySelector('.copy-flow .flow-param select')
+      control.value = ${JSON.stringify(mode)}
+      control.dispatchEvent(new Event('change'))
+    })()`)
+    await choose('previous-month-end')
+    await panel.wait('!!document.querySelector(".copy-flow .flow-param time")')
+    const shown = await panel.evaluate('document.querySelector(".copy-flow .flow-param time").dateTime')
+    expect(shown).toMatch(/^\d{4}-\d{2}-(28|29|30|31)$/)
+    expect(await panel.evaluate('document.querySelector(".copy-flow").innerText')).not.toContain('2001-04-02')
+    expect(await panel.evaluate('document.querySelector(".copy-flow .flow-dialog-body").scrollWidth <= document.querySelector(".copy-flow .flow-dialog-body").clientWidth')).toBe(true)
+    await panel.click('.copy-submit')
+    await panel.wait('document.querySelectorAll(".wf-run-sc").length===2')
+    const items = await listShortcuts()
+    expect(items.find(s => s.name === 'report')?.steps?.[0].value).toBe('2001-04-02')
+    const copy = items.find(s => s.name === 'report-copy')
+    expect(copy?.steps?.slice(0, 2).map(s => s.datePreset)).toEqual(['previous-month-end', 'previous-month-end'])
+    expect(JSON.stringify(copy)).not.toContain(String(shown))
+    expect(await page.evaluate('document.querySelector("#notes").value')).toBe('')
+    await panel.evaluate('document.querySelectorAll(".wf-run-sc")[1].click()')
+    await panel.wait('!!document.querySelector(".flow-task.is-done")')
+    expect(await page.evaluate('document.querySelector("#notes").value')).toBe(shown)
+    expect(await page.evaluate('document.querySelector("#apply").innerText')).toBe('1')
+    expect(await panel.evaluate('!!document.querySelector(".flow-inputs[open]")')).toBe(false)
+  })
+}, 20_000)
+
 it.skipIf(!chrome)('creates a reusable copy in the side panel, checks the replacement without executing, then runs once', async () => {
   await withPanel(async ({ panel, page, browser, url }) => {
     await saveShortcut({ name: 'orders', steps: [
@@ -1104,7 +1025,7 @@ it.skipIf(!chrome)('confirms destinations and never redirects a selected slash f
       await panel.wait('document.querySelector(' + JSON.stringify(selector) + ')?.offsetWidth')
       await panel.click(selector)
       await panel.wait('document.querySelector("#chat-tab-badge").textContent.includes("指定")')
-      await panel.evaluate('document.querySelector("#chat-input").value="/apply"')
+      await panel.fill('#chat-input', '/apply')
       await panel.click('#chat-send')
       await panel.wait('!!document.querySelector(".flow-inputs[open]")')
       expect(await panel.evaluate('document.querySelector(".flow-inputs").innerText')).toContain('指定标签页')
@@ -1140,9 +1061,10 @@ it.skipIf(!chrome)('stops the actual panel agent, releases just its starting tab
       const other = await manager.openTab({ url: url + '-other', active: false })
       await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:update-config",patch:{language:"zh"}})')
       await panel.wait('document.querySelector("#chat-agent").value === "waiting" && !!document.querySelector(".quick-chip")')
-      await panel.evaluate('document.querySelector("#chat-input").value = "Read the page and wait for takeover"')
+      await panel.fill('#chat-input', 'Read the page and wait for takeover')
       await panel.click('#chat-send')
       await panel.wait('!!document.querySelector("#tab-activity.has-dot")')
+      expect(await panel.evaluate('!!document.querySelector("#chat-send.danger:enabled")')).toBe(true)
       await panel.click('#tab-activity')
       await panel.wait('document.querySelector(".agent-task .task-log")?.textContent.includes("snapshot")')
       expect(await panel.evaluate('!!document.querySelector(".agent-task progress")')).toBe(false)
@@ -1325,7 +1247,7 @@ it.skipIf(!chrome)('edits suggestions without sending, targets a chosen tab once
       await panel.wait('!!document.querySelector(".choose-page[open] [data-choice=omit]")')
       await panel.click('.choose-page[open] [data-choice=omit]')
       await panel.wait('document.querySelector("#chat-ctx-toggle").innerText.includes("未附带")')
-      await panel.evaluate('document.querySelector("#chat-input").value="Check timing"')
+      await panel.fill('#chat-input', 'Check timing')
       await panel.click('#chat-send')
       await expect.poll(() => run.mock.calls.length).toBe(2)
       expect(run.mock.calls[1][0].activeTab).toEqual({ tabId: initial })
@@ -1395,6 +1317,13 @@ it.skipIf(!chrome)('keeps primary actions and checked switches legible in both m
     const { targetId } = await browser.send<{ targetId: string }>('Target.createTarget', { url })
     const popup = await attach(browser, targetId)
     await popup.wait('document.querySelector("#status-dot.on")')
+    await browser.send('Emulation.setDeviceMetricsOverride', {
+      width: 320, height: 540, deviceScaleFactor: 1, mobile: false,
+    }, popup.sessionId)
+    await popup.click('details.advanced summary')
+    await popup.wait('document.querySelector("#ext-id-row")?.offsetHeight > 0')
+    expect(await popup.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth')).toBe(true)
+    expect(await popup.evaluate('document.querySelector("#ext-id").scrollWidth <= document.querySelector("#ext-id").clientWidth')).toBe(true)
     await panel.click('#tab-security')
     await panel.click('#sec-approval-heading')
     for (const view of [panel, popup]) {
@@ -1633,7 +1562,7 @@ it.skipIf(!chrome)('recovers a draft after a daemon restart and runs a demo with
       await panel.click('.welcome-record')
       await panel.wait('document.getElementById("rec-toggle").offsetWidth')
       await panel.click('#tab-chat')
-      await panel.evaluate('document.querySelector("#chat-input").value = "keep my draft"')
+      await panel.fill('#chat-input', 'keep my draft')
       await disconnect()
       await panel.wait('document.querySelector(".welcome-reconnect") && document.querySelector("#chat-send:disabled")')
       expect(await panel.evaluate('document.querySelector("#chat-input").offsetHeight')).toBe(0)

@@ -104,6 +104,11 @@ async function fillElementAttempt(
     const isFocused = Boolean(act && (act === this || this.contains(act)));
     const isCE = Boolean(this.isContentEditable);
     const beforeValue = isCE ? (this.innerText ?? this.textContent ?? '').replace(/\\u200B/g, '') : typeof this.value === 'string' ? this.value : '';
+    // A native date editor has independently editable parts. Backspace on one
+    // of them emits an empty value before the actual date reaches the page.
+    if (this instanceof win.HTMLInputElement && this.type === 'date') {
+      return { isDate: true, connected: this.isConnected, beforeValue, isFocused, hadContent: !!beforeValue, isContentEditable: false };
+    }
     let hadContent = false;
     if (${shouldClear}) {
       if (!isCE && typeof this.value === 'string') {
@@ -151,6 +156,7 @@ async function fillElementAttempt(
   }`
 
   type SelState = {
+    isDate?: boolean
     hadContent: boolean
     isContentEditable: boolean
     connected: boolean
@@ -186,7 +192,7 @@ async function fillElementAttempt(
     if (!selState?.connected) return false
   }
 
-  if (shouldClear && selState.hadContent && selState.isFocused) {
+  if (!selState.isDate && shouldClear && selState.hadContent && selState.isFocused) {
     if (selState.isContentEditable) {
       // Rich-text editors (ProseMirror, Slate, TipTap, Draft.js, Quill) track internal state
       // through native editing commands rather than raw DOM mutations.
@@ -212,15 +218,16 @@ async function fillElementAttempt(
     selState.isFocused = afterClear.result.value.focused
   }
 
-  if (value.length > 0 && selState.isFocused) {
+  if (!selState.isDate && value.length > 0 && selState.isFocused) {
     await deps.session.send('Input.insertText', { text: value })
   }
 
   const fallback = await deps.session
-    .send<{ exceptionDetails?: unknown }>(
+    .send<{ result?: { value?: string }; exceptionDetails?: unknown }>(
       'Runtime.callFunctionOn',
       {
         objectId: el.objectId,
+        returnByValue: true,
         arguments: [{ value }, { value: selState.beforeValue }, { value: shouldClear }],
         functionDeclaration: `function(expected, beforeVal, clearMode) {
           if (!this.isConnected) return;
@@ -234,6 +241,17 @@ async function fillElementAttempt(
               this.dispatchEvent(new Event('input', { bubbles: true }));
               this.dispatchEvent(new Event('change', { bubbles: true }));
             };
+            if (tag === 'input' && this.type === 'date') {
+              const next = clearMode ? expected : beforeVal + expected;
+              const probe = this.ownerDocument.createElement('input');
+              probe.type = 'date';
+              probe.min = this.min;
+              probe.max = this.max;
+              probe.value = next;
+              if (probe.value !== next || probe.validity.rangeOverflow || probe.validity.rangeUnderflow) return 'invalid-date';
+              if (this.value !== next) applyNativeValue(next);
+              return;
+            }
             if (!clearMode) {
               // Append mode: only fall back if insertText had no effect at all
               if (expected.length > 0 && this.value === beforeVal) {
@@ -265,6 +283,9 @@ async function fillElementAttempt(
       },
       { sessionId: el.sessionId },
     )
+  if (fallback.result?.value === 'invalid-date') {
+    throw new Error(`Input "${target}" requires a valid date (YYYY-MM-DD) within its allowed range.`)
+  }
   if (fallback.exceptionDetails) {
     throw new Error(`Unable to verify the value of input "${target}" after filling.`)
   }

@@ -106,8 +106,16 @@ export interface AgentActiveTabContext {
 }
 
 export interface AgentChatRequest {
+  /** CLI continuation. A handle carries routing only and is never an approval. */
+  replyId?: string
+  requestReply?: boolean
   /** A fresh, read-only failure diagnosis confined to this tab and URL digest. */
   inspectPageDigest?: string
+  /** Recheck the original page before delivering a follow-up answer. */
+  replyPageDigest?: string
+  /** A pending question with recorded steps. Only the matching server-side
+   * capture may supply the first part of this workflow. */
+  replyRunId?: string
   /** Ask the daemon to return reusable browser steps from this turn. */
   prepareShortcut?: boolean
   /** Prefer deterministic, single-tab actions for an explicit create-flow request. */
@@ -210,6 +218,7 @@ export type AgentStreamEvent =
     }
   | {
       type: 'done'
+      reply?: { replyId: string; expiresAt: number; clientId?: string; tabId?: number }
       shortcut?: import('./chat-shortcut.js').ChatShortcut
       savedShortcut?: string
       touchedTabIds?: number[]

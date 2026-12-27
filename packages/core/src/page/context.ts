@@ -102,6 +102,7 @@ export async function evaluateInPage<T = unknown>(
 interface ScrollContainerMetrics {
   x: number
   y: number
+  visibleSpan: number
   scrollX: number
   scrollY: number
   maxScrollX: number
@@ -132,6 +133,7 @@ const PROBE_TARGET_SCROLL_FN = `function(horizontal) {
         return {
           x: Math.round(visW > 0 ? visLeft + visW / 2 : r.left + r.width / 2),
           y: Math.round(visH > 0 ? visTop + visH / 2 : r.top + r.height / 2),
+          visibleSpan: horizontal ? Math.min(visW, cur.clientWidth) : Math.min(visH, cur.clientHeight),
           scrollX: Math.round(cur.scrollLeft),
           scrollY: Math.round(cur.scrollTop),
           maxScrollX: Math.round(maxX),
@@ -148,6 +150,7 @@ const PROBE_TARGET_SCROLL_FN = `function(horizontal) {
   return {
     x: Math.round(vw / 2),
     y: Math.round(vh / 2),
+    visibleSpan: horizontal ? vw : vh,
     scrollX: Math.round(win.scrollX || docEl?.scrollLeft || 0),
     scrollY: Math.round(win.scrollY || docEl?.scrollTop || 0),
     maxScrollX: Math.round(docMaxX),
@@ -198,6 +201,7 @@ export async function probeAndScrollPage(
     direction?: 'up' | 'down' | 'left' | 'right'
     amount?: number
     settleMs?: number
+    fitToViewport?: boolean
   },
 ): Promise<ScrollResult> {
   const amount = options.amount ?? 500
@@ -226,6 +230,7 @@ export async function probeAndScrollPage(
         return {
           x: Math.round(vw / 2),
           y: Math.round(vh / 2),
+          visibleSpan: horiz ? vw : vh,
           scrollX: Math.round(window.scrollX || docEl.scrollLeft || 0),
           scrollY: Math.round(window.scrollY || docEl.scrollTop || 0),
           maxScrollX: Math.round(docMaxX),
@@ -255,6 +260,7 @@ export async function probeAndScrollPage(
           best = {
             x: Math.round(Math.max(r.left, 0) + visW / 2),
             y: Math.round(Math.max(r.top, 0) + visH / 2),
+            visibleSpan: horiz ? Math.min(visW, el.clientWidth) : Math.min(visH, el.clientHeight),
             scrollX: Math.round(el.scrollLeft),
             scrollY: Math.round(el.scrollTop),
             maxScrollX: Math.round(Math.max(0, maxX)),
@@ -266,6 +272,7 @@ export async function probeAndScrollPage(
       return best || {
         x: Math.round(vw / 2),
         y: Math.round(vh / 2),
+        visibleSpan: horiz ? vw : vh,
         scrollX: Math.round(window.scrollX || 0),
         scrollY: Math.round(window.scrollY || 0),
         maxScrollX: Math.round(docMaxX),
@@ -300,12 +307,22 @@ export async function probeAndScrollPage(
   const hasMoved = (a: ScrollContainerMetrics, b: ScrollContainerMetrics): boolean =>
     a.scrollY !== b.scrollY || a.scrollX !== b.scrollX
 
+  // Consecutive searches need overlapping viewports. A full-size wheel tick can
+  // pass an entire set of virtual rows before any of them have been mounted.
+  const fitSearchStep = ({ visibleSpan }: ScrollContainerMetrics) => {
+    if (!options.fitToViewport || !(visibleSpan > 0)) return
+    const step = Math.max(1, Math.floor(visibleSpan * 0.85))
+    dx = Math.sign(dx) * Math.min(Math.abs(dx), step)
+    dy = Math.sign(dy) * Math.min(Math.abs(dy), step)
+  }
+
   let before: ScrollContainerMetrics
   let after: ScrollContainerMetrics
   if (options.target) {
     const el = await deps.resolveElement(options.target)
     try {
       before = (await probeTargetScrollContainer(el)) ?? (await probeMainScrollContainer())
+      fitSearchStep(before)
       if (dx !== 0 || dy !== 0) {
         await deps.wheel(dx, dy, { x: before.x || el.center.x, y: before.y || el.center.y })
         if (settleMs > 0) await sleep(settleMs)
@@ -338,6 +355,7 @@ export async function probeAndScrollPage(
     }
   } else {
     before = await probeMainScrollContainer()
+    fitSearchStep(before)
     await deps.wheel(dx, dy, { x: before.x, y: before.y })
     if (settleMs > 0) await sleep(settleMs)
     after = await probeMainScrollContainer()
@@ -402,6 +420,7 @@ export async function scrollPageUntilTarget(
       direction?: 'up' | 'down' | 'left' | 'right'
       amount?: number
       settleMs?: number
+      fitToViewport?: boolean
     }) => Promise<ScrollResult>
   },
   target: string,
@@ -409,7 +428,7 @@ export async function scrollPageUntilTarget(
 ): Promise<ScrollUntilResult> {
   const direction = options.direction ?? 'down'
   const amount = options.amount ?? 550
-  const maxScrolls = Math.max(1, Math.min(100, options.maxScrolls ?? 20))
+  const maxScrolls = Math.max(1, Math.min(100, Math.trunc(options.maxScrolls ?? 20)))
   const delayMs = Math.max(20, options.delayMs ?? 110)
 
   if (await deps.revealTarget(target, delayMs)) {
@@ -417,6 +436,7 @@ export async function scrollPageUntilTarget(
   }
 
   let lastScroll: ScrollResult | undefined
+  let stoppedBy: ScrollUntilResult['stoppedBy'] = 'limit'
   let stalledCount = 0
   for (let i = 1; i <= maxScrolls; i++) {
     // Let scroll() own the single post-wheel settle wait so `after` reads the committed scroll position
@@ -426,21 +446,20 @@ export async function scrollPageUntilTarget(
       direction,
       amount,
       settleMs: delayMs,
+      fitToViewport: options.amount === undefined,
     })
 
     if (await deps.revealTarget(target, delayMs)) {
       return { found: true, attempts: i, lastScroll }
     }
 
-    const hitEdge =
-      !lastScroll.scrolled ||
-      ((direction === 'down' || direction === 'right') && lastScroll.atBottom) ||
-      ((direction === 'up' || direction === 'left') && lastScroll.atTop)
-    if (hitEdge) {
+    const atEdge = direction === 'down' || direction === 'right' ? lastScroll.atBottom : lastScroll.atTop
+    stoppedBy = atEdge ? 'edge' : !lastScroll.scrolled ? 'stalled' : 'limit'
+    if (stoppedBy !== 'limit') {
       stalledCount++
       // Allow one extra settle scroll for infinite-scroll / virtualized feeds fetching the next page
       if (stalledCount >= 2) {
-        return { found: false, attempts: i, lastScroll }
+        return { found: false, attempts: i, lastScroll, stoppedBy }
       }
       await sleep(Math.max(delayMs, 220))
       if (await deps.revealTarget(target, delayMs)) {
@@ -450,7 +469,7 @@ export async function scrollPageUntilTarget(
       stalledCount = 0
     }
   }
-  return { found: false, attempts: maxScrolls, lastScroll }
+  return { found: false, attempts: maxScrolls, lastScroll, stoppedBy }
 }
 
 export async function grantBrowserPermissions(

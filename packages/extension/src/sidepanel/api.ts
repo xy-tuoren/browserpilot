@@ -150,8 +150,8 @@ export async function streamDaemonChat(
   if (!conn?.clientId || req.activeTab?.tabId === undefined ||
       (req.clientId && req.clientId !== conn.clientId)) throw new Error(t.wfTargetMissing)
 
-  // Older daemons must reject diagnosis instead of falling back to an unrestricted chat.
-  const endpoint = req.inspectPageDigest ? 'inspect' : 'chat'
+  // Older daemons must reject scoped requests they cannot verify.
+  const endpoint = req.inspectPageDigest ? 'inspect' : req.replyPageDigest ? 'reply' : 'chat'
   const res = await fetch(`${conn.httpUrl}/api/agent/${endpoint}`, {
     method: 'POST',
     headers: {
@@ -165,6 +165,12 @@ export async function streamDaemonChat(
     throw new Error(t.wfUnknown, { cause: err })
   })
   if (!res.ok || !res.body) {
+    if (req.replyPageDigest && res.status === 409) {
+      throw new Error(lang === 'zh' ? '原网页已变化，回答未发送。' : 'The original page changed. Answer not sent.')
+    }
+    if (req.replyPageDigest && res.status === 404) {
+      throw new Error(lang === 'zh' ? '请先更新本地服务，再发送回答。' : 'Update the local service before answering.')
+    }
     if (req.inspectPageDigest && res.status === 404) {
       throw new Error(lang === 'zh' ? '请先更新本地服务，再使用只读排查。' : 'Update the local service to inspect a page.')
     }

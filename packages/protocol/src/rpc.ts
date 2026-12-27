@@ -1,4 +1,5 @@
-import { NATIVE_CHUNK_MAX_CHARS, NATIVE_MESSAGE_MAX_BYTES } from './constants.js'
+import { isRestrictedUrl, NATIVE_CHUNK_MAX_CHARS, NATIVE_MESSAGE_MAX_BYTES } from './constants.js'
+import type { ExtensionConfig, TabInfo } from './types.js'
 
 /**
  * Bidirectional JSON-RPC message schema between Chrome Extension and Local Daemon / Native Host.
@@ -263,4 +264,16 @@ export function isUrlAllowedByDomainRules(
     return rules.allowedDomains.some((p) => matchesDomainPattern(url, p))
   }
   return true
+}
+
+/** A read-only routing hint. The extension still enforces policy at attach
+ * time and before sending any commands. Never disclose a pending URL. */
+export function tabControlStatus(
+  url: string | undefined, config?: Pick<ExtensionConfig, 'paused' | 'domainRules'> | null, pending = false,
+): NonNullable<TabInfo['controlStatus']> {
+  if (config?.paused) return 'paused'
+  if (pending) return 'navigating'
+  if (!url || isRestrictedUrl(url)) return 'restricted'
+  if (config?.domainRules && /^https?:\/\//i.test(url) && !isUrlAllowedByDomainRules(url, config.domainRules)) return 'blocked'
+  return 'ready'
 }

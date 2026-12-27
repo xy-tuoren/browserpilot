@@ -105,10 +105,10 @@ async function readProgressResponse(response: Response, onApproval: NonNullable<
       while ((end = buffer.indexOf('\n')) >= 0) {
         const event = JSON.parse(buffer.slice(0, end))
         buffer = buffer.slice(end + 1)
-        if (event.status !== 'waiting_for_approval' || !Number.isSafeInteger(event.tabId) ||
+        if (!['waiting_for_approval', 'waiting_for_user'].includes(event.status) || !Number.isSafeInteger(event.tabId) ||
             !Number.isSafeInteger(event.expiresAt) || typeof event.action !== 'string' ||
             !/^[a-z_]{1,48}$/.test(event.action)) throw new Error('Invalid page approval notice')
-        onApproval({ status: 'waiting_for_approval', action: event.action, tabId: event.tabId, expiresAt: event.expiresAt })
+        onApproval({ status: event.status, action: event.action, tabId: event.tabId, expiresAt: event.expiresAt })
       }
       if (done) return JSON.parse(buffer)
     }
@@ -353,7 +353,7 @@ export class DaemonClient {
         : undefined
     const timeoutMs =
       requestedTimeout !== undefined
-        ? Math.max(requestedTimeout + 15_000, 30_000)
+        ? Math.min(2_147_483_647, Math.max(requestedTimeout + 15_000, 30_000))
         : name === 'browser_handoff'
           ? 330_000
           : name === 'browser_exec' || name === 'browser_record' || name === 'browser_batch' || name === 'browser_downloads'
@@ -362,7 +362,15 @@ export class DaemonClient {
     // An old daemon must reject a tracked write instead of silently ignoring its operation ID.
     const tracked = name === 'browser_batch' && (args.operationId !== undefined || args.resumeFrom !== undefined ||
       (args.cancel !== undefined && args.cancel !== false && args.cancel !== 'false'))
-    const route = tracked ? '/api/tool/batch' : '/api/tool'
+    // Older daemons ignore unfamiliar optional arguments. Protect commands
+    // whose meaning would change, including any writes before an exact check.
+    const needsV2 = (name === 'browser_handoff' && args.choices !== undefined) ||
+      (name === 'browser_find' && (args.frame !== undefined || args.includeIframes === false)) ||
+      (name === 'browser_wait' && args.expectedExactText !== undefined) ||
+      (name === 'browser_shortcuts' && args.action === 'save' && Array.isArray(args.steps) &&
+        args.steps.some(step => step?.datePreset !== undefined)) ||
+      (name === 'browser_batch' && Array.isArray(args.steps) && args.steps.some(step => step?.action === 'assert_text_exact'))
+    const route = (needsV2 ? '/api/tool/v2' : '/api/tool') + (tracked ? '/batch' : '')
     const batchAttempt = tracked && Array.isArray(args.steps) ? randomUUID() : undefined
     const send = async (input: Record<string, unknown>, timeout: number, attempt?: string) => {
       // A receipt lookup is a read, never a new execution or approval request.
@@ -382,6 +390,13 @@ export class DaemonClient {
     try {
       return await send(args, timeoutMs, batchAttempt)
     } catch (error) {
+      if (needsV2 && error instanceof DaemonRequestError && (error.status === 403 || error.status === 404)) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: 'The running daemon does not support this request. Finish active tasks, then update BrowserPilot and run "browserpilot daemon restart".' }],
+          structuredContent: { status: 'rejected', reason: 'daemon_update_required', next: 'fix_request' },
+        }
+      }
       if (!options?.signal?.aborted && batchAttempt && error instanceof DaemonRequestError && error.delivery === 'unknown') {
         // A lost response warrants one receipt lookup, never another copy of the steps.
         // A response from another request with this ID cannot confirm our own delivery.
@@ -465,7 +480,8 @@ export class DaemonClient {
     onEvent: (event: AgentStreamEvent) => void,
     signal?: AbortSignal,
   ): Promise<void> {
-    const res = await fetch(`http://${this.config.host}:${this.config.port}/api/agent/chat`, {
+    const endpoint = chatReq.replyPageDigest || chatReq.replyId ? 'reply' : 'chat'
+    const res = await fetch(`http://${this.config.host}:${this.config.port}/api/agent/${endpoint}`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${this.config.token}`,

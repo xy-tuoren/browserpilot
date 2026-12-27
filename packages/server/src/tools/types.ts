@@ -33,6 +33,7 @@ export type AgentReceipt = {
   operationId?: string
   cached?: boolean
   cancelRequested?: boolean
+  choiceIndex?: number
   currentStep?: number
   resumeFrom?: number
   resumedFrom?: number
@@ -54,10 +55,11 @@ export type AgentReceipt = {
   matches?: number
   found?: boolean
   attempts?: number
+  stoppedBy?: 'edge' | 'stalled' | 'limit'
 }
 
 export interface ApprovalNotice {
-  status: 'waiting_for_approval'
+  status: 'waiting_for_approval' | 'waiting_for_user'
   tabId: number
   action: string
   expiresAt: number

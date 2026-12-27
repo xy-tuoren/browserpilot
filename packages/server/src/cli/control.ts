@@ -60,13 +60,14 @@ export async function runBatchCommand(call: CallTool, raw: string | undefined, f
 }
 
 export async function runWaitCommand(call: CallTool, flags: CliFlags): Promise<void> {
-  for (const key of ['expected-text', 'expected-value']) {
+  for (const key of ['expected-text', 'exact-text', 'expected-value']) {
     if (flags[key] !== undefined && typeof flags[key] !== 'string') throw new Error(`Missing value for --${key}`)
   }
   const result = await call('browser_wait', {
     selector: typeof flags.selector === 'string' ? flags.selector : undefined,
     state: typeof flags.state === 'string' ? flags.state : undefined,
     expectedText: flags['expected-text'],
+    expectedExactText: flags['exact-text'],
     expectedValue: flags['expected-value'],
     text: typeof flags.text === 'string' ? flags.text : undefined,
     gone: flags.gone ? true : undefined,
@@ -80,7 +81,8 @@ export async function runWaitCommand(call: CallTool, flags: CliFlags): Promise<v
     ms: typeof flags.ms === 'string' ? Number(flags.ms) : undefined,
     timeoutMs: typeof flags.timeout === 'string' ? Number(flags.timeout) : undefined,
   })
-  const expected = flags['expected-value'] !== undefined ? 'value' : flags['expected-text'] !== undefined ? 'text' : undefined
+  const expected = flags['exact-text'] !== undefined ? 'text_exact' :
+    flags['expected-value'] !== undefined ? 'value' : flags['expected-text'] !== undefined ? 'text' : undefined
   if (expected && !result.isError && result.meta?.assertion !== expected) {
     throw new Error('The browser did not verify this assertion. Update the daemon and try again.')
   }

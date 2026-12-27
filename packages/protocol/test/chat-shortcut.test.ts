@@ -6,6 +6,24 @@ import {
 describe('chat shortcut templates', () => {
   const open = { action: 'navigate', url: 'https://example.com/shop' }
 
+  it('extends only validated templates across a reply without exposing or merging distinct field values', () => {
+    const turn = (value: string) => [{ action: 'fill', target: '#notes', value }, { action: 'assert_value', target: '#notes', value }]
+    const first = makeChatShortcut(turn('private note'), true)!
+    if (!('steps' in first)) throw new Error('Missing initial template')
+    const combined = makeChatShortcut(turn('different note'), true, first.steps)!
+    expect(combined).toMatchObject({ checked: true })
+    expect(JSON.stringify(combined)).not.toMatch(/private note|different note/)
+    if (!('steps' in combined)) throw new Error('Missing combined template')
+    expect(combined.steps.map(s => s.inputName)).toEqual(['notes', 'notes', 'notes2', 'notes2'])
+    expect(first.steps).toHaveLength(2)
+    expect(makeChatShortcut([{ action: 'click', target: '#send' }], true, first.steps)).toMatchObject({ checked: false })
+    expect(makeChatShortcut([], true, first.steps)).toEqual(first)
+    expect(makeChatShortcut([{ action: 'assert_value', target: '#notes', value: 'private note' }], true, first.steps))
+      .toEqual({ issue: 'sensitive' })
+    expect(makeChatShortcut(turn('ok'), true, Array(99).fill(open))).toEqual({ issue: 'unsupported' })
+    expect(makeChatShortcut(turn('ok'), true, [{ action: 'click', target: '[e4]' }])).toEqual({ issue: 'target' })
+  })
+
   it('copies an existing flow for the current site and asks for fixed fields without invalidating existing inputs', () => {
     const steps = [open, { action: 'fill', target: '#notes', value: 'private memo' },
       { action: 'assert_value', target: '#notes', value: 'private memo' },

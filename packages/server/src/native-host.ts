@@ -60,9 +60,11 @@ async function main(): Promise<void> {
     const { host, port, token } = currentCfg
     const wsUrl = `ws://${host}:${port}/extension?transport=native&token=${encodeURIComponent(token)}`
     const socket = new WebSocket(wsUrl)
+    let opened = false
     ws = socket
 
     socket.on('open', () => {
+      opened = true
       // Replay cached hello on reconnect so a restarted daemon registers this browser immediately
       if (lastHello && !pendingOutbound.some((m) => m.type === 'hello')) {
         socket.send(
@@ -93,8 +95,13 @@ async function main(): Promise<void> {
     })
 
     socket.on('close', () => {
-      if (ws === socket) ws = null
-      if (!closing) setTimeout(() => void connectDaemon(true), 1500)
+      if (ws !== socket) return
+      ws = null
+      if (closing) return
+      // The Chrome port can outlive a local daemon restart. Withdraw its old
+      // client ID and credentials while the host re-establishes the bridge.
+      if (opened) writeNative({ type: 'event', event: 'bridge.reconnecting' })
+      setTimeout(() => void connectDaemon(true), 1500)
     })
 
     socket.on('error', () => {

@@ -1,4 +1,5 @@
 import type { TabCDPSession } from '../cdp-client.js'
+import { assertNoPendingUserInput } from '../user-input.js'
 import { sleep } from '../wait.js'
 import type { KeyModifier, MouseButton } from './types.js'
 
@@ -256,16 +257,25 @@ export class PageInputDriver {
     opts: { button?: MouseButton; clickCount?: number; modifiers?: number } = {},
   ): Promise<void> {
     const button = opts.button ?? 'left'
-    this.pressedButtonsMask |= buttonBitmask(button)
-    await this.session.send('Input.dispatchMouseEvent', {
-      type: 'mousePressed',
-      x,
-      y,
-      button,
-      buttons: this.pressedButtonsMask,
-      clickCount: opts.clickCount ?? 1,
-      modifiers: (opts.modifiers ?? 0) | this.activeModifiersMask,
-    })
+    assertNoPendingUserInput(this.session.transport, this.tabId)
+    // The release of a pipelined click can be sent before this promise settles.
+    // Roll back only the button acquired by this press, never the whole mask.
+    const added = buttonBitmask(button) & ~this.pressedButtonsMask
+    this.pressedButtonsMask |= added
+    try {
+      await this.session.send('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x,
+        y,
+        button,
+        buttons: this.pressedButtonsMask,
+        clickCount: opts.clickCount ?? 1,
+        modifiers: (opts.modifiers ?? 0) | this.activeModifiersMask,
+      })
+    } catch (error) {
+      this.pressedButtonsMask &= ~added
+      throw error
+    }
     this.lastMousePos = { x, y }
     void this.session.transport.moveGhostCursor?.(this.tabId, x, y, true).catch(() => {})
   }
@@ -276,6 +286,7 @@ export class PageInputDriver {
     opts: { button?: MouseButton; clickCount?: number; modifiers?: number } = {},
   ): Promise<void> {
     const button = opts.button ?? 'left'
+    assertNoPendingUserInput(this.session.transport, this.tabId)
     this.pressedButtonsMask &= ~buttonBitmask(button)
     await this.session.send('Input.dispatchMouseEvent', {
       type: 'mouseReleased',
@@ -341,9 +352,16 @@ export class PageInputDriver {
     const start = points[0]
     await this.mouseMove(start.x, start.y)
     await this.mouseDown(start.x, start.y, { button })
-    for (let i = 1; i < points.length; i++) {
-      await this.mouseMove(points[i].x, points[i].y, { steps })
-      if (options.delayMs) await sleep(options.delayMs)
+    try {
+      for (let i = 1; i < points.length; i++) {
+        await this.mouseMove(points[i].x, points[i].y, { steps })
+        if (options.delayMs) await sleep(options.delayMs)
+      }
+    } catch (error) {
+      // Cancel a native drag and release outside the document, never at the requested drop target.
+      await this.session.send('Input.cancelDragging').catch(() => {})
+      await this.mouseUp(-1, -1, { button }).catch(() => {})
+      throw error
     }
     const end = points[points.length - 1]
     await this.mouseUp(end.x, end.y, { button })
@@ -353,6 +371,7 @@ export class PageInputDriver {
     combo: string,
     options: { modifiers?: KeyModifier[]; action?: 'press' | 'down' | 'up'; repeat?: number } = {},
   ): Promise<void> {
+    assertNoPendingUserInput(this.session.transport, this.tabId)
     const action = options.action ?? 'press'
     const repeat = Math.max(1, Math.min(50, options.repeat ?? 1))
 
@@ -362,9 +381,15 @@ export class PageInputDriver {
         def.key === 'Alt' || def.key === 'Control' || def.key === 'Meta' || def.key === 'Shift'
           ? modifierBitmask([def.key])
           : 0
-      this.activeModifiersMask |= keyMod
+      const added = keyMod & ~this.activeModifiersMask
+      this.activeModifiersMask |= added
       const mask = modifierBitmask(options.modifiers) | this.activeModifiersMask
-      await this.keyDown(def.key, mask)
+      try {
+        await this.keyDown(def.key, mask)
+      } catch (error) {
+        this.activeModifiersMask &= ~added
+        throw error
+      }
       return
     }
     if (action === 'up') {
@@ -380,6 +405,9 @@ export class PageInputDriver {
     }
 
     const { mods, keyPart } = parseKeyCombo(combo, options.modifiers)
+    for (const mod of ['Alt', 'Control', 'Meta', 'Shift'] as const) {
+      if ((this.activeModifiersMask & modifierBitmask([mod])) && !mods.includes(mod)) mods.push(mod)
+    }
     const def = resolveKeyDef(keyPart, mods.includes('Shift'))
     const effectiveMods: KeyModifier[] =
       def.shifted && !mods.includes('Shift') ? [...mods, 'Shift'] : mods
@@ -387,34 +415,47 @@ export class PageInputDriver {
     const commands = resolveEditingCommands(def.key, effectiveMods)
     const hasAccel = effectiveMods.includes('Meta') || effectiveMods.includes('Control')
 
-    const activeMods: KeyModifier[] = []
-    for (const m of effectiveMods) {
-      activeMods.push(m)
-      await this.keyDown(m, modifierBitmask(activeMods))
+    // Only unwind modifiers acquired by this shortcut. A failed release
+    // should neither mask the first error nor leave the remaining keys held.
+    const acquired: KeyModifier[] = []
+    let failure: { error: unknown } | undefined
+    try {
+      for (const m of new Set(effectiveMods)) {
+        if (this.activeModifiersMask & modifierBitmask([m])) continue
+        await this.keyDown(m, this.activeModifiersMask | modifierBitmask([...acquired, m]))
+        acquired.push(m)
+      }
+      for (let r = 0; r < repeat; r++) {
+        await this.session.send('Input.dispatchKeyEvent', {
+          type: def.text && !hasAccel ? 'keyDown' : 'rawKeyDown',
+          key: def.key,
+          code: def.code,
+          windowsVirtualKeyCode: def.keyCode,
+          text: hasAccel ? undefined : def.text,
+          unmodifiedText: def.unmodifiedText ?? def.text,
+          modifiers: mask,
+          ...(commands.length ? { commands } : {}),
+        })
+        await this.session.send('Input.dispatchKeyEvent', {
+          type: 'keyUp',
+          key: def.key,
+          code: def.code,
+          windowsVirtualKeyCode: def.keyCode,
+          modifiers: mask,
+        })
+      }
+    } catch (error) {
+      failure = { error }
     }
-    for (let r = 0; r < repeat; r++) {
-      await this.session.send('Input.dispatchKeyEvent', {
-        type: def.text && !hasAccel ? 'keyDown' : 'rawKeyDown',
-        key: def.key,
-        code: def.code,
-        windowsVirtualKeyCode: def.keyCode,
-        text: hasAccel ? undefined : def.text,
-        unmodifiedText: def.unmodifiedText ?? def.text,
-        modifiers: mask,
-        ...(commands.length ? { commands } : {}),
-      })
-      await this.session.send('Input.dispatchKeyEvent', {
-        type: 'keyUp',
-        key: def.key,
-        code: def.code,
-        windowsVirtualKeyCode: def.keyCode,
-        modifiers: mask,
-      })
+    while (acquired.length) {
+      const m = acquired.pop()!
+      try {
+        await this.keyUp(m, this.activeModifiersMask | modifierBitmask(acquired))
+      } catch (error) {
+        failure ??= { error }
+      }
     }
-    for (let i = effectiveMods.length - 1; i >= 0; i--) {
-      activeMods.pop()
-      await this.keyUp(effectiveMods[i], modifierBitmask(activeMods))
-    }
+    if (failure) throw failure.error
   }
 
   async keyDown(keyName: string, modifiers = 0): Promise<void> {
@@ -478,17 +519,24 @@ export class PageInputDriver {
       touchPoints: [{ x: Math.round(from.x), y: Math.round(from.y), radiusX: 4, radiusY: 4, force: 1, id: 1 }],
       modifiers: this.activeModifiersMask,
     })
-    for (let i = 1; i <= steps; i++) {
-      const t = i / steps
-      const eased = 1 - Math.pow(1 - t, 2)
-      const cx = from.x + (to.x - from.x) * eased
-      const cy = from.y + (to.y - from.y) * eased
-      await sleep(stepDelay)
+    try {
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps
+        const eased = 1 - Math.pow(1 - t, 2)
+        const cx = from.x + (to.x - from.x) * eased
+        const cy = from.y + (to.y - from.y) * eased
+        await sleep(stepDelay)
+        await this.session.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x: Math.round(cx), y: Math.round(cy), radiusX: 4, radiusY: 4, force: 1, id: 1 }],
+          modifiers: this.activeModifiersMask,
+        })
+      }
+    } catch (error) {
       await this.session.send('Input.dispatchTouchEvent', {
-        type: 'touchMove',
-        touchPoints: [{ x: Math.round(cx), y: Math.round(cy), radiusX: 4, radiusY: 4, force: 1, id: 1 }],
-        modifiers: this.activeModifiersMask,
-      })
+        type: 'touchCancel', touchPoints: [], modifiers: this.activeModifiersMask,
+      }).catch(() => {})
+      throw error
     }
     await this.session.send('Input.dispatchTouchEvent', {
       type: 'touchEnd',

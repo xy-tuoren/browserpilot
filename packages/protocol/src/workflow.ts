@@ -1,4 +1,5 @@
 import type { ResolvedBrowserTarget } from './types.js'
+import type { ShortcutDatePreset } from './shortcut-dates.js'
 
 export const WORKFLOW_VERSION = 1
 
@@ -16,7 +17,7 @@ export interface DemoSession extends ResolvedBrowserTarget {
 
 export const BATCH_ACTIONS = [
   'navigate', 'click', 'dblclick', 'check', 'uncheck', 'fill', 'type', 'press_key',
-  'select_option', 'hover', 'scroll', 'wait', 'assert_visible', 'assert_text', 'assert_value',
+  'select_option', 'hover', 'scroll', 'wait', 'assert_visible', 'assert_text', 'assert_text_exact', 'assert_value',
 ] as const
 
 const WORKFLOW_ACTIONS = [...BATCH_ACTIONS, 'goto', 'drag', 'tap', 'swipe'] as const
@@ -28,13 +29,21 @@ export function isShortcutAction(value: unknown): value is ShortcutAction {
   return value === 'script' || WORKFLOW_ACTIONS.some((action) => value === action)
 }
 export function isWorkflowAssertion(action: unknown): boolean {
-  return action === 'assert_text' || action === 'assert_value' || action === 'assert_visible'
+  return action === 'assert_text' || action === 'assert_text_exact' || action === 'assert_value' || action === 'assert_visible'
+}
+
+/** Keep exact and substring checks distinct in capture, activity and receipts. */
+export function waitAssertion(args: Record<string, unknown>) {
+  if (args.expectedExactText !== undefined) return 'assert_text_exact'
+  if (args.expectedText !== undefined) return 'assert_text'
+  if (args.expectedValue !== undefined) return 'assert_value'
+  return undefined
 }
 export type ShortcutControl = 'pause' | 'resume' | 'next' | 'stop'
 export type ShortcutProgress = 'running' | 'pausing' | 'paused' | 'stopping'
 export type ShortcutFailure =
   | 'assertion' | 'timeout' | 'target' | 'blocked' | 'invalid' | 'changed' | 'step'
-  | 'readonly' | 'disabled' | 'occluded' | 'unstable' | 'not-interactive'
+  | 'readonly' | 'disabled' | 'occluded' | 'unstable' | 'not-interactive' | 'frame_transform'
 /** Text samples are optional. Form values never cross this boundary. */
 export type AssertionDiagnostic =
   | { kind: 'text' | 'value' | 'visible'; problem: 'not-visible' | 'unreadable' }
@@ -62,6 +71,8 @@ export interface ReplayFlowStep {
   action: string
   /** Unbound saved input. Only the shortcut runner may substitute a value. */
   inputName?: string
+  /** Local calendar rule shared by this named input and its checks. Shortcut templates only. */
+  datePreset?: ShortcutDatePreset
   /** Captured actions must not write to a different site. */
   expectedOrigin?: string
   url?: string
@@ -117,7 +128,9 @@ export function validateWorkflowSteps(input: unknown): Array<ReplayFlowStep & { 
     const requireField = (condition: boolean, field: string) => {
       if (!condition) throw new Error(`${label} (${action}): missing or invalid "${field}"`)
     }
-    if (raw.inputName !== undefined) throw new Error(`${label}: provide shortcut inputs before running this workflow.`)
+    if (raw.inputName !== undefined || raw.datePreset !== undefined) {
+      throw new Error(`${label}: provide shortcut inputs before running this workflow.`)
+    }
     if (raw.expectedOrigin !== undefined) {
       requireField(nonempty(raw.expectedOrigin) && /^https?:\/\//.test(raw.expectedOrigin) &&
         new URL(raw.expectedOrigin).origin === raw.expectedOrigin, 'expectedOrigin')
@@ -166,8 +179,8 @@ export function validateWorkflowSteps(input: unknown): Array<ReplayFlowStep & { 
         const selector = raw.selector ?? raw.target
         const conditions = [raw.ms, selector, raw.url, raw.text, raw.fn].filter((v) => v !== undefined)
         if (conditions.length > 1) throw new Error(`${label} (wait): use a separate step for each condition.`)
-        if (raw.expectedText !== undefined || raw.expectedValue !== undefined) {
-          throw new Error(`${label} (wait): use assert_text or assert_value with a target and value.`)
+        if (waitAssertion(raw)) {
+          throw new Error(`${label} (wait): use assert_text, assert_text_exact or assert_value with a target and value.`)
         }
         if (raw.state !== undefined) {
           requireField(nonempty(selector), 'selector')
@@ -182,9 +195,10 @@ export function validateWorkflowSteps(input: unknown): Array<ReplayFlowStep & { 
       case 'assert_visible':
       case 'assert_value':
       case 'assert_text':
+      case 'assert_text_exact':
         requireField(nonempty(raw.target ?? raw.selector), 'target')
         if (action === 'assert_value') requireField(scalar(raw.value), 'value')
-        if (action === 'assert_text') requireField(nonempty(raw.value ?? raw.text), 'value')
+        if (action === 'assert_text' || action === 'assert_text_exact') requireField(nonempty(raw.value ?? raw.text), 'value')
         break
       default:
         requireField(nonempty(raw.target), 'target')
@@ -197,14 +211,16 @@ export function validateWorkflowSteps(input: unknown): Array<ReplayFlowStep & { 
   })
 }
 
-export function parseWorkflowPayload(rawJson: string): ReplayFlowFile {
+export function parseWorkflowPayload(
+  rawJson: string, validate: (steps: ReplayFlowStep[]) => ReplayFlowStep[] = validateWorkflowSteps,
+): ReplayFlowFile {
   const input: unknown = JSON.parse(rawJson)
-  if (Array.isArray(input)) return { steps: validateWorkflowSteps(input) }
+  if (Array.isArray(input)) return { steps: validate(input) }
   if (!isObject(input) || !Array.isArray(input.steps)) {
     throw new Error('Workflow JSON must be an array of steps or an object containing a "steps" array.')
   }
   if (input.version !== undefined && input.version !== WORKFLOW_VERSION) {
     throw new Error(`Unsupported workflow version "${String(input.version)}". Expected version ${WORKFLOW_VERSION}.`)
   }
-  return { ...input, steps: validateWorkflowSteps(input.steps) }
+  return { ...input, steps: validate(input.steps) }
 }

@@ -23,6 +23,7 @@ import {
 } from '@browserpilot/protocol'
 import { AgentRunner } from './agent/index.js'
 import { openInspection } from './agent/inspection.js'
+import { AgentReplies } from './agent/replies.js'
 import { loadOrCreateDaemonConfig, writeDaemonRuntimeInfo, type DaemonConfigFile } from './config.js'
 import { handleExtendedDaemonRoutes } from './daemon-routes.js'
 import { DemoSessions } from './demo-sessions.js'
@@ -75,6 +76,7 @@ export class BrowserPilotDaemon {
   private maxBodyBytes = DEFAULT_MAX_HTTP_BODY_BYTES
   private scheduler: DaemonScheduler | null = null
   private agentRunner: AgentRunner | null = null
+  private replies = new AgentReplies()
   private shortcutRuns = new Map<string, ShortcutRun>()
   private demos = new DemoSessions()
   private mcpHandler: MountedMcpHttpHandler | null = null
@@ -468,7 +470,7 @@ export class BrowserPilotDaemon {
     throw new Error(`Browser client "${selector}" not found. Connected: ${available || 'none'}`)
   }
 
-  private async resolveExecutionTarget({ clientId, tabId, sessionId }: BrowserTarget): Promise<ResolvedBrowserTarget> {
+  private checkedBackend({ clientId, tabId, sessionId }: BrowserTarget) {
     if (clientId !== undefined && (typeof clientId !== 'string' || !clientId.trim())) {
       throw new HttpRequestError(400, 'Invalid browser selector')
     }
@@ -476,7 +478,11 @@ export class BrowserPilotDaemon {
       throw new HttpRequestError(400, 'Invalid tabId')
     }
     if (sessionId !== undefined && typeof sessionId !== 'string') throw new HttpRequestError(400, 'Invalid sessionId')
-    const backend = this.resolveBackend(clientId)
+    return this.resolveBackend(clientId)
+  }
+
+  private async resolveExecutionTarget({ clientId, tabId, sessionId }: BrowserTarget): Promise<ResolvedBrowserTarget> {
+    const backend = this.checkedBackend({ clientId, tabId, sessionId })
     const tab = await backend.manager.resolveActiveTab({ tabId, sessionId, requireUnambiguous: true })
     return { clientId: backend.info.clientId, tabId: tab.tabId, sessionId }
   }
@@ -636,7 +642,7 @@ export class BrowserPilotDaemon {
       if (method === 'GET' && url.pathname === '/api/health') {
         return this.sendJson(res, 200, { ok: true, version: BROWSERPILOT_VERSION })
       }
-      if (method !== 'POST' || url.pathname !== '/api/tool') {
+      if (method !== 'POST' || (url.pathname !== '/api/tool' && url.pathname !== '/api/tool/v2')) {
         return this.sendJson(res, 403, { error: 'Only page inspection is available during diagnosis.' })
       }
     }
@@ -647,9 +653,10 @@ export class BrowserPilotDaemon {
       this.sendJson(res, 401, { error: 'Unauthorized' })
       return
     }
+    const toolRequest = method === 'POST' && ['/api/tool', '/api/tool/batch', '/api/tool/v2', '/api/tool/v2/batch'].includes(url.pathname)
     if (browserOnly && !(
       url.pathname === '/mcp' ||
-      (method === 'POST' && (url.pathname === '/api/tool' || url.pathname === '/api/tool/batch')) ||
+      toolRequest ||
       (method === 'GET' && url.pathname === '/api/health')
     )) {
       this.sendJson(res, 403, { error: 'This endpoint requires Allow Local Tools; browser-only credentials are limited to browser tools.' })
@@ -747,11 +754,11 @@ export class BrowserPilotDaemon {
         return
       }
 
-      if (method === 'POST' && (url.pathname === '/api/tool' || url.pathname === '/api/tool/batch')) {
+      if (toolRequest) {
         const body = await this.readJsonBody(req)
         const ctx = this.createToolContext(browserOnly ? 'browser-only' : 'full', undefined,
           typeof body.captureId === 'string' ? body.captureId : undefined)
-        if (url.pathname === '/api/tool/batch') {
+        if (url.pathname === '/api/tool/batch' || url.pathname === '/api/tool/v2/batch') {
           if (body.name !== 'browser_batch') throw new HttpRequestError(400, 'Expected a browser_batch request.')
           if (typeof (body.args as { operationId?: unknown })?.operationId !== 'string') {
             this.sendJson(res, 200, {
@@ -844,9 +851,14 @@ export class BrowserPilotDaemon {
       if (this.agentRunner) {
         const handled = await handleExtendedDaemonRoutes(req, res, method, url, {
           agentRunner: this.agentRunner,
+          replies: this.replies,
           shortcutRuns: this.shortcutRuns,
           demos: this.demos,
-          resolveExecutionTarget: (target) => this.resolveExecutionTarget(target),
+          previewChatTarget: async target => {
+            const backend = this.checkedBackend(target)
+            const tab = await backend.manager.previewTab(target.tabId)
+            return { clientId: backend.info.clientId, tabId: tab.tabId, url: tab.url }
+          },
           createToolContext: () => this.createToolContext(),
           endTurn: (options) => this.endTurn(options),
           readJsonBody: (r) => this.readJsonBody(r),
@@ -885,6 +897,7 @@ export class BrowserPilotDaemon {
 
   async stop(): Promise<void> {
     this.demos.close()
+    this.replies.clear()
     for (const run of this.shortcutRuns.values()) run.abandon()
     this.scheduler?.stop()
     this.scheduler = null

@@ -196,6 +196,21 @@ describe('snapshot frame routing', () => {
     expect(send.mock.calls.filter(([method, , route]) => method === 'DOMSnapshot.captureSnapshot' && route?.sessionId === 'oopif-a')).toHaveLength(1)
   })
 
+  it('applies viewport filtering to a targeted frame and its ref without querying unrelated processes', async () => {
+    const { session, engine, send } = fixture({ hiddenOuter: true })
+    const all = await engine.capture(session, { frame: 'leaf' })
+    const leaf = Object.values(all.refs)[0]
+    expect(leaf.name).toBe('Leaf action')
+    const viewport = await engine.capture(session, { frame: 'leaf', viewportOnly: true })
+    expect(viewport.totalRefs).toBe(0)
+    expect(viewport.text).toContain('viewport')
+    expect(viewport.text).not.toContain('Leaf action')
+    const scoped = await engine.capture(session, { scope: leaf.ref, viewportOnly: true })
+    expect(scoped.totalRefs).toBe(0)
+    expect(send.mock.calls.some(([, , route]) => route?.sessionId === 'oopif-b')).toBe(false)
+    expect(engine.getRef(session.tabId, leaf.ref)).toEqual(leaf)
+  })
+
   it('does not discover or include iframe documents when includeIframes is false', async () => {
     const { session, engine } = fixture()
     const result = await engine.capture(session, { includeIframes: false })

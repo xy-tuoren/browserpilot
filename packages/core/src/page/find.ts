@@ -1,6 +1,9 @@
 import type { BoundingBox } from '@browserpilot/protocol'
 import { STABLE_LOCATOR_FUNCTION } from '../locator.js'
-import { getIframeOffset, type ActionabilityDeps } from './actionability.js'
+import type { ResolvedFrameContext } from '../cdp-client.js'
+import type { ActionabilityDeps } from './frame-geometry.js'
+import { obliqueEdges, projectBox } from './frame-transform.js'
+import { CLIP_ANCESTORS, frameViewports, type FrameViewport } from './frame-viewport.js'
 
 export interface FindElementMatch {
   ref: string
@@ -13,15 +16,18 @@ export interface FindElementMatch {
   inViewport: boolean
   box: BoundingBox
   recommendedLocator: string
+  frameId?: string
   frameUrl?: string
 }
 
 export interface FindElementsOptions {
+  /** Search one document by frameId, name, URL or a unique iframe selector chain. */
+  frame?: string
   /** Maximum number of ranked matches to return (default 8, max 25) */
   limit?: number
   /** Restrict search to elements currently intersecting the visible viewport (default false) */
   viewportOnly?: boolean
-  /** Include cross-origin OOPIF child frames (default true) */
+  /** Include all child documents in unscoped searches (default true). */
   includeIframes?: boolean
 }
 
@@ -34,8 +40,6 @@ interface RawCandidate {
   rawScore: number
   inViewport: boolean
   box: BoundingBox
-  offsetX: number
-  offsetY: number
   recommendedLocator: string
 }
 
@@ -142,6 +146,7 @@ function buildInPageFindScript(
   queryInfo: ReturnType<typeof expandQueryTokens>,
   limit: number,
   viewportOnly: boolean,
+  viewport?: FrameViewport,
 ): string {
   return `(() => {
     const qNorm = ${JSON.stringify(queryInfo.normalized)};
@@ -151,7 +156,12 @@ function buildInPageFindScript(
     const prefTags = new Set(${JSON.stringify(queryInfo.preferredTags)});
     const viewportOnly = ${JSON.stringify(viewportOnly)};
     const limit = ${limit};
+    const clip = ${JSON.stringify(viewport?.clip ?? null)};
+    const edges = ${JSON.stringify(viewport ? obliqueEdges(viewport.points) : [])};
+    const left = Math.max(0, clip?.left ?? 0), topEdge = Math.max(0, clip?.top ?? 0);
+    const right = Math.min(innerWidth, clip?.right ?? innerWidth), bottom = Math.min(innerHeight, clip?.bottom ?? innerHeight);
     const stableLocatorFn = ${STABLE_LOCATOR_FUNCTION};
+    ${CLIP_ANCESTORS}
 
     const INTERACTIVE_SEL = [
       'a[href]', 'button', 'input:not([type="hidden"])', 'textarea', 'select', 'summary',
@@ -223,27 +233,11 @@ function buildInPageFindScript(
       return ((heading?.textContent || '') + ' ' + aria).replace(/\\s+/g, ' ').trim().slice(0, 120);
     }
 
-    function getFrameOffset(doc) {
-      let ox = 0, oy = 0;
-      let win = doc.defaultView;
-      while (win && win !== win.parent) {
-        try {
-          const fe = win.frameElement;
-          if (!fe) break;
-          const fr = fe.getBoundingClientRect();
-          ox += fr.left;
-          oy += fr.top;
-          win = win.parent;
-        } catch { break; }
-      }
-      return { ox, oy };
-    }
-
     const candidates = [];
     const seen = new Set();
     const rootsVisited = [];
 
-    function scoreElement(el, doc, win, vw, vh, ox, oy, isPointerFallback) {
+    function scoreElement(el, doc, win, isPointerFallback) {
       if (seen.has(el)) return;
       seen.add(el);
       if (el.disabled === true || el.getAttribute?.('aria-disabled') === 'true') return;
@@ -259,7 +253,7 @@ function buildInPageFindScript(
       }
       if (!rect || rect.width < 2 || rect.height < 2) return;
 
-      const inViewport = rect.bottom >= -40 && rect.top <= vh + 40 && rect.right >= -40 && rect.left <= vw + 40;
+      let inViewport = right > left && bottom > topEdge && rect.bottom > topEdge && rect.top < bottom && rect.right > left && rect.left < right;
       if (viewportOnly && !inViewport) return;
 
       const role = isPointerFallback ? 'button' : getAccessibleRole(el);
@@ -335,6 +329,20 @@ function buildInPageFindScript(
       }
 
       if (score <= 0) return;
+      if (el.checkVisibility?.({checkOpacity: true, checkVisibilityCSS: true}) === false) return;
+      if (inViewport) {
+        const visible = {
+          left: Math.max(left, rect.left), right: Math.min(right, rect.right),
+          top: Math.max(topEdge, rect.top), bottom: Math.min(bottom, rect.bottom),
+        };
+        clipAncestors(el, visible);
+        inViewport = visible.right > visible.left && visible.bottom > visible.top && edges.every(e => {
+          const low = e.x * (e.x >= 0 ? visible.left : visible.right) + e.y * (e.y >= 0 ? visible.top : visible.bottom);
+          const high = e.x * (e.x >= 0 ? visible.right : visible.left) + e.y * (e.y >= 0 ? visible.bottom : visible.top);
+          return low < e.max && high > e.min;
+        });
+        if (viewportOnly && !inViewport) return;
+      }
 
       // 4. Role / tag intent alignment boost
       if (prefRoles.has(role)) score += 26;
@@ -359,14 +367,7 @@ function buildInPageFindScript(
           placeholder,
           rawScore: score,
           inViewport,
-          box: {
-            x: Math.round(rect.left + ox),
-            y: Math.round(rect.top + oy),
-            width: Math.round(rect.width),
-            height: Math.round(rect.height),
-          },
-          offsetX: ox,
-          offsetY: oy,
+          box: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
           recommendedLocator: '',
         },
       });
@@ -374,28 +375,20 @@ function buildInPageFindScript(
 
     function collect(root, doc) {
       const win = doc.defaultView || window;
-      const vw = win.innerWidth || doc.documentElement.clientWidth || 1280;
-      const vh = win.innerHeight || doc.documentElement.clientHeight || 720;
-      const { ox, oy } = getFrameOffset(doc);
-      rootsVisited.push({ root, doc, win, vw, vh, ox, oy });
+      rootsVisited.push({ root, doc, win });
 
       let nodes = [];
       try { nodes = Array.from(root.querySelectorAll(INTERACTIVE_SEL)); } catch {}
       for (const el of nodes) {
-        scoreElement(el, doc, win, vw, vh, ox, oy, false);
+        scoreElement(el, doc, win, false);
       }
 
-      // Traverse open Shadow DOM & same-origin iframes via TreeWalker (avoids 10k static NodeList allocation)
+      // Child documents are searched separately in their own execution context.
       if (typeof doc.createTreeWalker === 'function') {
         const walker = doc.createTreeWalker(root, 1 /* NodeFilter.SHOW_ELEMENT */);
         let el = walker.nextNode();
         while (el) {
           if (el.shadowRoot) collect(el.shadowRoot, doc);
-          if (el.tagName === 'IFRAME') {
-            try {
-              if (el.contentDocument) collect(el.contentDocument, el.contentDocument);
-            } catch {}
-          }
           el = walker.nextNode();
         }
       } else {
@@ -403,11 +396,6 @@ function buildInPageFindScript(
         try { all = Array.from(root.querySelectorAll('*')); } catch {}
         for (const el of all) {
           if (el.shadowRoot) collect(el.shadowRoot, doc);
-          if (el.tagName === 'IFRAME') {
-            try {
-              if (el.contentDocument) collect(el.contentDocument, el.contentDocument);
-            } catch {}
-          }
         }
       }
     }
@@ -418,7 +406,7 @@ function buildInPageFindScript(
     // when semantic elements produced no exact/strong match (keeps fast path O(interactive) on big DOMs)
     const bestSoFar = candidates.reduce((m, c) => (c.meta.rawScore > m ? c.meta.rawScore : m), 0);
     if (bestSoFar < 110 && expanded.length > 0) {
-      for (const { root, doc, win, vw, vh, ox, oy } of rootsVisited) {
+      for (const { root, doc, win } of rootsVisited) {
         let fallbacks = [];
         try { fallbacks = Array.from(root.querySelectorAll('div, span, li')); } catch {}
         let checked = 0;
@@ -429,7 +417,7 @@ function buildInPageFindScript(
           if (!tc || tc.length > 80) continue;
           const low = tc.toLowerCase();
           if (!expanded.some((t) => low.includes(t))) continue;
-          scoreElement(el, doc, win, vw, vh, ox, oy, true);
+          scoreElement(el, doc, win, true);
           if (++checked >= 80) break;
         }
       }
@@ -452,25 +440,21 @@ async function runFindInTarget(
   queryInfo: ReturnType<typeof expandQueryTokens>,
   limit: number,
   viewportOnly: boolean,
-  childSession?: { sessionId: string; url: string; targetId: string },
+  document?: ResolvedFrameContext,
+  viewport?: FrameViewport,
 ): Promise<Array<FindElementMatch & { _rawScore: number }>> {
-  const sessionId = childSession?.sessionId
+  const sessionId = document?.sessionId
   const checkDocument = deps.snapshotEngine.observeDocument(deps.session.tabId)
-  const evalRes = await deps.session
-    .send<{ result?: { objectId?: string } }>(
-      'Runtime.evaluate',
-      {
-        expression: buildInPageFindScript(queryInfo, limit, viewportOnly),
-        returnByValue: false,
-      },
-      { sessionId },
-    )
-    .catch(() => null)
-
-  const rootObjId = evalRes?.result?.objectId
-  if (!rootObjId) return []
-
+  const objectGroup = 'browserpilot-find-' + crypto.randomUUID()
   try {
+    const evalRes = await deps.session.send<{ result?: { objectId?: string }; exceptionDetails?: unknown }>(
+      'Runtime.evaluate', {
+        expression: buildInPageFindScript(queryInfo, limit, viewportOnly, viewport),
+        returnByValue: false, objectGroup, contextId: document?.contextId,
+      }, { sessionId },
+    )
+    const rootObjId = evalRes.result?.objectId
+    if (evalRes.exceptionDetails || !rootObjId) throw new Error('Could not search the selected document. Inspect the page and retry.')
     const props = await deps.session.send<{
       result?: Array<{ name: string; value?: { objectId?: string } }>
     }>('Runtime.getProperties', { objectId: rootObjId, ownProperties: true }, { sessionId })
@@ -495,10 +479,6 @@ async function runFindInTarget(
     const metas = metasRes.result?.value ?? []
     if (!metas.length) return []
 
-    const frameOffset = childSession
-      ? await getIframeOffset(deps, childSession.targetId, childSession.sessionId).catch(() => ({ x: 0, y: 0 }))
-      : { x: 0, y: 0 }
-
     const elByIndex = new Map<number, string>()
     for (const p of elPropsRes.result ?? []) {
       const idx = Number(p.name)
@@ -521,14 +501,15 @@ async function runFindInTarget(
         checkDocument()
         const ref = deps.snapshotEngine.registerRef(deps.session.tabId, {
           backendDOMNodeId: backendNodeId,
-          frameId: childSession?.targetId,
+          frameId: document?.frameId,
           sessionId,
           role: m.role,
           name: m.name,
           tag: m.tag,
         })
 
-        out.push({
+        const box = viewport ? projectBox(viewport, m.box) : m.box
+        out[idx] = {
           ref,
           role: m.role,
           tag: m.tag,
@@ -538,21 +519,20 @@ async function runFindInTarget(
           score: 0,
           inViewport: m.inViewport,
           box: {
-            x: Math.round(m.box.x + frameOffset.x),
-            y: Math.round(m.box.y + frameOffset.y),
-            width: m.box.width,
-            height: m.box.height,
+            x: Math.round(box.x), y: Math.round(box.y),
+            width: Math.round(box.width), height: Math.round(box.height),
           },
           recommendedLocator: m.recommendedLocator,
-          ...(childSession?.url ? { frameUrl: childSession.url } : {}),
+          ...(viewport && { frameUrl: document?.url, frameId: document?.frameId }),
           _rawScore: m.rawScore,
-        })
+        }
       }),
     )
 
-    return out
+    return out.filter(Boolean)
   } finally {
-    void deps.session.send('Runtime.releaseObject', { objectId: rootObjId }, { sessionId }).catch(() => {})
+    // The group includes nested array handles and nodes obtained via getProperties.
+    void deps.session.send('Runtime.releaseObjectGroup', { objectGroup }, { sessionId }).catch(() => {})
   }
 }
 
@@ -575,10 +555,27 @@ export async function findElementsByQuery(
   const queryInfo = expandQueryTokens(trimmed)
 
   const checkDocument = deps.snapshotEngine.observeDocument(deps.session.tabId)
-  const childSessions = options.includeIframes !== false ? deps.session.getChildSessions() : []
+  const frames = options.frame || options.includeIframes !== false ? await deps.session.listFrames() : []
+  const geometry = frameViewports(deps.session, frames)
+  const selected = options.frame ? await deps.session.resolveFrame(options.frame, { frames, strict: true }) : undefined
+  if (options.frame !== undefined && !selected) throw new Error('Search frame not found. List frames and select a live document.')
+  const children = frames.filter(f => f.parentId && (!selected || selected.frameId === f.frameId))
   const allGroups = await Promise.all([
-    runFindInTarget(deps, queryInfo, limit, viewportOnly),
-    ...childSessions.map((c) => runFindInTarget(deps, queryInfo, Math.min(limit, 5), viewportOnly, c)),
+    ...(!selected || !children.length ? [runFindInTarget(deps, queryInfo, limit, viewportOnly, selected ?? undefined)] : []),
+    ...children.map(async frame => {
+      try {
+        const [context, viewport] = await Promise.all([
+          selected ?? deps.session.resolveFrameContext(frame), geometry(frame),
+        ])
+        const { left, top, right, bottom } = viewport.clip
+        if (viewportOnly && (right <= left || bottom <= top)) return []
+        return await runFindInTarget(deps, queryInfo, limit, viewportOnly, context, viewport)
+      } catch (error) {
+        // A detached sibling must not hide a successful search of the remaining documents.
+        if (selected) throw error
+        return []
+      }
+    }),
   ])
 
   checkDocument()

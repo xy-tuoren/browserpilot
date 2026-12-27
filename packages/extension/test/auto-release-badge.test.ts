@@ -58,6 +58,11 @@ describe('dynamic toolbar tooltip and automatic tab release', () => {
     expect(setTitle).toHaveBeenLastCalledWith({ title: 'BrowserPilot — 未连接本地服务' })
 
     bgState.transportMode = 'native'
+    bgState.bridgeReady = false
+    updateBadge()
+    expect(setBadgeText).toHaveBeenLastCalledWith({ text: '' })
+    expect(setTitle).toHaveBeenLastCalledWith({ title: 'BrowserPilot — 正在连接本地服务' })
+    bgState.bridgeReady = true
     updateBadge()
     expect(setBadgeText).toHaveBeenLastCalledWith({ text: 'ON' })
     expect(setTitle).toHaveBeenLastCalledWith({ title: 'BrowserPilot — 已连接（空闲待命）' })

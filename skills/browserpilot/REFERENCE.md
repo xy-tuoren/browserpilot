@@ -29,6 +29,7 @@ Works across `click`, `check`, `fill`, `type`, `hover`, `scroll`, `select_option
 - **ARIA role**: `role=button[name="Save"]`, `role=button[name="Save"][exact=true]`, `role=textbox[name="Email"]`
 - **Semantic attributes**: `label=Email address`, `placeholder=Search`, `testid=submit-cta`, `alt=Logo`, `title=Close`
 - **Text & XPath**: `text=Continue`, `text="Exact Label"`, `text=/^Sign (in|up)$/i`, `xpath=//button[@data-action="buy"]`
+- **Virtual rows**: Search with `scroll --target <list> --until 'role=button[name="Pin item"]'` or `--until 'text=item'`. Quoted text includes child labels such as row numbers. Omit `--amount` to keep successive viewports overlapping. After a miss, observe before continuing. `stoppedBy` distinguishes the attempt limit, an edge and a stalled container.
 - **Filters & indices**: `>> has-text="Pro"`, `>> has=.badge`, `>> visible=true|false`, `>> first`, `>> last`, `>> nth=1` / `>> nth=-1`
 - **Cross-iframe piercing**: `iframe#checkout >> role=button[name="Pay"]` (works for both same-origin and cross-origin OOPIF iframes)
 - **User-pinned element**: `pinned` (element pinned via right-click context menu in Chrome)
@@ -47,6 +48,7 @@ browserpilot clients [--json]
 browserpilot skill [--path | --raw | --reference]
 browserpilot status [--json]
 browserpilot ask "<prompt>" [--permission-mode browser-only|ask|auto] [--json]
+browserpilot ask --reply <replyId> "<answer>" [--permission-mode browser-only|ask|auto] [--json]
 browserpilot daemon start | stop | restart | status
 browserpilot browser start [--headless] [--cdp-port 9222]
 browserpilot connect-cdp http://127.0.0.1:9222
@@ -69,6 +71,7 @@ browserpilot back | forward | reload [--ignore-cache] [--tab <id>]
 browserpilot close [<tabId>] [--tab <id>]
 
 # Perception, locators & screenshots
+browserpilot find "<query>" [--frame "<id|name|url|selector>" | --main-only] [--limit <N>] [--viewport] [--tab <id>] [--json]
 browserpilot snapshot [--json] [--tab <id>] [--search "<regex>"] [--scope "<css|ref>"] [--frame "<frame>"] [--full]
 browserpilot markdown [--search "<regex>"] [--full] [--tab <id>]
 browserpilot html [--selector "<css>"] [--search "<regex>"] [--full] [--tab <id>]
@@ -92,8 +95,8 @@ browserpilot dialog <accept|dismiss> [--prompt <text>] [--auto] [--tab <id>]
 browserpilot batch <json|-> [--client <id>] [--tab <id>] [--operation-id <id>] [--resume-from <step>] [--recover-fields] [--json] [--snapshot]
 browserpilot batch --status <operationId> [--client <id>] [--tab <id>] [--json]
 browserpilot batch --cancel <operationId> [--client <id>] [--tab <id>] [--json]
-browserpilot wait [--selector "<ref|loc>"] [--expected-text <str> | --expected-value <str>] [--json] [--state visible|hidden|attached|detached] [--text "<str>"] [--gone] [--url "<pat>"] [--response "<url>"] [--fn "<js>"] [--popup] [--frame "<f>"] [--ms <N>] [--timeout <ms>]
-browserpilot handoff "<message>" [--timeout <ms>] [--tab <id>]
+browserpilot wait [--selector "<ref|loc>"] [--expected-text <str> | --exact-text <str> | --expected-value <str>] [--json] [--state visible|hidden|attached|detached] [--text "<str>"] [--gone] [--url "<pat>"] [--response "<url>"] [--fn "<js>"] [--popup] [--frame "<f>"] [--ms <N>] [--timeout <ms>]
+browserpilot handoff "<message>" [--choices '["CSV","PDF"]'] [--timeout <ms>] [--tab <id>] [--json]
 
 # Context, clipboard, PDF & permissions
 browserpilot clipboard <read|write> [text] [--html "<html>"] [--tab <id>]
@@ -192,14 +195,23 @@ Set `recoverFields: true` or `--recover-fields` for a batch whose native text fi
 - Use `returnSnapshot: true` on open or navigation for up to 8,000 characters of page content. MCP batches include a final snapshot after success by default. Explicit `returnSnapshot: true` also includes up to 6,000 characters of the current viewport when a check fails and can be rechecked. This page data appears only in the immediate output. For compact output set `returnSnapshot: false`. CLI batches omit page content unless given `--snapshot`. Snapshot text can include page data. Keep it separate from the compact receipt in logs. A `snapshotUnavailable` result calls for a fresh observation.
 - `completed` counts the confirmed prefix of a batch, and `checksPassed` counts passed assertions. A `next` of `observe` calls for new refs or a more precise target. For `recheck`, run just the missing check. For `inspect`, determine whether the page already applied the write. No rollback occurs.
 - Use `strict: true` with `click`, `dblclick`, `fill`, `check`, `uncheck` and `select_option` to stop on multiple matches. A `scroll` with `untilTarget` stops the batch if the target cannot be found within `maxScrolls`.
-- An element ref such as `e12` or `[e12]` works as the `selector` for `browser_wait`. Use `expectedText` for a visible substring or `expectedValue` for the exact field value. For a remount, locate the new element by role and name. Use a fresh snapshot after a document change.
+- An element ref such as `e12` or `[e12]` works as the `selector` for `browser_wait`. Use `expectedText` for a visible substring, `expectedExactText` for a whole label or count (case-sensitive with whitespace normalized), or `expectedValue` for the exact field value. For a remount, locate the new element by role and name. Use a fresh snapshot after a document change.
+
+### Human input
+
+- `browser_handoff` can pause on the original page for a manual step, or accept `choices` with 2–6 distinct, single-line labels (1–80 characters). The user selects and submits on that page. Check for `status: "completed"` before reading the zero-based `choiceIndex`. A preference never grants permission. Wait for the person and observe the page after the handoff. Inspect failures, including `handoff_cancelled`, `handoff_expired` and `handoff_changed`, before deciding how to proceed.
+- `ask --json` exits 2 for a structured question. Show `questions` to the user. For `next: "reply"`, send the user's answer with the one-use `replyId` within 15 minutes. Repeat the original permission mode and omit target overrides. For `next: "new_prompt"`, review the current page and completed work with the user before starting a new request.
+
+### Reusable fields in saved shortcuts
+
+For `browser_shortcuts` save or `shortcut save`, replace an entire fill value or typed text with `inputName`. Give linked checks the same name. Pass manual answers using `inputs` or `--inputs`. If the user asks for a relative date, add the same `datePreset` to the input and each linked check. Supported rules are `today`, `yesterday`, `tomorrow`, `week-start` (Monday), `month-start`, `previous-month-start`, and `previous-month-end`. The local service calculates `YYYY-MM-DD` once per run. Omit automatic fields from runtime answers. Keep these template fields out of ordinary replay files and batches.
 
 ### Replay files
 
 Use a JSON array or a file with `{"version":1,"steps":[...]}`. Older objects with a `steps` array are also accepted. `browser_batch` takes the array. Choose one browser and tab at the start. Reconfirm both after a disconnect. Standalone `run --cdp <url>` requires one page and cannot reuse tab numbers from another connection.
 
 - `check` and `uncheck` set the desired state. `dblclick` keeps both clicks.
-- `assert_visible`, `assert_text` and `assert_value` verify a visible element specified by `target`. Use `value` for a text substring or the exact form value. Use chained selectors such as `iframe >> #sku` for frames.
+- `assert_visible`, `assert_text`, `assert_text_exact` and `assert_value` check a visible `target`. The latter three take a `value` for a substring, a whole text label or the exact form value, respectively. Preserve the original assertion type on resume. Use chained selectors such as `iframe >> #sku` for frames.
 - Inspect the failed step in the output or trace. If the result is unknown, check the page before repeating a write. Re-record old exports that lost assertions or gestures.
 
 ## 6. Troubleshooting

@@ -77,6 +77,30 @@ describe('MCP daemon retries through tools/call', () => {
   }
 
   it.each([
+    ['browser_wait', { selector: '#count', expectedExactText: '1' }],
+    ['browser_find', { query: 'Orders', frame: 'iframe#east' }],
+    ['browser_find', { query: 'Orders', includeIframes: false }],
+    ['browser_handoff', { message: 'Choose the view', choices: ['A', 'B'] }],
+    ['browser_shortcuts', { action: 'save', name: 'day', steps: [{ action: 'fill', target: '#day', inputName: 'day', datePreset: 'today' }] }],
+    ['browser_batch', { steps: [{ action: 'click', target: '#submit' }, { action: 'assert_text_exact', target: '#count', value: '1' }] }],
+  ] as const)('stops %s on an older daemon before it can ignore a required option', async (name, args) => {
+    const executed: string[] = []
+    respond = (body, res) => {
+      if (res.req.url === '/api/tool' || res.req.url === '/api/tool/batch') {
+        executed.push(body.name)
+        return ok(res)
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'Not found' }))
+    }
+    const result = await callTool(name, args)
+    expect(executed).toEqual([])
+    expect(result.isError).toBe(true)
+    expect(result.content[0]?.text).toContain('browserpilot daemon restart')
+    expect(calls).toHaveLength(1)
+  })
+
+  it.each([
     ['browser_click', { target: '#confirm' }],
     ['browser_batch', { steps: [{ action: 'click', target: '#confirm' }] }],
     ['browser_exec', { code: 'await click("#confirm")' }],

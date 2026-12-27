@@ -2,14 +2,15 @@ import { render } from 'preact'
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import type { ExtensionLanguage } from '@browserpilot/protocol'
 import { MESSAGES } from '../../i18n.js'
+import { PanelIllustration } from './PanelIllustration.js'
 import { AgentTaskView, TaskLog } from './AgentTaskView.js'
-import { PageApprovals, sourceLabel, TaskSummaryRow } from './TaskHistory.js'
+import { PageApprovals, requestTitle, sourceLabel, TaskSummaryRow } from './TaskHistory.js'
 import { canReplace, copyFlow } from './CopyFlow.js'
 import { taskStatus } from '../task-model.js'
 import { positionMenu } from './PanelDialog.js'
 import { flowSites, samePage, type FlowPreview, type PanelRun } from '../flow-model.js'
 import type { PanelFlows } from '../flows.js'
-import { inputLabel } from '../shortcut-editor.js'
+import { dateLabel, inputLabel } from '../shortcut-editor.js'
 import { demoRepairHint, flowTitle, runMessage, runStatus, stepLabel, stepSummary } from '../flow-copy.js'
 
 const icons = {
@@ -86,6 +87,7 @@ function Steps({ flow, run, lang }: { flow: FlowPreview; run?: PanelRun; lang: E
           <span>{stepLabel(flow, index, lang, run?.recheckIndex)}</span>
           {!flow.demo && (step.inputName || step.detail) && <code title={step.detail}>
             {step.inputName ? inputLabel(step.inputName, zh) : step.detail}
+            {step.datePreset && ' · ' + dateLabel(step.datePreset, zh)}
           </code>}
         </li>
       })}
@@ -327,6 +329,7 @@ function FlowEntry({ panel, flow }: { panel: PanelFlows; flow: FlowPreview }) {
   return <div class="flow-entry" data-command={flow.name}>
     <details ref={details}>
       <summary title={title}>
+        <Icon name="chevron" />
         <span class="flow-label">
           <strong><bdi>{title}</bdi>{!flow.description && /^\d+$/.test(flow.name) && <small>/{flow.name}</small>}
             {flow.pinned && <span class="flow-pinned" title={zh ? '已置顶' : 'Pinned'}><Icon name="pin" /></span>}</strong>
@@ -334,7 +337,8 @@ function FlowEntry({ panel, flow }: { panel: PanelFlows; flow: FlowPreview }) {
             {sites.length > 0 && <bdi>{sites.join(' → ')}</bdi>}
             <span>{flow.steps[0]?.action === 'script' ? zh ? '脚本' : 'Script'
               : flow.steps.length + (zh ? ' 步' : flow.steps.length === 1 ? ' step' : ' steps')}</span>
-            {flow.steps.some(s => s.inputName) && <span>{zh ? '需填写' : 'Inputs'}</span>}
+            {flow.steps.some(s => s.inputName && !s.datePreset) && <span>{zh ? '需填写' : 'Inputs'}</span>}
+            {flow.steps.some(s => s.datePreset) && <span>{zh ? '动态日期' : 'Auto dates'}</span>}
           </span>
         </span>
       </summary>
@@ -408,6 +412,7 @@ function Library({ panel }: { panel: PanelFlows }) {
       placeholder={zh ? '搜索名称、网站或命令' : 'Search by name, site or command'}
       aria-label={zh ? '搜索快捷流' : 'Search flows'} onInput={e => setFilter(e.currentTarget.value)} /></label>}
     {!panel.items.length && !panel.error && <div class="flow-empty">
+      <PanelIllustration scene="flows" />
       <strong>{zh ? '把常做的事存下来' : 'Save a task you repeat'}</strong>
       <p>{t.wfNoShortcuts}</p>
     </div>}
@@ -433,6 +438,11 @@ function History({ panel }: { panel: PanelFlows }) {
   const zh = lang === 'zh'
   const live = [...panel.recent, ...panel.agentHistory]
   const shown = new Set([...live, panel.current, panel.agentTask].map(item => item?.runId))
+  for (const reply of panel.pendingReplies) shown.add(reply.runId)
+  if (panel.agentTask?.previousRunId) shown.add(panel.agentTask.previousRunId)
+  for (const prompt of panel.approvals) {
+    if (prompt.expiresAt > Date.now() && prompt.runId) shown.add(prompt.runId)
+  }
   // The worker can still be publishing the previous summary while a local
   // recheck is already shown. A full replay has no original and stays distinct.
   for (const item of [...panel.recent, panel.current]) {
@@ -440,14 +450,18 @@ function History({ panel }: { panel: PanelFlows }) {
     shown.add(item.original.runId)
     for (const prior of item.checks ?? []) shown.add(prior.runId)
   }
-  const archived = panel.summaries.filter(item => !shown.has(item.runId))
+  const archived = panel.summaries.filter(item => !shown.has(item.runId) && item.status !== 'choice')
   const items = [...live, ...archived]
-    .filter(item => item !== panel.current && item !== panel.agentTask)
+    .filter(item => item !== panel.current && item !== panel.agentTask && item.status !== 'choice')
     .sort((a, b) => (b.finishedAt ?? Infinity) - (a.finishedAt ?? Infinity) || b.startedAt - a.startedAt)
-  if (!items.length && !panel.current && !panel.agentTask && !panel.controlledCount && !panel.approvals.length) return <div class="flow-empty task-empty">
+  if (!items.length && !panel.current && !panel.agentTask && !panel.controlledCount && !panel.approvals.length && !panel.pendingReplies.length) return <div class="flow-empty task-empty">
+    <PanelIllustration scene="tasks" />
     <strong>{zh ? '还没有任务' : 'No tasks yet'}</strong>
-    <p>{zh ? '从对话或快捷流开始，在这里查看进度和结果。' : 'Start in Chat or Flows. Track progress and results here.'}</p>
-    <button onClick={() => document.getElementById('tab-chat')?.click()}>{zh ? '去对话' : 'Go to Chat'}</button>
+    <p>{zh ? '开始任务后，在这里查看进度和结果。' : 'Track progress and results here once a task starts.'}</p>
+    <div class="task-start">
+      <button type="button" onClick={() => document.getElementById('tab-chat')?.click()}>{zh ? '去对话' : 'Go to Chat'}</button>
+      <button type="button" onClick={() => document.getElementById('tab-workflows')?.click()}>{zh ? '查看快捷流' : 'View flows'}</button>
+    </div>
   </div>
   if (!items.length) return null
   return <div class="flow-history">
@@ -481,6 +495,32 @@ function History({ panel }: { panel: PanelFlows }) {
   </div>
 }
 
+function PendingReplies({ panel }: { panel: PanelFlows }) {
+  const zh = panel.lang === 'zh'
+  const pending = panel.pendingReplies.filter(reply => reply.runId !== panel.agentTask?.runId)
+  const [all, setAll] = useState(false)
+  if (!pending.length) return null
+  return <section class="task-replies">
+    <div class="section-head">
+      <h2>{zh ? '等你回答' : 'Needs your reply'} <span>{pending.length}</span></h2>
+      {pending.length > 2 && <button class="fmt-btn" aria-expanded={all} onClick={() => setAll(!all)}>
+        {all ? zh ? '收起' : 'Less' : zh ? '查看全部' : 'View all'}
+      </button>}
+    </div>
+    {(all ? pending : pending.slice(0, 2)).map(item => <button key={item.runId} class="task-reply"
+      disabled={panel.busy || panel.runningAgent} onClick={() => panel.openChat?.(item)}>
+      <span class="flow-label">
+        <strong>{item.title}</strong>
+        <span>{item.agent && <bdi>{item.agent}</bdi>}
+          <span>{zh ? item.questions + ' 个问题' : item.questions + (item.questions === 1 ? ' question' : ' questions')}</span>
+        </span>
+      </span>
+      <span>{zh ? '继续回答' : 'Reply'}</span>
+      <Icon name="chevron" />
+    </button>)}
+  </section>
+}
+
 export function renderFlows(panel: PanelFlows): void {
   const box = document.getElementById('wf-shortcuts-list')
   if (box) render(<Library panel={panel} />, box)
@@ -490,6 +530,7 @@ export function renderFlows(panel: PanelFlows): void {
   const current = document.getElementById('task-current')
   if (current) render(<>
     {panel.approvals.length > 0 && <PageApprovals panel={panel} />}
+    <PendingReplies panel={panel} />
     {(run?.finishedAt || agent?.finishedAt) && <button class="task-back" onClick={() => panel.closeTask()}>
       <Icon name="chevron" />{panel.lang === 'zh' ? '全部任务' : 'All tasks'}
     </button>}
@@ -500,7 +541,7 @@ export function renderFlows(panel: PanelFlows): void {
   const zh = panel.lang === 'zh'
   if (strip) render(approval ? <div class="flow-strip is-paused approval-strip">
     <button onClick={() => panel.showTask?.()}>
-      <span role="status">{sourceLabel(approval.source, zh)} · {zh ? '等待网页确认' : 'Page approval needed'}</span>
+      <span role="status">{sourceLabel(approval.source, zh)} · {requestTitle(approval.action, zh)}</span>
       <span>{zh ? '查看' : 'Review'}</span>
       <Icon name="chevron" />
     </button>

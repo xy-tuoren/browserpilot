@@ -129,11 +129,13 @@ async function executeStep(client: ReplayToolCaller, step: ReplayFlowStep, base:
       })
       return
     case 'assert_text':
+    case 'assert_text_exact':
     case 'assert_value': {
-      const kind = act === 'assert_text' ? 'text' : 'value'
+      const kind = act === 'assert_text_exact' ? 'text_exact' : act === 'assert_text' ? 'text' : 'value'
+      const field = kind === 'text_exact' ? 'expectedExactText' : kind === 'text' ? 'expectedText' : 'expectedValue'
       const result = await call('browser_wait', {
         selector: step.target ?? step.selector,
-        ...(kind === 'text' ? { expectedText: String(step.value ?? step.text) } : { expectedValue: String(step.value) }),
+        [field]: String(step.value ?? step.text),
         timeoutMs: step.timeoutMs ?? 5_000,
       })
       // Old daemons only waited for visibility. Never report those as passing assertions.

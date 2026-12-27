@@ -1,6 +1,7 @@
 import type { BoundingBox } from '@browserpilot/protocol'
 import type { TabCDPSession } from '../cdp-client.js'
 import type { SnapshotEngine } from '../snapshot.js'
+import { measureFrameBox } from './frame-viewport.js'
 import type { ResolvedElement } from './types.js'
 
 export interface ActionabilityDeps {
@@ -18,6 +19,8 @@ export interface RawViewportRectResult {
   offsetY: number
   connected: boolean
   needsScroll?: boolean
+  inFrame?: boolean
+  localOwner?: boolean
 }
 
 export const READ_ELEMENT_VIEWPORT_RECT_FN = `function() {
@@ -47,7 +50,7 @@ export const READ_ELEMENT_VIEWPORT_RECT_FN = `function() {
       win = win.parent;
     } catch { break; }
   }
-  return { x: r.left, y: r.top, width: r.width, height: r.height, offsetX: ox, offsetY: oy, connected: true };
+  return { x: r.left, y: r.top, width: r.width, height: r.height, offsetX: ox, offsetY: oy, inFrame: doc.defaultView !== doc.defaultView.top, localOwner: !!doc.defaultView.frameElement, connected: true };
 }`
 
 export const CHECK_SCROLL_AND_READ_RECT_FN = `function() {
@@ -119,7 +122,7 @@ export const CHECK_SCROLL_AND_READ_RECT_FN = `function() {
       w = parentWin;
     } catch { break; }
   }
-  return { x: r.left, y: r.top, width: r.width, height: r.height, offsetX: ox, offsetY: oy, connected: true, needsScroll };
+  return { x: r.left, y: r.top, width: r.width, height: r.height, offsetX: ox, offsetY: oy, inFrame: doc.defaultView !== doc.defaultView.top, localOwner: !!doc.defaultView.frameElement, connected: true, needsScroll };
 }`
 
 async function scrollSingleFrameInParent(
@@ -353,6 +356,7 @@ export async function readElementViewportBox(
     )
     const b = res.result?.value
     if (!b || !b.connected || b.width <= 0 || b.height <= 0) return null
+    if (b.inFrame) return (await measureFrameBox(session, { ...el, box: b }, b.localOwner)).box
     const ox = el.sessionId ? (el.sessionOffset?.x ?? 0) + b.offsetX : b.offsetX || (el.frameOffset?.x ?? 0)
     const oy = el.sessionId ? (el.sessionOffset?.y ?? 0) + b.offsetY : b.offsetY || (el.frameOffset?.y ?? 0)
     return {

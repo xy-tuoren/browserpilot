@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { BATCH_ACTIONS, validateWorkflowSteps } from '@browserpilot/protocol'
+import { BATCH_ACTIONS, validateWorkflowSteps, waitAssertion } from '@browserpilot/protocol'
 import {
   FieldRecovery,
   waitForFunction,
@@ -14,6 +14,7 @@ import {
 } from '@browserpilot/core'
 import { actionResult, observePage } from './observation.js'
 import { batchReceipt } from './receipts.js'
+import { pageRequest } from './task-events.js'
 import { runWorkflowOnTab, WorkflowStepError } from '../workflow.js'
 import { appendPostActionDiff, enforceActionApproval as confirmAction } from './guardrails.js'
 import {
@@ -28,7 +29,7 @@ export const INTERACTION_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: 'browser_click',
     description:
-      'Perform a browser-trusted CDP mouse click on a snapshot ref, CSS selector, rich locator, or (x,y) coordinates. Auto-waits and retries across transient DOM re-renders, animations, overlays, and disabled states unless force=true.',
+      'Trusted click by ref, locator or CSS coordinates (x,y). Auto-waits for a stable, enabled, unobscured target unless forced.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -39,9 +40,9 @@ export const INTERACTION_TOOL_DEFINITIONS: ToolDefinition[] = [
         clickCount: { type: 'number' },
         modifiers: { type: 'array', items: { type: 'string', enum: ['Alt', 'Control', 'Meta', 'Shift'] } },
         force: { type: 'boolean', description: 'Bypass pre-click occlusion & stability checks' },
-        strict: { type: 'boolean', description: 'Fail with strict-mode error if locator matches multiple visible elements' },
-        timeoutMs: { type: 'number', description: 'Actionability wait/retry timeout in ms' },
-        returnDiff: { type: 'boolean', description: 'Append compact interactive AXTree diff immediately after the action' },
+        strict: { type: 'boolean', description: 'Fail on multiple visible matches' },
+        timeoutMs: { type: 'number', description: 'Actionability timeout (ms)' },
+        returnDiff: { type: 'boolean', description: 'Append an interactive snapshot diff' },
         tabId: { type: 'number' },
         sessionId: { type: 'string' },
       },
@@ -68,7 +69,7 @@ export const INTERACTION_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: 'browser_fill',
     description:
-      'Focus an input/textarea/contenteditable, clear it safely, and insert text via trusted CDP input with auto-waiting retry for dynamic SPAs.',
+      'Replace input, textarea or editable content. Auto-waits and verifies the edit.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -129,7 +130,7 @@ export const INTERACTION_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: 'browser_press_key',
     description:
-      'Press, hold (down), or release (up) a keyboard key or shortcut combo (e.g. Enter, Escape, Tab, Cmd+a, Control+Shift+r) with optional repeat count and native editor commands.',
+      'Press, hold or release a key or chord (Enter, Cmd+a, Control+Shift+r). Supports repeat.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -161,15 +162,15 @@ export const INTERACTION_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: 'browser_scroll',
     description:
-      'Scroll a container or dispatch mouse wheel scrolling; set untilTarget to incrementally scroll virtualized feeds/tables until a locator appears.',
+      'Scroll a container or search virtual rows with untilTarget.',
     inputSchema: {
       type: 'object',
       properties: {
         target: { type: 'string' },
-        untilTarget: { type: 'string', description: 'Scroll step-by-step until this locator/text appears in the DOM' },
-        maxScrolls: { type: 'number', description: 'Max scroll attempts when untilTarget is set (default 20)' },
+        untilTarget: { type: 'string', description: 'Find a virtual row by role=button[name="Pin item"] or text=item (substring). Quoted text="item" requires the whole element including child text.' },
+        maxScrolls: { type: 'integer', minimum: 1, maximum: 100, description: 'Search steps (default 20)' },
         direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
-        amount: { type: 'number' },
+        amount: { type: 'number', description: 'Pixels. Omit for overlapping search steps.' },
         deltaX: { type: 'number' },
         deltaY: { type: 'number' },
         returnDiff: { type: 'boolean' },
@@ -288,23 +289,24 @@ export const INTERACTION_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: 'browser_wait',
     description:
-      'Wait for a locator state (visible/hidden/attached/detached), text appearance/disappearance, URL pattern, matching network response, JS condition (fn), new popup tab, page load, or fixed ms.',
+      'Wait for a selector, text, URL, response, JS condition, popup, page load or time (ms).',
     inputSchema: {
       type: 'object',
       properties: {
-        selector: { type: 'string', description: 'Snapshot ref or locator (e.g. e3, .spinner, role=dialog, iframe#pay >> button)' },
-        state: { type: 'string', enum: ['visible', 'hidden', 'attached', 'detached'], description: 'Desired selector state (default visible)' },
-        expectedText: { type: 'string', description: 'Wait for the visible selector to contain this text' },
-        expectedValue: { type: 'string', description: 'Wait for the visible selector to have this exact form value' },
+        selector: { type: 'string', description: 'Ref or locator, e.g. iframe#pay >> button' },
+        state: { type: 'string', enum: ['visible', 'hidden', 'attached', 'detached'], description: 'Default visible' },
+        expectedText: { type: 'string', description: 'Visible selector contains this text' },
+        expectedExactText: { type: 'string', description: 'Whole visible text, case-sensitive, whitespace normalized. Use for counts.' },
+        expectedValue: { type: 'string', description: 'Exact form value on visible selector' },
         text: { type: 'string' },
-        gone: { type: 'boolean', description: 'When waiting for text, wait until text disappears' },
-        url: { type: 'string', description: 'Wait until location.href matches substring, glob (*), or regex' },
-        responseUrl: { type: 'string', description: 'Wait for a completed network response whose URL matches substring/glob/regex' },
-        responseStatus: { type: 'number', description: 'Optional HTTP status filter for responseUrl' },
-        responseMethod: { type: 'string', description: 'Optional HTTP method filter for responseUrl' },
-        fn: { type: 'string', description: 'JavaScript expression or arrow function polled until truthy' },
-        popup: { type: 'boolean', description: 'Wait for a newly opened tab/popup and return its tabId' },
-        frame: { type: 'string', description: 'Optional iframe locator (including >> chains), URL, name, or frameId for selector, text, or fn wait' },
+        gone: { type: 'boolean', description: 'Wait for text to disappear' },
+        url: { type: 'string', description: 'Page URL substring, glob or regex' },
+        responseUrl: { type: 'string', description: 'Completed response URL substring, glob or regex' },
+        responseStatus: { type: 'number', description: 'HTTP status for responseUrl' },
+        responseMethod: { type: 'string', description: 'HTTP method for responseUrl' },
+        fn: { type: 'string', description: 'Poll JS expression or arrow function until truthy' },
+        popup: { type: 'boolean', description: 'Return the new popup tabId' },
+        frame: { type: 'string', description: 'Frame locator (>> chains), URL, name or ID for selector, text or fn' },
         pageLoad: { type: 'boolean' },
         ms: { type: 'number' },
         timeoutMs: { type: 'number' },
@@ -316,7 +318,7 @@ export const INTERACTION_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: 'browser_batch',
     description:
-      'Run steps on one tab. Use the operationId from a fresh observation to prevent duplicate writes. Pass operationId without steps to check progress. Finish with assert_text, assert_value or assert_visible.',
+      'Run steps on one tab. Use the operationId from a fresh observation to prevent duplicate writes. Pass operationId without steps to check progress. Finish with assert_text (contains), assert_text_exact (whole label), assert_value or assert_visible.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -362,11 +364,12 @@ export const INTERACTION_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: 'browser_handoff',
     description:
-      'Display an interactive in-page Human Handoff card ("BrowserPilot · Your Turn") asking the user to perform a manual step (login, 2FA, CAPTCHA, review) and wait until they click "Done, Continue AI" or "Cancel".',
+      'Pause in this tab for a manual step or a single choice. Choices return a zero-based choiceIndex, never permission. Stop on cancel or timeout.',
     inputSchema: {
       type: 'object',
       properties: {
         message: { type: 'string', description: 'Clear instruction shown to the user inside Chrome' },
+        choices: { type: 'array', minItems: 2, maxItems: 6, uniqueItems: true, items: { type: 'string', minLength: 1, maxLength: 80 } },
         timeoutMs: { type: 'number', description: 'Max wait time in ms (default 300000 = 5 min)' },
         tabId: { type: 'number' },
         sessionId: { type: 'string' },
@@ -490,8 +493,8 @@ export async function executeInteractionTool(
       const tab = await resolveTab()
       const key = String(args.key).split('+').at(-1)?.toLowerCase()
       const activationKey = key === 'enter' ? 'Enter' : key === 'space' || key === ' ' ? 'Space' : undefined
-      await enforceActionApproval(tab, { action: 'press_key', activationKey })
       const action = (args.action as 'press' | 'down' | 'up' | undefined) ?? 'press'
+      await enforceActionApproval(tab, { action: 'press_key', activationKey, keyPhase: action === 'press' ? undefined : action })
       const repeat = typeof args.repeat === 'number' ? args.repeat : undefined
       const modifiers = args.modifiers as KeyModifier[] | undefined
       const { feedback } = await tab.runWithFeedback(() =>
@@ -527,9 +530,15 @@ export async function executeInteractionTool(
           amount: args.amount as number | undefined,
           maxScrolls: typeof args.maxScrolls === 'number' ? args.maxScrolls : undefined,
         })
+        const stop = untilRes.stoppedBy === 'edge' ? 'Reached the container edge.'
+          : untilRes.stoppedBy === 'stalled' ? 'The container did not move. Check the scroll target.'
+          : 'Step limit reached. Observe the current rows before continuing.'
+        const hint = /(?:^|>>)\s*text=\s*["']/.test(args.untilTarget)
+          ? ' Quoted text matches the whole element including child text. Use text=label for a substring or a named role locator.'
+          : ''
         const base = untilRes.found
           ? `Found "${args.untilTarget}" after ${untilRes.attempts} scroll step(s)`
-          : `Target "${args.untilTarget}" not found after ${untilRes.attempts} scroll step(s)`
+          : `Target "${args.untilTarget}" not found after ${untilRes.attempts} scroll step(s). ${stop}${hint}`
         const msg = await appendPostActionDiff(tab, base, args.returnDiff)
         const { found, attempts } = untilRes
         return {
@@ -537,7 +546,7 @@ export async function executeInteractionTool(
           ...(!found && { isError: true }),
           structuredContent: found
             ? { status: 'completed', found, attempts }
-            : { status: 'failed', found, attempts, reason: 'not_found', next: 'observe' },
+            : { status: 'failed', found, attempts, reason: 'not_found', next: 'observe', stoppedBy: untilRes.stoppedBy },
         }
       }
       const res = await tab.page.scroll({
@@ -667,19 +676,20 @@ export async function executeInteractionTool(
       const signal = stop ? AbortSignal.any([stop, tab.session.takeoverSignal]) : tab.session.takeoverSignal
       const timeoutMs = (args.timeoutMs as number | undefined) ?? 10_000
       const frame = args.frame as string | undefined
-      if (args.expectedText !== undefined || args.expectedValue !== undefined) {
+      const assertion = waitAssertion(args)
+      if (assertion) {
         if (typeof args.selector !== 'string' || !args.selector.trim() || frame ||
             ['text', 'gone', 'url', 'fn', 'ms', 'popup', 'responseUrl', 'pageLoad'].some((key) => args[key] !== undefined) ||
-            (args.expectedText !== undefined && args.expectedValue !== undefined) ||
+            [args.expectedText, args.expectedExactText, args.expectedValue].filter(value => value !== undefined).length !== 1 ||
             (args.state !== undefined && args.state !== 'visible')) {
-          throw new Error('Use one visible selector (including chained frame locators) with either expectedText or expectedValue.')
+          throw new Error('Use one visible selector (including chained frame locators) and one of expectedText, expectedExactText or expectedValue.')
         }
-        const kind = args.expectedValue !== undefined ? 'value' : 'text'
-        const expected = String(args.expectedValue ?? args.expectedText)
-        if (kind === 'text' && !expected.trim()) throw new Error('expectedText cannot be empty')
+        const kind = assertion === 'assert_value' ? 'value' : assertion === 'assert_text_exact' ? 'text_exact' : 'text'
+        const expected = String(args.expectedExactText ?? args.expectedValue ?? args.expectedText)
+        if (kind !== 'value' && !expected.trim()) throw new Error('Expected text cannot be empty')
         await tab.page.assertLocator(args.selector, kind, expected, timeoutMs, ctx.noteAssertion, signal)
         return {
-          ...textResult(`Verified ${kind} of ${args.selector}`, { assertion: kind }),
+          ...textResult(`Verified ${kind === 'text_exact' ? 'exact text' : kind} of ${args.selector}`, { assertion: kind }),
           structuredContent: { status: 'verified' },
         }
       }
@@ -797,16 +807,35 @@ export async function executeInteractionTool(
     }
 
     case 'browser_handoff': {
-      const tab = await resolveTab()
+      const choices = args.choices as string[] | undefined
       const msg = String(args.message ?? 'Please complete the manual step in Chrome, then click "Done, Continue AI".')
+      const timeout = typeof args.timeoutMs === 'number' ? args.timeoutMs : 300_000
+      if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 2_147_483_647) {
+        throw new Error('Use a positive handoff timeout in milliseconds, up to 2147483647.')
+      }
+      const tab = await resolveTab()
+      const expiresAt = Math.min(Date.now() + timeout, (ctx.call?.deadline ?? Infinity) - 3000)
+      const close = pageRequest(tab, ctx, choices ? 'handoff_choice' : 'handoff', expiresAt)
       const res = await tab.page.requestHumanHandoff(msg, {
-        timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
-      })
-      const status = res.resumed ? 'Resumed by user' : res.cancelled ? 'Cancelled by user' : 'Timed out'
-      return textResult(
-        `${status} after ${Math.round(res.elapsedMs / 1000)}s — URL: ${res.url}${res.title ? ` ("${res.title}")` : ''}`,
-        { ...res },
-      )
+        choices, signal: ctx.call?.signal, timeoutMs: Math.max(0, expiresAt - Date.now()),
+      }).finally(close)
+      if (res.pageChanged) return {
+        ...textResult('The page changed. No answer was sent. Observe the page before asking again.'),
+        isError: true, structuredContent: { status: 'rejected', reason: 'handoff_changed', next: 'observe' },
+      }
+      const status = res.choiceIndex !== undefined
+        ? `User selected option ${res.choiceIndex + 1} (choiceIndex=${res.choiceIndex}). This answer grants no permission.`
+        : res.resumed ? 'Resumed by user. Observe the current page before continuing.'
+        : res.cancelled ? 'Manual handoff cancelled. Stop and wait for the user.'
+          : 'Manual handoff timed out. Check with the user before continuing.'
+      return {
+        ...textResult(status, { ...res }),
+        isError: !res.resumed,
+        structuredContent: res.resumed ? { status: 'completed', next: 'observe',
+          ...(res.choiceIndex !== undefined && { choiceIndex: res.choiceIndex }) }
+          : { status: res.cancelled ? 'cancelled' : 'failed', next: 'inspect',
+            reason: res.cancelled ? 'handoff_cancelled' : 'handoff_expired' },
+      }
     }
 
     default:

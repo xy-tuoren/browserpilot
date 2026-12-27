@@ -4,6 +4,7 @@ import {
   type AssertionDiagnostic,
   type ExtensionLanguage,
   type ShortcutListEntry,
+  type ShortcutDatePreset,
   type ResolvedBrowserTarget,
   type ShortcutAction,
   type ShortcutFailure,
@@ -25,6 +26,7 @@ export interface StepPreview {
   destination?: string
   detail?: string
   inputName?: string
+  datePreset?: ShortcutDatePreset
   expectedOrigin?: string
 }
 
@@ -103,9 +105,10 @@ export function sortFlows(list: FlowPreview[]) {
 // Keep a display-only summary in panel memory. No values, script source, URL query or auth token.
 export function previewFlow(input: ShortcutListEntry): FlowPreview {
   const sc = shortcutPreview(input)
-  const steps: StepPreview[] = (sc.steps ?? []).map(({ action, ms, target, url, inputName, expectedOrigin }) => ({
+  const steps: StepPreview[] = (sc.steps ?? []).map(({ action, ms, target, url, inputName, datePreset, expectedOrigin }) => ({
     action,
     ...(inputName && { inputName }),
+    ...(datePreset && { datePreset }),
     ...(expectedOrigin && { expectedOrigin }),
     ...(url && (action === 'navigate' || action === 'goto') && { destination: originOf(url) }),
     detail: ms !== undefined ? ms + ' ms' : url ? hostOf(url) : target,

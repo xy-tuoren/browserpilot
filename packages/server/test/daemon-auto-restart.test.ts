@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BROWSERPILOT_VERSION } from '@browserpilot/protocol'
 import { resolveCrossPlatformSpawn } from '../src/agent/spawn-args.js'
 import { compareSemver, DaemonClient } from '../src/client.js'
+import { runCli } from './helpers/cli.js'
 import { detectSystemLocale } from '../src/cli/locale.js'
 import { reconcileRunningDaemonForSetup } from '../src/cli/setup-doctor.js'
 import type { DaemonConfigFile } from '../src/config.js'
@@ -16,6 +17,7 @@ import {
   buildSetupAllowedExtensionIds,
   CHROME_WEB_STORE_EXTENSION_ID,
   installNativeHost,
+  syncExtensionToHome,
 } from '../src/native-install.js'
 
 const TEST_CFG: DaemonConfigFile = { host: '127.0.0.1', port: 19999, token: 'test-token' }
@@ -173,6 +175,89 @@ describe('stale daemon auto-restart on setup and idle connectOrStart', () => {
       error: 'port busy',
     })
   })
+
+  it.each([
+    { version: '0.5.0', attached: 2, reason: 'busy' },
+    { version: '0.7.0', attached: 0, reason: 'newer' },
+  ])('previews and defers a $reason daemon without reloading or shutting down browsers', async ({ version, attached, reason }) => {
+    const reloadExtensions = vi.fn()
+    const restart = vi.fn()
+    const probe = async () => ({ ok: true, version, clients: [{ attachedTabCount: 0 }, { attachedTabCount: attached }] })
+    for (const dryRun of [true, false]) {
+      const result = await reconcileRunningDaemonForSetup(TEST_CFG, {
+        expectedVersion: '0.6.0', synced: true, dryRun, deps: { probe, reloadExtensions, restart },
+      })
+      expect(result).toMatchObject({ status: 'deferred', reason, currentVersion: version, attachedTabCount: attached })
+    }
+    expect(restart).not.toHaveBeenCalled()
+    expect(reloadExtensions).not.toHaveBeenCalled()
+  })
+
+  it('only reports a successful restart after confirming the replacement version', async () => {
+    for (const after of [null, { ok: true, version: '0.5.0' }]) {
+      const result = await reconcileRunningDaemonForSetup(TEST_CFG, { expectedVersion: '0.6.0',
+        deps: { probe: async () => ({ ok: true, version: '0.5.0' }), restart: async () => after } })
+      expect(result.status).toBe('restart-failed')
+    }
+  })
+
+  it('preserves the working extension when staging an incomplete update', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'bp-stage-'))
+    try {
+      vi.stubEnv('BROWSERPILOT_HOME', home)
+      const dest = path.join(home, 'extension')
+      const source = path.join(home, 'broken')
+      await fs.mkdir(dest)
+      await fs.mkdir(source)
+      await fs.writeFile(path.join(dest, 'background.js'), 'previous worker')
+      const bundled = path.resolve(import.meta.dirname, '../extension')
+      await fs.copyFile(path.join(bundled, 'manifest.json'), path.join(source, 'manifest.json'))
+      await expect(syncExtensionToHome(source)).rejects.toThrow()
+      expect(await fs.readFile(path.join(dest, 'background.js'), 'utf8')).toBe('previous worker')
+      const preview = await syncExtensionToHome(bundled, { dryRun: true })
+      expect(preview.synced).toBe(false)
+      const rename = fs.rename.bind(fs)
+      const swap = vi.spyOn(fs, 'rename').mockImplementation(async (source, target) => {
+        if (path.basename(String(source)) === 'next' && target === dest) throw new Error('simulated file in use')
+        await rename(source, target)
+      })
+      try {
+        await expect(syncExtensionToHome(bundled)).rejects.toThrow('simulated file in use')
+        expect(await fs.readFile(path.join(dest, 'background.js'), 'utf8')).toBe('previous worker')
+      } finally { swap.mockRestore() }
+      const installed = await syncExtensionToHome(bundled)
+      expect(installed).toMatchObject({ synced: true, extensionId: preview.extensionId, version: BROWSERPILOT_VERSION })
+      expect(await fs.readFile(path.join(dest, 'background.js'))).toEqual(await fs.readFile(path.join(bundled, 'background.js')))
+      expect((await fs.readdir(home)).sort()).toEqual(['broken', 'extension'])
+    } finally { await fs.rm(home, { recursive: true, force: true }) }
+  })
+
+  it('leaves the current installation untouched when the CLI sees busy clients', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'bp-defer-'))
+    const mock = await createMockDaemonServer({ version: '0.4.0', clients: [{ clientId: 'live', attachedTabCount: 2 }] })
+    try {
+      const cfg = JSON.stringify({ host: '127.0.0.1', port: mock.port, token: mock.token })
+      await fs.writeFile(path.join(home, 'daemon.json'), cfg)
+      const doctor = await runCli(home, ['doctor', '--check', '--json'])
+      expect(JSON.parse(doctor.stdout)).toMatchObject({
+        ready: true, stage: 'connected', update: { status: 'deferred', reason: 'busy', attachedTabCount: 2 },
+      })
+      expect(doctor.stdout).not.toContain(mock.token)
+      for (const dryRun of [true, false]) {
+        const result = await runCli(home, ['setup', '--unpacked', '--no-native-host', '--json', ...(dryRun ? ['--dry-run'] : [])])
+        expect(result.code).toBe(dryRun ? 0 : 1)
+        expect(JSON.parse(result.stdout)).toMatchObject({ dryRun, daemon: { status: 'deferred', reason: 'busy', attachedTabCount: 2 } })
+        expect(JSON.parse(result.stdout).nextStep).toContain('setup --unpacked')
+        expect(result.stdout).not.toContain(mock.token)
+      }
+      expect(await fs.readdir(home)).toEqual(['daemon.json'])
+      expect(await fs.readFile(path.join(home, 'daemon.json'), 'utf8')).toBe(cfg)
+      expect(mock.shutdownCount()).toBe(0)
+    } finally {
+      await mock.close()
+      await fs.rm(home, { recursive: true, force: true })
+    }
+  }, 15_000)
 
   it('auto-restarts a strictly older idle daemon in connectOrStart and waits for replacement startup', async () => {
     const stale = await createMockDaemonServer({
