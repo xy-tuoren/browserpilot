@@ -938,11 +938,23 @@ describe.skipIf(!chromeBin)('@browserpilot/core Complex Page Archetypes B: 2-Lev
     })
     await popupTab.page.waitForLocator('#oauth-user', { state: 'visible', timeoutMs: 5000 })
     await popupTab.page.fill('#oauth-user', 'ada-lovelace')
-    await popupTab.page.click('#oauth-approve')
+    try {
+      await popupTab.page.click('#oauth-approve')
+    } catch (error) {
+      // window.close() can race both input acknowledgements. Never retry consent.
+      // Only the opener's result and the disappearance of this popup can confirm it.
+      if (!(error instanceof Error) || !/^CDP Input\.dispatchMouseEvent aborted: target (detached|destroyed) \([^)]+\)$/.test(error.message)) {
+        throw error
+      }
+    }
 
+    const browser = manager
     await expect
-      .poll(() => tab.page.evaluate<string>('document.getElementById("spa-state").textContent'), { timeout: 5000 })
-      .toBe('authed:ada-lovelace')
+      .poll(async () => ({
+        state: await tab.page.evaluate<string>('document.getElementById("spa-state").textContent'),
+        popupOpen: (await browser.listTabs()).some(t => t.tabId === popupTab.tabId),
+      }), { timeout: 5000 })
+      .toEqual({ state: 'authed:ada-lovelace', popupOpen: false })
 
     // 4. Flaky 503 endpoint recovered cleanly via Fetch Response-stage route interception
     await tab.network.route(
