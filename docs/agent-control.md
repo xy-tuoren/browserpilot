@@ -27,6 +27,11 @@ In `doctor --check --json`, `ready` describes the browser connection. If daemon 
 
 ## Tab groups
 
+For follow-up work, keep the same `clientId` and `tabId`. When opening an HTTP(S) URL with the Chrome extension, `browserpilot open` and `browser_open_tab` prefer an idle exact match in the current window, including the query and fragment. The result includes `reused: true` when the page was kept in place without a reload. Leave it open. If several background drafts match, choose a tab ID from `browserpilot tabs`.
+
+- Use `browserpilot open <url> --new` or `reuse: false` to compare separate copies. A new copy still joins the shared group.
+- Pinned, loading, discarded and busy pages are excluded. A named group or `--no-group` requests a new tab. Direct CDP and earlier extensions keep their original open behavior.
+
 **Group new AI tabs** is on by default. The first new AI tab in a window starts a `browserpilot` group. Subsequent tabs and concurrent tasks share it. Reading, selecting or controlling an existing tab preserves its group. If the name belongs to a user group, new tabs stay ungrouped.
 
 - Set `--tab-group "name"` on `browserpilot open` or `session new` only when the user requests a separate group. A one-off command does not change the session default.

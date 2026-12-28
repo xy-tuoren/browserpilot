@@ -156,6 +156,16 @@ describe('CLI browser target routing', () => {
     expect(callTool.mock.calls[0]?.[1]?.path).toBe('./custom.png')
   })
 
+  it('forces a separate tab only with open --new, including when the flag precedes the URL', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const callTool = vi.fn(async (_name: string, _args?: Record<string, unknown>) => ({ content: [] }))
+    const client = { callTool } as unknown as DaemonClient
+    const url = 'https://example.test/orders?view=review'
+    const { flags, positional } = parseFlags(['open', '--new', url])
+    await runDirectToolShortcutCommand(client, 'open', positional, flags, resolveCliTarget(flags))
+    expect(callTool).toHaveBeenCalledWith('browser_open_tab', expect.objectContaining({ url, reuse: false }))
+  })
+
   it('supports open --json (pure JSON), open --background --no-group, and activate/focus commands', async () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
     const callTool = vi.fn(async (name: string, _args?: Record<string, unknown>) => {

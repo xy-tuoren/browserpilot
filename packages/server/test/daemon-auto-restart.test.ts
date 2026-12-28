@@ -28,7 +28,9 @@ const TEST_CFG: DaemonConfigFile = { host: '127.0.0.1', port: 19999, token: 'tes
 
 async function createMockDaemonServer(options: {
   version: string
-  clients?: Array<{ clientId: string; attachedTabCount: number }>
+  clients?: Array<{ clientId: string; attachedTabCount: number; transport?: string }>
+  liveTabs?: Record<string, Array<{ tabId: number; attached?: boolean }>>
+  activeRuns?: string[]
 }): Promise<{
   port: number
   token: string
@@ -54,6 +56,20 @@ async function createMockDaemonServer(options: {
           clients: options.clients ?? [],
         }),
       )
+      return
+    }
+    if (req.method === 'GET' && req.url === '/api/agents') {
+      res.end(JSON.stringify({ ok: true, agents: [], activeRuns: options.activeRuns ?? [] }))
+      return
+    }
+    if (req.method === 'POST' && req.url === '/api/tool' && options.liveTabs) {
+      let raw = ''
+      req.on('data', data => { raw += data })
+      req.on('end', () => {
+        const { name, args } = JSON.parse(raw)
+        const tabs = name === 'browser_tabs' && options.liveTabs?.[args.clientId]
+        res.end(JSON.stringify({ content: [], meta: { tabs } }))
+      })
       return
     }
     if (req.method === 'POST' && req.url === '/api/shutdown') {
@@ -85,6 +101,36 @@ async function createMockDaemonServer(options: {
 describe('stale daemon auto-restart on setup and idle connectOrStart', () => {
   afterEach(() => {
     vi.unstubAllEnvs()
+  })
+
+  it.each([
+    { scenario: 'all idle', tabs: [{ tabId: 42, attached: false }], expected: 'would-restart' },
+    { scenario: 'a second browser still working', tabs: [{ tabId: 42, attached: true }], expected: 'deferred' },
+    { scenario: 'missing attachment status', tabs: [{ tabId: 42 }], expected: 'deferred' },
+    { scenario: 'empty list', tabs: [], expected: 'deferred' },
+    { scenario: 'unavailable bridge', tabs: undefined, expected: 'deferred' },
+    { scenario: 'agent between steps', tabs: [{ tabId: 42, attached: false }], activeRuns: ['running'], expected: 'deferred' },
+  ])('checks legacy cached counts before setup with $scenario', async ({ tabs, expected, activeRuns }) => {
+    const idle = [{ tabId: 42, attached: false }]
+    const mock = await createMockDaemonServer({
+      version: '0.5.8',
+      clients: [
+        { clientId: 'a', transport: 'extension-ws', attachedTabCount: 4 },
+        { clientId: 'b', transport: 'extension-native', attachedTabCount: 0 },
+      ],
+      liveTabs: tabs && { a: idle, b: tabs },
+      activeRuns,
+    })
+    try {
+      const cfg = { ...TEST_CFG, port: mock.port, token: mock.token }
+      expect(await reconcileRunningDaemonForSetup(cfg, { dryRun: true })).toMatchObject({ status: expected })
+      if (expected === 'deferred') {
+        expect(await reconcileRunningDaemonForSetup(cfg)).toMatchObject({ status: 'deferred', reason: 'busy' })
+      }
+      expect(mock.shutdownCount()).toBe(0)
+    } finally {
+      await mock.close()
+    }
   })
 
   it('compares semver strings accurately including prereleases and malformed inputs', () => {

@@ -6,6 +6,16 @@ All notable changes to **BrowserPilot** (`browserpilot-cdp`) are documented in t
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-28
+
+### Changed
+- With the Chrome extension, `browserpilot open` and `browser_open_tab` prefer an idle tab in the same window with the exact URL, including its query and fragment. A reused page keeps its draft and group. If several background tabs match, choose a tab ID.
+- Use `open --new` or `reuse: false` to compare two copies. Newly opened AI tabs share one group per window by default. Agent guidance reserves named groups for explicit requests.
+
+### Fixed
+- Reading an existing page no longer moves it into an AI group. Follow-up calls can continue on a page the same session already selected or opened through a link.
+- End-of-turn cleanup preserves borrowed pages. The service counts live attachments separately from cached tabs, and setup checks older services for stale counts before deferring an update.
+
 ## [0.6.0] - 2026-12-27
 
 ### Added

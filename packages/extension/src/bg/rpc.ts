@@ -1,6 +1,7 @@
 import { saveTask, setPageApproval } from './task-history.js'
 import {
   compressRecordedSteps,
+  DEFAULT_TAB_GROUP_TITLE,
   isBlockedProfileWideCommand,
   isRestrictedUrl,
   TAB_GROUP_COLORS,
@@ -18,7 +19,7 @@ import {
   controlPreferences,
   saveConfig,
 } from './state.js'
-import { assertCurrentAttachment, assertUrlAllowed, detachTab, ensureAttached } from './tabs.js'
+import { assertCurrentAttachment, assertUrlAllowed, detachTab, ensureAttached, reuseIdlePage } from './tabs.js'
 import { forgetManagedTab, groupNewTab, ungroupTabIfManaged } from './tab-groups.js'
 import { executeBookmarkRpc } from './bookmarks.js'
 
@@ -42,10 +43,19 @@ export async function executeBridgeMethod(method: string, params: Record<string,
       const url = typeof params.url === 'string' && params.url ? params.url : 'about:blank'
       const active = params.active !== false
       const noGroup = Boolean(params.noGroup)
+      const reuse = params.reuse === true && !noGroup && bgState.config.autoAttach &&
+        (!params.tabGroup || params.tabGroup === DEFAULT_TAB_GROUP_TITLE)
+      const session = typeof params.sessionId === 'string' ? params.sessionId : null
+      if (reuse) {
+        const existing = await reuseIdlePage(url, active, session)
+        if (existing) return existing
+      }
       const tab = await chrome.tabs.create({ url, active })
       if (tab.id === undefined) throw new Error('Failed to create tab')
       if (!isRestrictedUrl(url)) {
-        const attachment = bgState.config.autoAttach ? await ensureAttached(tab.id, { noGroup }) : undefined
+        const attachment = bgState.config.autoAttach
+          ? await ensureAttached(tab.id, { noGroup, openSession: reuse ? session : undefined })
+          : undefined
         if (!noGroup) await groupNewTab(tab.id, {
           title: typeof params.tabGroup === 'string' ? params.tabGroup : undefined,
           color: params.tabGroupColor as TabGroupColor | undefined,
@@ -87,10 +97,18 @@ export async function executeBridgeMethod(method: string, params: Record<string,
     case 'tabs.attach': {
       const tabId = Number(params.tabId)
       const noGroup = Boolean(params.noGroup)
-      const record = await ensureAttached(tabId, noGroup ? { noGroup: true } : undefined)
-      if (!noGroup && !record.noGroup) {
+      const title = typeof params.tabGroup === 'string' ? params.tabGroup.trim() : ''
+      const separate = title !== '' && title !== DEFAULT_TAB_GROUP_TITLE
+      const session = typeof params.sessionId === 'string' ? params.sessionId : null
+      const record = await ensureAttached(tabId, {
+        noGroup,
+        openSession: noGroup || separate ? undefined : session,
+      })
+      // Opening a new tab or an AI popup already groups it at creation.
+      // Observing an existing tab must not move it into a new group.
+      if (!noGroup && !record.noGroup && separate) {
         await groupNewTab(tabId, {
-          title: typeof params.tabGroup === 'string' ? params.tabGroup : undefined,
+          title,
           color: params.tabGroupColor as TabGroupColor | undefined,
           attachment: record,
           restoreIndex: true,

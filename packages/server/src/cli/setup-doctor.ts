@@ -157,7 +157,7 @@ export async function runDoctorCommand(flags: CliFlags): Promise<void> {
 
   const cfg = await readDaemonConfig()
   const client = cfg ? new DaemonClient(cfg) : null
-  const health = await client?.health(1_500).catch(() => null)
+  const health = client && await verifyLegacyHealth(client, await client.health(1_500).catch(() => null), BROWSERPILOT_VERSION)
   const daemonRunning = Boolean(health)
   const connectedClients = health?.clients ?? []
   const selectedClientId = flags.client === undefined
@@ -357,6 +357,17 @@ export type SetupDaemonReconcileResult =
   | { status: 'restarted'; previousVersion: string; currentVersion: string; clients: number; reconnectPending?: true }
   | { status: 'restart-failed'; previousVersion: string; targetVersion: string; error: string }
 
+async function verifyLegacyHealth<T extends DaemonHealthProbe>(client: DaemonClient, health: T | null, targetVersion: string): Promise<T | null> {
+  if (!health?.clients?.length || deferredUpdate(health, targetVersion)?.reason !== 'busy') return health
+  const ids: string[] = []
+  for (const c of health.clients) {
+    if (!c.clientId || (c.transport !== 'extension-native' && c.transport !== 'extension-ws')) return health
+    ids.push(c.clientId)
+  }
+  if (!await client.confirmIdleExtensions(ids)) return health
+  return { ...health, clients: health.clients.map(c => ({ ...c, attachedTabCount: 0 })) }
+}
+
 function deferredUpdate(health: DaemonHealthProbe, targetVersion: string) {
   const currentVersion = health.version
   if (!currentVersion || currentVersion === targetVersion) return
@@ -392,7 +403,7 @@ export async function reconcileRunningDaemonForSetup(
   const expectedVersion = options.expectedVersion ?? BROWSERPILOT_VERSION
   const dryRun = Boolean(options.dryRun)
   const probe = options.deps?.probe ?? probeDaemonHealth
-  const health = await probe(cfg)
+  const health = await verifyLegacyHealth(new DaemonClient(cfg), await probe(cfg), expectedVersion)
   if (!health) return { status: 'stopped' }
   const deferred = deferredUpdate(health, expectedVersion)
   if (deferred) return deferred

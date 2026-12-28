@@ -5,10 +5,11 @@ import {
 } from '@browserpilot/protocol'
 import { restoreManagedTabs, ungroupTabIfManaged } from './tab-groups.js'
 import { sendEvent } from './bridge.js'
-import { interruptTasks, pendingApprovals } from './task-history.js'
+import { interruptTasks, pendingApprovals, recentTasks } from './task-history.js'
 import {
   bgState,
   broadcastUiUpdate,
+  getSingleTabInfo,
   logActivity,
   pushControlBanner,
   STORAGE_ATTACHED_KEY,
@@ -20,6 +21,7 @@ interface PersistedAttachedTab {
   tabId: number
   attachedAt: number
   noGroup?: boolean
+  openSession?: string | null
   lastPinnedVar?: string
 }
 
@@ -63,6 +65,7 @@ export async function persistAttachedTabs(): Promise<void> {
       tabId: r.tabId,
       attachedAt: r.attachedAt,
       noGroup: r.noGroup,
+      openSession: r.openSession,
       lastPinnedVar: r.lastPinnedVar,
     }))
     await chrome.storage.session.set({ [STORAGE_ATTACHED_KEY]: entries })
@@ -136,6 +139,7 @@ export async function restoreAttachedTabsOnBoot(): Promise<void> {
         restoredAt: Date.now(),
         lastCommandAt: 0,
         noGroup: saved?.noGroup,
+        openSession: saved?.openSession,
         lastPinnedVar: saved?.lastPinnedVar,
         childSessions: new Map(),
         needsChildTargetRecovery: true,
@@ -185,15 +189,68 @@ async function resumeAttachedTab(record: AttachedTabRecord): Promise<AttachedTab
   return record
 }
 
+function matchesIdlePage(tab: chrome.tabs.Tab, url: string): boolean {
+  return tab.url === url && !tab.pendingUrl && tab.status === 'complete' && !tab.pinned && !tab.discarded
+}
+
+/** Borrow an idle page, or continue an earlier open from this session.
+ * Never navigate a tab, drop its draft or use a partial match (including a different view). */
+export async function reuseIdlePage(rawUrl: string, active: boolean, session: string | null) {
+  if (!/^https?:\/\//i.test(rawUrl)) return
+  const url = new URL(rawUrl)
+  if (url.username || url.password) return
+  await bgState.workerReady
+  assertUrlAllowed(url.href)
+  const pages = (await chrome.tabs.query({ currentWindow: true }))
+    .filter((tab): tab is chrome.tabs.Tab & { id: number } => tab.id !== undefined && matchesIdlePage(tab, url.href))
+  if (!pages.length) return
+  const targets = await chrome.debugger.getTargets()
+  const running = recentTasks().filter(task => task.status === 'running')
+  const approvals = pendingApprovals()
+  const available = pages.filter(({ id }) => {
+    if (bgState.inFlightAttaches.has(id) || bgState.takenOverTabs.has(id) || running.some(task => task.tabId === id)) return false
+    const rec = bgState.attachedTabs.get(id)
+    if (rec) return rec.openSession === session && canAutoReleaseTab(id, rec)
+    return !(bgState.codegen.active && bgState.codegen.tabId === id) && !approvals.some(p => p.tabId === id) &&
+      !targets.some(t => t.tabId === id && t.attached)
+  })
+  if (!available.length) return
+  const prior = available.filter(t => bgState.attachedTabs.has(t.id))
+  const candidates = prior.length ? prior : available
+  const match = candidates.find(t => t.active) ?? (candidates.length === 1 ? candidates[0] : undefined)
+  if (!match) {
+    throw new Error('Multiple idle tabs match this URL. Select a tabId from browser_tabs or request a new copy with reuse:false (--new).')
+  }
+  const tabId = match.id
+  const previous = bgState.attachedTabs.get(tabId)
+  const record = previous ? await resumeAttachedTab(previous)
+    : await ensureAttached(tabId, { openSession: session, reuse: { url: url.href, windowId: match.windowId } })
+  try {
+    if (active && !match.active) await chrome.tabs.update(tabId, { active: true })
+    const current = await getSingleTabInfo(tabId)
+    assertCurrentAttachment(record)
+    if (!current || current.url !== url.href || current.windowId !== match.windowId || current.controlStatus !== 'ready') {
+      throw new Error('The existing tab changed during attachment. Check the tab list before continuing.')
+    }
+    return { ...current, reused: true }
+  } catch (error) {
+    if (!previous && bgState.attachedTabs.get(tabId) === record) await detachTab(tabId)
+    throw error
+  }
+}
+
 export async function ensureAttached(
   tabId: number,
-  options?: { noGroup?: boolean },
+  options?: { noGroup?: boolean; openSession?: string | null; reuse?: { url: string; windowId: number } },
 ): Promise<AttachedTabRecord> {
   await bgState.workerReady
   if (bgState.config.paused) {
     throw new Error('BrowserPilot is paused by user in the extension popup.')
   }
   const inflight = bgState.inFlightAttaches.get(tabId)
+  if (options?.reuse && (inflight || bgState.attachedTabs.has(tabId) || bgState.takenOverTabs.has(tabId))) {
+    throw new Error('The matching tab is now in use. Check the tab list before continuing.')
+  }
   if (inflight) return inflight
 
   const existing = bgState.attachedTabs.get(tabId)
@@ -206,7 +263,13 @@ export async function ensureAttached(
     assertUrlAllowed(url)
     if (tab.pendingUrl) assertUrlAllowed(tab.pendingUrl)
 
-    await removeForeignExtensionIframes(tabId)
+    if (options?.reuse) {
+      if (tab.windowId !== options.reuse.windowId || !matchesIdlePage(tab, options.reuse.url)) {
+        throw new Error('The existing tab changed before attachment. Check the tab list before continuing.')
+      }
+    } else {
+      await removeForeignExtensionIframes(tabId)
+    }
 
     try {
       await chrome.debugger.attach({ tabId }, CDP_PROTOCOL_VERSION)
@@ -228,6 +291,7 @@ export async function ensureAttached(
       attachedAt: now,
       lastCommandAt: now,
       noGroup: options?.noGroup,
+      openSession: options?.openSession,
       childSessions: new Map(),
     }
     bgState.takenOverTabs.delete(tabId)

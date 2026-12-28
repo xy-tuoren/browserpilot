@@ -159,6 +159,9 @@ describe('LCU-Inspired Enhancements: Strict MCP Schemas, Host Stop Hooks & macOS
       expect(bodyText).toContain('browser_snapshot')
       expect(bodyText).toContain('browser_exec')
       expect(bodyText).toContain('browser_handoff')
+      expect(bodyText).toContain('browser_tabs')
+      expect(bodyText).toMatch(/reuse .*tabId/i)
+      expect(bodyText).toMatch(/omit `tabGroup` unless the user/i)
       expect(BROWSERPILOT_MCP_INSTRUCTIONS).toContain('pure CDP')
     } finally {
       await httpMcp.close()

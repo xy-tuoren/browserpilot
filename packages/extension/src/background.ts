@@ -232,7 +232,10 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
   // next link a human opens. Only a recent dispatched gesture qualifies.
   const groupPopup = !opener.noGroup && Date.now() - (opener.lastInputAt ?? 0) <= POPUP_GROUP_GESTURE_MS
   const parentGroup = bgState.managedTabs.get(details.sourceTabId)
-  void ensureAttached(details.tabId, { noGroup: opener.noGroup })
+  void ensureAttached(details.tabId, {
+    noGroup: opener.noGroup,
+    openSession: groupPopup ? opener.openSession : undefined,
+  })
     .then(async (attachment) => {
       if (groupPopup) {
         await groupNewTab(details.tabId, {

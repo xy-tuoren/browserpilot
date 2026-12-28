@@ -68,6 +68,8 @@ export interface AttachedTabRecord {
   activeCommands?: number
   handoffActive?: boolean
   noGroup?: boolean
+  /** Session that first opened or selected the tab. Null means no session ID, undefined disallows reuse. */
+  openSession?: string | null
   detaching?: Promise<void>
   childSessions: Map<string, AttachedTargetInfo>
   needsChildTargetRecovery?: boolean

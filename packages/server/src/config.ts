@@ -82,7 +82,7 @@ export interface DaemonHealthProbe {
   version?: string
   pid?: number
   uptimeMs?: number
-  clients?: Array<{ clientId?: string; attachedTabCount?: number; extensionId?: string; extensionVersion?: string }>
+  clients?: Array<{ clientId?: string; transport?: string; attachedTabCount?: number; extensionId?: string; extensionVersion?: string }>
 }
 
 export async function probeDaemonHealth(cfg: DaemonConfigFile): Promise<DaemonHealthProbe | null> {

@@ -1,12 +1,15 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import path from 'node:path'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { expect, it, vi } from 'vitest'
 import * as agentRegistry from '../src/agent/index.js'
 import { writeDaemonRuntimeInfo } from '../src/config.js'
 import { monoContrast } from '../../../scripts/test-contrast.js'
 import { poll } from '../../extension/test/helpers/browser-cdp.js'
 import { DaemonClient, executeTool, listShortcuts, saveShortcut } from '../src/index.js'
+import { runCli } from './helpers/cli.js'
 import { attach, chrome, clickCardButton, setPanelLanguage, switchLanguage, withPanel } from './helpers/sidepanel.js'
 
 it.skipIf(!chrome)('uses the settings approval mode for real page input, including trust and revocation', async () => {
@@ -544,6 +547,169 @@ it.skipIf(!chrome)('allows sidepanel AI in browser-only mode to directly save ca
   }
 }, 30_000)
 
+it.skipIf(!chrome)('reuses an idle exact page without reloading its draft, moving it or claiming it for cleanup', async () => {
+  await withPanel(async ({ browser, daemon, page, panel, url }) => {
+    const ctx = daemon.createToolContext()
+    const manager = ctx.getManager(ctx.listClients()[0].clientId)
+    const original = (await manager.listTabs()).find(t => t.url === url)!
+    await page.fill('#notes', 'unfinished')
+    // Release the fixture's own CDP session. A DevTools target is not idle.
+    await browser.send('Target.detachFromTarget', { sessionId: page.sessionId })
+    const draft = async () => (await manager.getOrAttachTab(original.tabId)).locator('#notes').inputValue()
+    const open = (target: string) => executeTool(ctx, 'browser_open_tab', { url: target, background: true })
+    const result = await open(url)
+    expect(result.isError).toBeFalsy()
+    expect(result.meta).toMatchObject({ tabId: original.tabId, reused: true })
+    expect(result.structuredContent).toMatchObject({ tabId: original.tabId, reused: true })
+    for (let i = 0; i < 3; i++) {
+      expect((await open(url)).meta).toMatchObject({ tabId: original.tabId, reused: true })
+    }
+    expect((await manager.listTabs()).filter(t => t.url === url)).toHaveLength(1)
+    expect(await panel.evaluate('chrome.tabGroups.query({})')).toHaveLength(0)
+    expect(await draft()).toBe('unfinished')
+    const cleanup = await manager.endTurn({ closeOpenedTabs: true })
+    expect(cleanup.closedTabIds).toEqual([])
+    expect((await manager.listTabs()).find(t => t.tabId === original.tabId)).toMatchObject({ attached: false, url })
+    expect((await open(url)).meta).toMatchObject({ tabId: original.tabId, reused: true })
+    const other = await open(url + '&view=other')
+    expect(other.meta?.tabId).not.toBe(original.tabId)
+    expect((await manager.listTabs()).find(t => t.tabId === other.meta?.tabId)?.groupTitle).toBe('browserpilot')
+    expect(await draft()).toBe('unfinished')
+  })
+}, 20_000)
+
+it.skipIf(!chrome)('continues a page observed by this session without taking another session’s tab', async () => {
+  await withPanel(async ({ browser, daemon, page, url }) => {
+    const ctx = daemon.createToolContext()
+    const manager = daemon.getManager()
+    const original = (await manager.listTabs()).find(t => t.url === url)!
+    await browser.send('Target.detachFromTarget', { sessionId: page.sessionId })
+    const observe = await executeTool(ctx, 'browser_snapshot', { tabId: original.tabId, sessionId: 'review' })
+    expect(observe.isError).toBeFalsy()
+    const open = (sessionId: string) => executeTool(ctx, 'browser_open_tab', { url, sessionId, background: true })
+    expect((await open('review')).meta).toMatchObject({ tabId: original.tabId, reused: true })
+    const other = await open('elsewhere')
+    expect(other.meta).toMatchObject({ reused: false })
+    expect(other.meta?.tabId).not.toBe(original.tabId)
+    expect((await open('review')).meta).toMatchObject({ tabId: original.tabId, reused: true })
+    expect((await manager.listTabs()).find(t => t.tabId === original.tabId)?.groupId).toBeUndefined()
+  })
+}, 20_000)
+
+it.skipIf(!chrome)('keeps cleanup ownership only for new pages still in the same turn', async () => {
+  await withPanel(async ({ daemon, url }) => {
+    const ctx = daemon.createToolContext()
+    const manager = daemon.getManager()
+    const open = (view: string) => executeTool(ctx, 'browser_open_tab', { url: url + '&view=' + view, background: true })
+    const created = await open('temporary')
+    const released = await open('saved')
+    await manager.getTransport().detachTab(released.meta!.tabId as number)
+    expect((await open('saved')).meta).toMatchObject({ tabId: released.meta?.tabId, reused: true })
+    expect((await open('temporary')).meta).toMatchObject({ tabId: created.meta?.tabId, reused: true })
+    const result = await manager.endTurn({ closeOpenedTabs: true })
+    expect(result.closedTabIds).toEqual([created.meta?.tabId])
+    expect(result.detachedTabIds).toContain(released.meta?.tabId)
+    expect((await manager.listTabs()).some(t => t.tabId === released.meta?.tabId)).toBe(true)
+  })
+}, 20_000)
+
+it.skipIf(!chrome)('never creates another copy to resolve ambiguous drafts or moves a matching manual group', async () => {
+  await withPanel(async ({ daemon, panel, url }) => {
+    const ctx = daemon.createToolContext()
+    const link = url + '&view=drafts'
+    const create = () => panel.evaluate(`chrome.tabs.create({url:${JSON.stringify(link)},active:false}).then(t=>t.id)`) as Promise<number>
+    const first = await create()
+    const second = await create()
+    await panel.wait(`chrome.tabs.query({currentWindow:true}).then(ts=>ts.filter(t=>t.url===${JSON.stringify(link)}&&t.status==='complete').length===2)`)
+    const manual = await panel.evaluate(`chrome.tabs.group({tabIds:[${first}]}).then(id=>chrome.tabGroups.update(id,{title:'My docs'})).then(g=>g.id)`)
+    const open = () => executeTool(ctx, 'browser_open_tab', { url: link, background: true })
+    const ambiguous = await open()
+    expect(ambiguous.isError).toBe(true)
+    expect(ambiguous.content[0].text).toMatch(/multiple.*tab/i)
+    const manager = daemon.getManager()
+    expect((await manager.listTabs()).filter(t => t.url === link)).toHaveLength(2)
+    await panel.evaluate(`chrome.tabs.update(${first}, { active: true })`)
+    expect((await open()).meta).toMatchObject({ tabId: first, reused: true })
+    await manager.endTurn({ closeOpenedTabs: true })
+    const tabs = await manager.listTabs()
+    expect(tabs.find(t => t.tabId === first)).toMatchObject({ groupId: manual, groupTitle: 'My docs', attached: false })
+    expect(tabs.find(t => t.tabId === second)?.groupId).toBeUndefined()
+  })
+}, 20_000)
+
+it.skipIf(!chrome)('keeps busy sessions, pinned tabs and other windows out of idle page matching', async () => {
+  await withPanel(async ({ daemon, panel, url }) => {
+    const ctx = daemon.createToolContext()
+    const manager = daemon.getManager()
+    const link = url + '&view=work'
+    const open = async (sessionId: string) => {
+      const result = await executeTool(ctx, 'browser_open_tab', { url: link, background: true, sessionId })
+      expect(result.isError, result.content[0].text).toBeFalsy()
+      return result.structuredContent!
+    }
+    const first = await open('a')
+    const other = await open('b')
+    expect(other.tabId).not.toBe(first.tabId)
+    expect(await open('a')).toMatchObject({ tabId: first.tabId, reused: true })
+    const source = (await manager.listTabs()).find(t => t.tabId === first.tabId)!
+    expect(source.groupId).toBeDefined()
+    expect((await manager.listTabs()).find(t => t.tabId === other.tabId)?.groupId).toBe(source.groupId)
+    await manager.getTransport().detachTab(first.tabId!)
+    await panel.evaluate(`chrome.tabs.update(${first.tabId}, {pinned:true})`)
+    const next = await open('a')
+    expect(next.reused).toBe(false)
+    expect((await manager.listTabs()).find(t => t.tabId === next.tabId)?.groupId).toBe(source.groupId)
+    const second = await panel.evaluate(`chrome.windows.create({focused:true,url:${JSON.stringify(url + '-other')}}).then(w=>w.id)`)
+    await panel.wait('chrome.windows.getLastFocused().then(w => w.id === ' + second + ')')
+    const isolated = await open('b')
+    expect(isolated.reused).toBe(false)
+    const tab = (await manager.listTabs()).find(t => t.tabId === isolated.tabId)!
+    expect(tab.windowId).toBe(second)
+    expect(tab.groupTitle).toBe('browserpilot')
+    expect(tab.groupId).not.toBe(source.groupId)
+  })
+}, 30_000)
+
+it.skipIf(!chrome)('keeps CLI and MCP follow-ups on one tab and groups only new pages unless explicitly named', async () => {
+  await withPanel(async ({ daemon, panel, url }) => {
+    const { host, port, token } = daemon.getConfig()
+    await writeDaemonRuntimeInfo(daemon.getConfig())
+    const open = async (link: string, ...flags: string[]) => {
+      const result = await runCli(process.env.BROWSERPILOT_HOME!, ['open', ...flags, link, '--background', '--json'])
+      expect(result.code, result.stderr).toBe(0)
+      return JSON.parse(result.stdout) as { tabId: number; reused: boolean }
+    }
+    const groups = () => panel.evaluate('chrome.tabGroups.query({}).then(gs=>gs.map(g=>g.title).sort())')
+    const manager = daemon.getManager()
+    const link = url + '&view=review'
+    const first = await open(link)
+    expect(first.reused).toBe(false)
+    const groupId = (await manager.listTabs()).find(t => t.tabId === first.tabId)?.groupId
+    expect(groupId).toBeDefined()
+    const mcp = new Client({ name: 'tab-reuse', version: '1' })
+    try {
+      await mcp.connect(new StreamableHTTPClientTransport(new URL(`http://${host}:${port}/mcp`), {
+        requestInit: { headers: { Authorization: 'Bearer ' + token } },
+      }))
+      const follow = await mcp.callTool({ name: 'browser_open_tab', arguments: { url: link, returnSnapshot: true, background: true } })
+      expect(follow.structuredContent).toMatchObject({ tabId: first.tabId, reused: true, operationId: expect.any(String) })
+      expect(await open(link)).toMatchObject({ tabId: first.tabId, reused: true })
+      expect((await manager.listTabs()).filter(t => t.url === link)).toHaveLength(1)
+      const other = await open(link + '#other')
+      const copy = await open(link, '--new')
+      expect(new Set([first.tabId, other.tabId, copy.tabId]).size).toBe(3)
+      expect(await groups()).toEqual(['browserpilot'])
+      const all = (await manager.listTabs()).filter(t => t.url.startsWith(link))
+      expect(all.every(t => t.groupId === groupId && !t.active)).toBe(true)
+      const separate = await open(link, '--tab-group', 'Separate review')
+      expect(separate.reused).toBe(false)
+      expect(await groups()).toEqual(['Separate review', 'browserpilot'])
+    } finally {
+      await mcp.close()
+    }
+  })
+}, 35_000)
+
 it.skipIf(!chrome)('groups the first new AI tab by default and resumes grouping without moving earlier tabs', async () => {
   await withPanel(async ({ daemon, panel, url }) => {
     const ctx = daemon.createToolContext()
@@ -592,15 +758,17 @@ it.skipIf(!chrome)('keeps existing tabs intact and shares one AI tab group per w
     const five = [0, 1, 2, 3, 4]
     const original = (await pages())[0].tabId
     await run('browser_snapshot', { tabId: original })
-    expect((await pages()).find(t => t.tabId === original)?.groupTitle).toBe('browserpilot')
-    // Upgrading an already-attached tab from default `browserpilot` to a named task group works cleanly,
-    // while a subsequent different group name leaves the named task group intact.
+    expect((await pages()).find(t => t.tabId === original)?.groupId).toBeUndefined()
+    // An explicit group request can group an existing ungrouped page. A later
+    // request must leave that named group intact.
     await run('browser_snapshot', { tabId: original, tabGroup: 'Upgrade Task' })
     expect((await pages()).find(t => t.tabId === original)?.groupTitle).toBe('Upgrade Task')
     await run('browser_snapshot', { tabId: original, tabGroup: 'Should Not Steal' })
     expect((await pages()).find(t => t.tabId === original)?.groupTitle).toBe('Upgrade Task')
     await manager.getTransport().detachTab(original)
     expect((await pages()).find(t => t.tabId === original)?.groupId).toBeUndefined()
+    // A released tab can stay cached for reattachment without keeping the browser busy.
+    expect(ctx.listClients().find(c => c.clientId === clientId)?.attachedTabCount).toBe(0)
 
     // Pulling an earlier existing tab into a distant managed group restores its original index on detach.
     const beforeIdx = await panel.evaluate(`chrome.tabs.get(${original}).then(t => t.index)`) as number
@@ -616,9 +784,9 @@ it.skipIf(!chrome)('keeps existing tabs intact and shares one AI tab group per w
     await manager.closeTab(tail.tabId)
     await manager.closeTab(spacer.tabId)
 
-    // Re-attach original into default `browserpilot` so the rest of the test verifies coexistence
+    // Ordinary reads should never move the user's page into a group.
     await run('browser_snapshot', { tabId: original })
-    expect((await pages()).find(t => t.tabId === original)?.groupTitle).toBe('browserpilot')
+    expect((await pages()).find(t => t.tabId === original)?.groupId).toBeUndefined()
     for (const batch of [1, 2]) {
       const prefix = url + '-existing-' + batch + '-'
       await Promise.all(five.map(i => browser.send('Target.createTarget', { url: prefix + i, background: true })))
@@ -692,10 +860,12 @@ it.skipIf(!chrome)('distinguishes AI and manual popups and never mixes windows o
     await tab.page.click('#next')
     const agent = await poll(async () => {
       const popup = await lookup('-agent')
-      return popup?.groupTitle === 'browserpilot' ? popup : undefined
+      return popup?.groupTitle === 'browserpilot' && popup.status === 'complete' ? popup : undefined
     }, 'AI popup has a group')
     expect((await lookup('-human'))?.groupId).toBeUndefined()
-    expect((await lookup(''))?.groupId).toBe(agent.groupId)
+    expect((await lookup(''))?.groupId).toBeUndefined()
+    const follow = await executeTool(ctx, 'browser_open_tab', { url: agent.url, background: true })
+    expect(follow.meta).toMatchObject({ reused: true, tabId: agent.tabId })
     const sibling = await manager.openTab({ url: url + '-sibling', active: false })
     const firstWindow = await manager.listTabs()
     expect(firstWindow.find(t => t.tabId === sibling.tabId)?.groupId).toBe(agent.groupId)

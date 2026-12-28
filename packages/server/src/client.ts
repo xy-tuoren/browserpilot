@@ -469,6 +469,26 @@ export class DaemonClient {
     }
   }
 
+  /** Older daemons count cached tabs after detach. Only a complete live read
+   * from every extension and an idle agent runner can disprove that count. */
+  async confirmIdleExtensions(clientIds: string[]): Promise<boolean> {
+    if (!clientIds.length) return false
+    const signal = AbortSignal.timeout(2_500)
+    try {
+      const results = await Promise.all(clientIds.map(async clientId => {
+        const result = await this.callTool('browser_tabs', { clientId }, undefined, { signal })
+        const tabs = result.meta?.tabs
+        return !result.isError && Array.isArray(tabs) && tabs.length > 0 &&
+          tabs.every(tab => Number.isSafeInteger(tab?.tabId) && tab.attached === false)
+      }))
+      if (!results.every(Boolean)) return false
+      const agents = await this.request<{ ok: boolean; activeRuns?: unknown }>('GET', '/api/agents', undefined, { signal })
+      return agents.ok === true && Array.isArray(agents.activeRuns) && agents.activeRuns.length === 0
+    } catch {
+      return false
+    }
+  }
+
   async listAgents(): Promise<DetectedAgentInfo[]> {
     const res = await this.request<{ agents: DetectedAgentInfo[] }>('GET', '/api/agents')
     return res.agents ?? []

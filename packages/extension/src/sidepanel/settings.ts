@@ -330,7 +330,7 @@ export function mountSettings(isActive: () => boolean, refresh: () => Promise<vo
     $('sp-row-auto-attach').title = t.autoAttachTip
     setText('sp-lbl-auto-release', cn ? '任务结束后自动释放控制' : 'Auto-release after tasks')
     $('sp-row-auto-release').title = t.autoReleaseTip
-    setText('sp-lbl-groups', cn ? '自动分组 AI 控制的标签页' : 'Group AI-controlled tabs')
+    setText('sp-lbl-groups', t.groupTabs)
     $('sp-row-groups').title = t.groupTabsTip
     setText('sp-lbl-lang', cn ? '界面语言' : 'Language')
     setText('sp-lbl-theme', cn ? '外观主题' : 'Theme')

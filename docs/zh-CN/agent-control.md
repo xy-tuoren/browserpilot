@@ -27,7 +27,12 @@ BrowserPilot 提供幂等的批次执行与回执机制，让 AI Agent 能够以
 
 ## 标签页分组
 
-「自动分组 AI 新开的标签页」默认开启。AI 在窗口中新开第一个标签页时会创建 `browserpilot` 组，后续新页和并行任务共用这个组。读取、选择或操作已有标签页会保留原分组。遇到同名的用户组时，新页保持未分组。
+继续处理同一页面时，沿用原来的 `clientId` 和 `tabId`。通过 Chrome 扩展打开 HTTP(S) 网址时，`browserpilot open` 和 `browser_open_tab` 会优先复用当前窗口里完整网址匹配的空闲页，查询参数和 `#` 后的内容也要一致。结果中的 `reused: true` 表示沿用了已有页面，草稿和分组都保留。任务结束时请保留该页。若有多个无法区分的后台页，先用 `browserpilot tabs` 选定标签 ID。
+
+- 需要两份页面做对照时，用 `browserpilot open <网址> --new` 或传 `reuse: false`。新页仍加入同一个 AI 组。
+- 固定页、加载中、已被 Chrome 休眠或正在使用的页面会跳过。指定独立组名或 `--no-group` 会新开页面。直连 CDP 和旧版扩展仍沿用原来的新开行为。
+
+「新开的 AI 标签页共用分组」默认开启。AI 在窗口中新开第一个标签页时会创建 `browserpilot` 组，后续新页和并行任务共用这个组。读取、选择或操作已有标签页会保留原分组。遇到同名的用户组时，新页保持未分组。
 
 - 只有用户要求单独分组时，才在 `browserpilot open` 或 `session new` 中指定 `--tab-group "组名"`。单次命令的组名不会修改会话默认值。
 - 临时查资料可以用 `browserpilot open <网址> --background --no-group`。切换自动分组只影响后续新页。

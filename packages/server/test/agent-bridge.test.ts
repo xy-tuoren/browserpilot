@@ -578,11 +578,16 @@ process.stdout.write(prompt.includes('remembered_selector') ? 'HAS_MEMORY' : 'NO
     expect(result.stderr).not.toContain('/tmp/a.txt')
   })
 
-  it('does not turn a task prompt into a tab group name', () => {
+  it('keeps follow-up tasks on the same page without suggesting a group per task', async () => {
     const req = { prompt: '查看最近的订单并核对金额', activeTab: { tabId: 9, title: 'Dashboard' } }
     expect(resolveTaskTabGroup(req)).toBeUndefined()
     expect(resolveTaskTabGroup({ ...req, tabGroup: '  ' })).toBeUndefined()
     expect(resolveTaskTabGroup({ ...req, tabGroup: '  Orders  ' })).toBe('Orders')
+    const enriched = await buildContextualPrompt(req.prompt, req.activeTab)
+    expect(enriched).toContain('Active tabId: 9')
+    expect(enriched).toMatch(/reuse this tab/i)
+    expect(enriched).toMatch(/omit `tabGroup` unless the user/i)
+    expect(enriched).not.toMatch(/pass a concise task name/i)
   })
 
   it('injects active tab context & local Site Memory into Stdio agents and supports scheduled agentPrompt runs', async () => {

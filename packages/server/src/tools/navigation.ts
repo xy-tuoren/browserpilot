@@ -69,16 +69,17 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
   },
   {
     name: 'browser_open_tab',
-    description: 'Open and attach a new tab, optionally at a URL.',
+    description: 'Open a URL. In Chrome, reuse an idle exact match in this window when possible. Keep reused pages open.',
     inputSchema: {
       type: 'object',
       properties: {
         url: { type: 'string', description: 'URL to open (default about:blank)' },
+        reuse: { type: 'boolean', description: 'Set false to force a new tab, e.g. to compare two copies.' },
         returnSnapshot: { type: 'boolean', description: 'Include the initial page and refs (up to 8000 chars)' },
         active: { type: 'boolean', description: 'Focus the new tab (default true)' },
         background: { type: 'boolean', description: 'Open in background without stealing window focus (alias for active: false)' },
         noGroup: { type: 'boolean', description: 'Do not place the tab into a Chrome Tab Group' },
-        tabGroup: { type: 'string', description: 'Short task name for the Chrome Tab Group (default "browserpilot")' },
+        tabGroup: { type: 'string', description: 'Only for a separate group requested by the user. Omit to share the window’s AI group.' },
         tabGroupColor: { type: 'string', description: 'Optional Tab Group color' },
         sessionId: { type: 'string' },
       },
@@ -101,7 +102,7 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
       properties: {
         tabId: { type: 'number' },
         urlContains: { type: 'string' },
-        tabGroup: { type: 'string', description: 'Short task name for the Chrome Tab Group' },
+        tabGroup: { type: 'string', description: 'Omit unless the user requests a separate group.' },
         noGroup: { type: 'boolean', description: 'Skip grouping when attaching' },
         sessionId: { type: 'string' },
       },
@@ -168,7 +169,7 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
           type: 'boolean',
           description: 'Wrap output in <untrusted_page_content> boundary',
         },
-        tabGroup: { type: 'string', description: 'Short task name for the Chrome Tab Group' },
+        tabGroup: { type: 'string', description: 'Omit unless the user requests a separate group.' },
         noGroup: { type: 'boolean', description: 'Skip grouping when attaching' },
       },
     },
@@ -406,9 +407,10 @@ export async function executeNavigationTool(
       const targetUrl = normalizeNavigationUrl(args.url as string | undefined)
       const noGroup = Boolean(args.noGroup)
       const active = args.background === true ? false : (args.active as boolean | undefined)
-      const tab = await manager.openTab({
+      const { tab, reused } = await manager.openTabWithInfo({
         url: targetUrl,
         active,
+        reuse: args.reuse !== false && !noGroup,
         noGroup,
         tabGroup: noGroup ? undefined : ((args.tabGroup as string | undefined) ?? ctx.tabGroup),
         tabGroupColor: noGroup ? undefined : ((args.tabGroupColor as TabGroupColor | undefined) ?? ctx.tabGroupColor),
@@ -416,13 +418,14 @@ export async function executeNavigationTool(
       })
       await ctx.validateTab?.(tab)
       if (sessionId) manager.getOrCreateSession(sessionId).activeTabId = tab.tabId
-      if (/^https?:\/\//i.test(targetUrl)) {
+      if (!reused && /^https?:\/\//i.test(targetUrl)) {
         await waitForPageLoad(tab.session, { timeoutMs: 10_000, idleMs: 250, ignoreAboutBlank: true }).catch(() => {})
       }
       const meta = await tab.page.getUrlAndTitle().catch(() => ({ url: targetUrl, title: '' }))
-      const message = `Opened and attached tab [${tab.tabId}]: ${meta.url}${meta.title ? ` ("${meta.title}")` : ''}`
+      const message = `${reused ? 'Reused existing tab' : 'Opened and attached tab'} [${tab.tabId}]: ${meta.url}${meta.title ? ` ("${meta.title}")` : ''}`
       if (args.returnSnapshot === true) markObservation(tab)
-      return actionResult(tab, message, args.returnSnapshot === true, undefined, { tabId: tab.tabId, ...meta })
+      return actionResult(tab, message, args.returnSnapshot === true,
+        { status: 'completed', next: 'observe', reused }, { tabId: tab.tabId, ...meta, reused })
     }
 
     case 'browser_close_tab': {
@@ -450,8 +453,8 @@ export async function executeNavigationTool(
       const selectNoGroup = Boolean(args.noGroup)
       const selectAttachOpts = selectNoGroup
         ? { noGroup: true }
-        : ctx.tabGroup || ctx.tabGroupColor
-          ? { tabGroup: ctx.tabGroup, tabGroupColor: ctx.tabGroupColor }
+        : ctx.tabGroup || ctx.tabGroupColor || sessionId
+          ? { tabGroup: ctx.tabGroup, tabGroupColor: ctx.tabGroupColor, sessionId }
           : undefined
       const tab = await manager.getOrAttachTab(targetId, selectAttachOpts)
       await ctx.validateTab?.(tab)

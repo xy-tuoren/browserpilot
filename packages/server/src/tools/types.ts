@@ -32,6 +32,7 @@ export type AgentReceipt = {
   status: 'verified' | 'completed' | 'failed' | 'rejected' | 'unknown' | 'observed' | 'ready' | 'running' | 'cancelled'
   operationId?: string
   cached?: boolean
+  reused?: boolean
   cancelRequested?: boolean
   choiceIndex?: number
   currentStep?: number

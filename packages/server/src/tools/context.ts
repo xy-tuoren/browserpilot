@@ -376,7 +376,7 @@ export const CONTEXT_TOOL_DEFINITIONS: ToolDefinition[] = [
         tabId: { type: 'number' },
         tabGroup: {
           type: 'string',
-          description: 'Group name for opened or attached tabs',
+          description: 'Omit unless the user requests a separate group.',
         },
         timeoutMs: { type: 'number' },
         tracePath: {

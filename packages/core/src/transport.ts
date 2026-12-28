@@ -28,12 +28,19 @@ export interface CDPSendOptions {
 export interface CreateTabOptions {
   url?: string
   active?: boolean
+  /** The extension may attach an idle exact match in the current window instead. */
+  reuse?: boolean
+  sessionId?: string
   tabGroup?: string
   tabGroupColor?: TabGroupColor
   noGroup?: boolean
 }
 
+export type CreateTabResult = TabInfo & { reused?: boolean }
+
 export interface AttachTabOptions {
+  /** Only a first attachment can establish the session for future URL reuse. */
+  sessionId?: string
   tabGroup?: string
   tabGroupColor?: TabGroupColor
   noGroup?: boolean
@@ -62,7 +69,7 @@ export interface CDPTransport {
   getExtensionConfig?(): Promise<ExtensionConfig | null>
   listDownloads?(): Promise<DownloadEntry[]>
   listTabs(): Promise<TabInfo[]>
-  createTab(options?: CreateTabOptions): Promise<TabInfo>
+  createTab(options?: CreateTabOptions): Promise<CreateTabResult>
   closeTab(tabId: number): Promise<void>
   activateTab(tabId: number): Promise<void>
   attachTab(tabId: number, options?: AttachTabOptions): Promise<TabInfo>

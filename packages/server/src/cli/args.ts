@@ -110,6 +110,7 @@ const BOOLEAN_FLAGS = new Set([
   'no-background',
   'background',
   'no-group',
+  'new',
   'verbose-errors',
   'console',
   'no-screenshots',

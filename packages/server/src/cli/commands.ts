@@ -12,12 +12,13 @@ function defaultCapturePath(filename: string): string {
 }
 
 function parseOpenFallbackMeta(text: string): Record<string, unknown> {
-  const m = /Opened and attached tab \[(\d+)\]:\s*(\S+)(?:\s+\("(.*)"\))?/.exec(text)
+  const m = /(?:Opened and attached|Reused existing) tab \[(\d+)\]:\s*(\S+)(?:\s+\("(.*)"\))?/.exec(text)
   if (!m) return { text }
   return {
     tabId: Number(m[1]),
     url: m[2],
     title: m[3] ?? '',
+    ...(m[0].startsWith('Reused') && { reused: true }),
   }
 }
 
@@ -362,6 +363,7 @@ export async function runDirectToolShortcutCommand(
       const background = Boolean(flags.background)
       const res = await callTool('browser_open_tab', {
         url: positional[1] || 'about:blank',
+        ...(flags.new && { reuse: false }),
         ...(flags.snapshot && { returnSnapshot: true }),
         ...(background ? { active: false, background: true } : {}),
         ...(noGroup ? { noGroup: true, tabGroup: undefined, tabGroupColor: undefined } : {}),

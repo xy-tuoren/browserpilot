@@ -48,7 +48,7 @@ describe('attached tab recovery after worker restart', () => {
       storage: {
         local: { set: async () => {} },
         session: {
-          get: async () => ({ [STORAGE_ATTACHED_KEY]: [{ tabId: 7, attachedAt: 123, lastPinnedVar: 'draftBeforeWorkerRestart' }] }),
+          get: async () => ({ [STORAGE_ATTACHED_KEY]: [{ tabId: 7, attachedAt: 123, openSession: 'review', lastPinnedVar: 'draftBeforeWorkerRestart' }] }),
           set: async () => {},
         },
       },
@@ -119,7 +119,7 @@ describe('attached tab recovery after worker restart', () => {
     foreignOwners.add(9)
     await restoreAttachedTabsOnBoot()
     expect([...bgState.attachedTabs.keys()]).toEqual([7, 8])
-    expect(bgState.attachedTabs.get(7)).toMatchObject({ attachedAt: 123, lastPinnedVar: 'draftBeforeWorkerRestart' })
+    expect(bgState.attachedTabs.get(7)).toMatchObject({ attachedAt: 123, openSession: 'review', lastPinnedVar: 'draftBeforeWorkerRestart' })
     expect(autoAttachCalls()).toEqual([])
     const first = await executeBridgeMethod('tabs.attach', { tabId: 7 })
     expect(first).toMatchObject({ childTargets: [child(7)] })

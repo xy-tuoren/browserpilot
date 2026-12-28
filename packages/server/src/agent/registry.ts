@@ -9,6 +9,7 @@ import type {
 import { ensureBrowserPilotHome, getBrowserPilotHomeDir } from '../config.js'
 import { withFileLock, writeFileAtomic } from '../file-store.js'
 import { getSiteMemory } from '../shortcuts-memory.js'
+import { TAB_REUSE_GUIDANCE } from './guidance.js'
 
 /**
  * Built-in local CLI agent adapter presets covering:
@@ -470,9 +471,7 @@ export async function buildContextualPrompt(
   }
 
   if (lines.length === 1) return prompt
-  lines.push(
-    '- Use BrowserPilot tools directly on this tab when possible, and pass a concise task name in `tabGroup` (2-5 words / 4-10 Chinese chars summarizing the goal) on your first browser tool call so Chrome\'s Tab Group reflects the task. Do not reorganize unrelated tabs unless asked.',
-  )
+  lines.push('- Reuse this tab for follow-up work. ' + TAB_REUSE_GUIDANCE)
   lines.push('')
   lines.push(prompt)
   return lines.join('\n')

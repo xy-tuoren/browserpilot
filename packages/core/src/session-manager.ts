@@ -13,7 +13,7 @@ import {
   type SessionExecResult,
 } from './session-sandbox.js'
 import { BrowserPilotTab } from './tab.js'
-import type { CDPTransport } from './transport.js'
+import type { AttachTabOptions, CDPTransport, CreateTabOptions } from './transport.js'
 import { assertNoPendingUserInput, isUserInputPending } from './user-input.js'
 import { sleep } from './wait.js'
 
@@ -109,7 +109,8 @@ export class SessionManager {
   }
 
   getAttachedTabCount(): number {
-    return this.tabs.size
+    // A temporary detach keeps the tab object for a later session resume.
+    return this.attachedTabIds.size
   }
 
   /** Drop cached observations for one tab without detaching it or resetting sessions. */
@@ -125,7 +126,7 @@ export class SessionManager {
 
   async getOrAttachTab(
     tabId: number,
-    options?: { tabGroup?: string; tabGroupColor?: TabGroupColor; noGroup?: boolean },
+    options?: AttachTabOptions,
   ): Promise<BrowserPilotTab> {
     assertNoPendingUserInput(this.transport, tabId)
     const explicitGroup = !options?.noGroup ? options?.tabGroup?.trim() : undefined
@@ -322,14 +323,11 @@ export class SessionManager {
     return { tabs: results, formatted: formatted || '(no matching open tabs)' }
   }
 
-  async openTab(options?: {
-    url?: string
-    active?: boolean
-    tabGroup?: string
-    tabGroupColor?: TabGroupColor
-    noGroup?: boolean
-    sessionId?: string
-  }): Promise<BrowserPilotTab> {
+  async openTab(options?: CreateTabOptions): Promise<BrowserPilotTab> {
+    return (await this.openTabWithInfo(options)).tab
+  }
+
+  async openTabWithInfo(options?: CreateTabOptions) {
     const session = options?.sessionId ? this.sessions.get(options.sessionId) : undefined
     const tabGroup = options?.noGroup ? undefined : options?.tabGroup?.trim() || session?.tabGroup
     const sessionColor = tabGroup === session?.tabGroup ? session?.tabGroupColor : undefined
@@ -338,15 +336,27 @@ export class SessionManager {
       ...options,
       tabGroup,
       tabGroupColor,
+      reuse: options?.reuse === true && !options.noGroup && (!tabGroup || tabGroup === DEFAULT_TAB_GROUP_TITLE),
     })
-    this.openedByAgentTabs.set(info.tabId, {
-      sessionId: options?.sessionId,
-      openedAt: Date.now(),
-    })
-    return await this.getOrAttachTab(
+    const reused = info.reused === true
+    if (reused) {
+      // Reopening a page we still own does not end that ownership. Borrowing
+      // a released page must never make it a target for closeOpenedTabs.
+      const owner = this.openedByAgentTabs.get(info.tabId)
+      if (!this.attachedTabIds.has(info.tabId) || owner?.sessionId !== options?.sessionId) {
+        this.openedByAgentTabs.delete(info.tabId)
+      }
+    } else {
+      this.openedByAgentTabs.set(info.tabId, {
+        sessionId: options?.sessionId,
+        openedAt: Date.now(),
+      })
+    }
+    const tab = await this.getOrAttachTab(
       info.tabId,
-      options?.noGroup ? { noGroup: true } : { tabGroup, tabGroupColor },
+      options?.noGroup || reused ? { noGroup: true } : { tabGroup, tabGroupColor, sessionId: options?.sessionId },
     )
+    return { tab, reused }
   }
 
   async closeTab(tabId: number): Promise<void> {
@@ -455,8 +465,8 @@ export class SessionManager {
     const tabGroupColor = noGroup ? undefined : options?.tabGroupColor ?? sessionColor
     const attachOpts = noGroup
       ? { noGroup: true }
-      : tabGroup || tabGroupColor
-        ? { tabGroup, tabGroupColor }
+      : tabGroup || tabGroupColor || options?.sessionId
+        ? { tabGroup, tabGroupColor, sessionId: options?.sessionId }
         : undefined
 
     if (options?.tabId !== undefined) {

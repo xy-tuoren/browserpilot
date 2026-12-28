@@ -502,10 +502,10 @@ describe.skipIf(!chromeBin)('@browserpilot/extension real Chrome MV3 zero-click 
     expect(detachedTab?.attached).toBe(false)
     expect(detachedTab?.groupId).toBeUndefined()
 
-    // 11b. Re-attaching groups into the default managed group (and honors noGroup: true).
+    // 11b. Re-attaching an existing page must preserve its position and grouping.
     const reattached = await transport.attachTab(existing!.tabId)
     expect(reattached.attached).toBe(true)
-    expect(reattached.groupTitle).toBe('browserpilot')
+    expect(reattached.groupId).toBeUndefined()
     await transport.detachTab(existing!.tabId)
     const afterSecondDetach = (await transport.listTabs()).find((t) => t.tabId === existing!.tabId)
     expect(afterSecondDetach?.attached).toBe(false)

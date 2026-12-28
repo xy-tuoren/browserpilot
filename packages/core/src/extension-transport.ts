@@ -15,7 +15,7 @@ import {
   type TabGroupColor,
   type TabInfo,
 } from '@browserpilot/protocol'
-import type { AttachTabOptions, CDPEventPacket, CDPSendOptions, CDPTransport, CreateTabOptions } from './transport.js'
+import type { AttachTabOptions, CDPEventPacket, CDPSendOptions, CDPTransport, CreateTabOptions, CreateTabResult } from './transport.js'
 
 export interface ExtensionChannel {
   send(message: BridgeMessage): void
@@ -277,8 +277,8 @@ export class ExtensionBridgeTransport implements CDPTransport {
     return res.tabs ?? []
   }
 
-  async createTab(options?: CreateTabOptions): Promise<TabInfo> {
-    return await this.rpc<TabInfo>('tabs.create', options as Record<string, unknown>)
+  async createTab(options?: CreateTabOptions): Promise<CreateTabResult> {
+    return await this.rpc<CreateTabResult>('tabs.create', options as Record<string, unknown>)
   }
 
   async closeTab(tabId: number): Promise<void> {

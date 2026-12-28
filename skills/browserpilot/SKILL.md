@@ -19,6 +19,7 @@ BrowserPilot controls the user's running Chrome browser (with existing logins, c
 
 ### Complete one task
 
+- Keep the same browser and tab for follow-ups. Check `browserpilot tabs` or `browser_tabs` before opening another page. Leave `tabGroup` unset unless the user asks for a separate group. Never turn a task title into a group name.
 - Start with the advertised tools. A browser-only agent gets `browser_batch` in its default profile. For a standalone MCP host use `browserpilot mcp --caps=interaction`. If a tool is absent, use the available individual actions and `browser_wait`.
 - Open or navigate with `returnSnapshot: true` to get page content and refs together. On existing pages use `browser_snapshot` or `browser_find`. Pin both `clientId` and `tabId` from the result. Use the exact observed refs, including for checks. Refresh after navigation or remounts. A full snapshot also labels visible status and alert regions.
 - For known steps on one tab, send one batch with the fresh observation's `operationId`. Use a new ID for each new plan. When a form remounts native fields during the plan, `recoverFields: true` can follow stable, uniquely identified fields. Prefer `strict: true` for named controls. Wait for the page's actual condition before using a newly rendered field. Finish with an assertion on the requested outcome. Set `returnSnapshot: true` explicitly when you need a receipt number or the current view on a failed check. Use `returnSnapshot: false` when the assertion suffices.
@@ -54,7 +55,7 @@ JSON
    ```
    - Always pass `--tab <id>` (or `tabId` in MCP) when multiple tabs are open so you never act on the wrong tab.
    - **Native Chrome Bookmarks**: use `browser_bookmarks` (CLI: `browserpilot bookmarks tree|search|add|mkdir|batch|update|move|remove`, sandbox: `bookmarks.*`) to inspect folders, search, and batch-save bookmarks directly into Chrome's live synced Bookmarks (with duplicate skipping and `ensureFolder` auto-folder creation) — never try to attach to `chrome://bookmarks` or edit `AccountBookmarks` files directly.
-   - **Tab groups**. Reuse an existing tab when appropriate. Leave `tabGroup` unset by default. BrowserPilot groups new tabs together per window and preserves existing groups. Use `--tab-group "<name>"` on `open` or `session new` only when the user requests a separate group. Only organize existing tabs on request. For silent lookups use `--background --no-group --json` (MCP `background: true, noGroup: true`).
+   - **Tab reuse and groups**. In the Chrome extension, `open` prefers an idle exact URL in this window. Keep a page marked `reused: true` open. To compare two copies, use `open --new` (MCP `reuse: false`). New tabs share one group per window. Reserve `--tab-group "<name>"` on `open` or `session new` for a separate group explicitly requested by the user. For a temporary ungrouped lookup use `--background --no-group --json`. Organize existing tabs only on request.
    - Use `browserpilot activate <tabId>` (alias `focus`) or `tabs.activate(tabOrId)` in `exec` to bring a background tab to the foreground when needed, and `browser_tabs_context` (`tabs read-all`) / `tabs organize` to synthesize or organize multiple tabs.
 2. **Perceive the page before acting**:
    ```bash

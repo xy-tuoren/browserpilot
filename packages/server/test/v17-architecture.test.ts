@@ -266,7 +266,7 @@ describe('v1.7 Architecture, Schema Validation, Lifecycle GC, Windows Host & Typ
 
     await manager.getOrAttachTab(101)
     await manager.getOrAttachTab(102)
-    await manager.getOrAttachTab(103)
+    const resumable = await manager.getOrAttachTab(103)
     const s1 = manager.createSession({ id: 'work-1' })
     expect(s1.id).toBe('work-1')
     await manager.resolveActiveTab({ tabId: 101, sessionId: 'work-1' })
@@ -274,6 +274,8 @@ describe('v1.7 Architecture, Schema Validation, Lifecycle GC, Windows Host & Typ
 
     // 1. Temporary debugger detach (user cancelled banner) keeps tab state alive for re-attach
     mock.emitBridgeEvent('tab.detached', { tabId: 103, reason: 'canceled_by_user' })
+    expect(manager.getAttachedTabCount()).toBe(2)
+    expect(await manager.getOrAttachTab(103)).toBe(resumable)
     expect(manager.getAttachedTabCount()).toBe(3)
 
     // 2. Permanent target_closed & tab.removed events MUST dispose and evict BrowserPilotTab from memory
