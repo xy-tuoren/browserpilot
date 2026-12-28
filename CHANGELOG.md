@@ -15,6 +15,7 @@ All notable changes to **BrowserPilot** (`browserpilot-cdp`) are documented in t
 ### Fixed
 - Reading an existing page no longer moves it into an AI group. Follow-up calls can continue on a page the same session already selected or opened through a link.
 - End-of-turn cleanup preserves borrowed pages. The service counts live attachments separately from cached tabs, and setup checks older services for stale counts before deferring an update.
+- Recordings keep the full video when page audio ends early. Short audio tracks are padded with silence so even a brief sound cannot cut off the picture.
 
 ## [0.6.0] - 2026-12-27
 

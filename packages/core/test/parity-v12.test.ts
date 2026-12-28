@@ -1,5 +1,5 @@
 import { findTestChrome, spawnTestChrome, stopTestChrome } from '../../../scripts/test-chrome.js'
-import { type ChildProcess } from 'node:child_process'
+import { type ChildProcess, execFileSync } from 'node:child_process'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
@@ -7,10 +7,14 @@ import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   buildActionRecordingResult,
+  type CDPEventPacket,
+  type CDPTransport,
   computeDemoSegments,
   createDemoVideo,
   DirectCDPTransport,
+  ScreenRecorder,
   SessionManager,
+  TabCDPSession,
 } from '../src/index.js'
 
 const chromeBin = findTestChrome()
@@ -173,6 +177,35 @@ describe.skipIf(!chromeBin)('v1.2.0 real Chromium E2E: Downloads, Action Recorde
     if (userDataDir) await fs.rm(userDataDir, { recursive: true, force: true }).catch(() => {})
     if (downloadDir) await fs.rm(downloadDir, { recursive: true, force: true, maxRetries: 4 })
   })
+
+  it('keeps every video frame when the page sends only a tiny audio chunk', async () => {
+    const media = (...args: string[]) => execFileSync('ffmpeg', ['-v', 'error', ...args, 'pipe:1'], { windowsHide: true })
+    const frame = media('-f', 'lavfi', '-i', 'color=black:s=64x64', '-frames:v', '1', '-c:v', 'mjpeg', '-f', 'image2pipe')
+    const audio = media('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', '0.01', '-c:a', 'libopus', '-f', 'webm')
+    // Deliver a deterministic screencast and 10 ms of WebM audio, independent of the host audio device.
+    let emit!: (packet: CDPEventPacket) => void
+    const session = new TabCDPSession({
+      onEvent(listener: typeof emit) { emit = listener; return () => {} },
+      send: async () => ({}),
+    } as unknown as CDPTransport, 1)
+    const recorder = new ScreenRecorder(session)
+    try {
+      await recorder.start({ outputPath: path.join(userDataDir, 'short-audio.mp4'), frameRate: 15, audio: true })
+      for (let i = 0; i < 30; i++) {
+        emit({ tabId: 1, method: 'Page.screencastFrame', params: { data: frame.toString('base64'), sessionId: i } })
+      }
+      emit({ tabId: 1, method: 'Runtime.bindingCalled', params: { name: '__browserpilotAudioChunk', payload: audio.toString('base64') } })
+      const result = await recorder.stop()
+      expect(result.hasAudio).toBe(true)
+      // Count packets from the file itself. The recorder's in-memory frame count cannot detect truncation.
+      const packets = media('-i', result.path, '-map', '0:v:0', '-map', '0:a:0', '-c', 'copy', '-f', 'framecrc').toString()
+      expect(packets.match(/^0,/gm)).toHaveLength(30)
+      expect(packets).toMatch(/^1,/m)
+    } finally {
+      await recorder.cancel()
+      session.dispose()
+    }
+  }, 20_000)
 
   it('tracks downloads to disk, records multi-step user actions across navigation, and generates smart idle-sped demo videos with audio tap', async () => {
     if (!manager) throw new Error('Browser fixture failed to initialize')

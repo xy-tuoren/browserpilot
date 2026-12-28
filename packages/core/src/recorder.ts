@@ -338,13 +338,23 @@ export class ScreenRecorder {
           const audioCodec = ext === '.webm' ? ['-c:a', 'libopus'] : ['-c:a', 'aac', '-b:a', '128k']
           await runFfmpeg([
             '-y',
+            '-abort_on',
+            'empty_output_stream',
             '-i',
             rec.videoOnlyPath,
             '-i',
             rec.audioTempPath,
+            '-map',
+            '0:v:0',
+            '-map',
+            '1:a:0',
             '-c:v',
             'copy',
             ...audioCodec,
+            // The page can stop sending audio before the first video packet.
+            // Pad it with silence so -shortest always ends at the last video frame.
+            '-af',
+            'apad',
             '-shortest',
             rec.outputPath,
           ])
