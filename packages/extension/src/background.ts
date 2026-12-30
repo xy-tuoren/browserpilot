@@ -40,7 +40,8 @@ import {
   detachDisallowedTabs,
   detachTab,
   ensureAttached,
-  persistAttachedTabs,
+  forgetPageMark,
+  syncAttachedTabs,
   releaseIdleTabs,
   restoreAttachedTabsOnBoot,
   scheduleIdleReleaseSweep,
@@ -49,8 +50,10 @@ import {
   checkManagedGroup,
   forgetManagedTab,
   groupNewTab,
+  rememberTabTask,
+  respectManualMove,
   ungroupInheritedManagedGroup,
-  ungroupTabIfManaged,
+  releaseBorrowedTab,
 } from './bg/tab-groups.js'
 
 // Wire state hooks and RPC executor (zero circular runtime dependencies)
@@ -140,10 +143,10 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   if (tabId === undefined) return
   bgState.attachedTabs.delete(tabId)
   void interruptTasks(tabId)
-  void persistAttachedTabs()
+  void syncAttachedTabs()
   if (reason !== 'target_closed') {
     pushControlBanner(tabId, { active: false })
-    void ungroupTabIfManaged(tabId)
+    void releaseBorrowedTab(tabId)
   }
   updateBadge()
   broadcastUiUpdate()
@@ -162,12 +165,13 @@ chrome.tabs.onCreated.addListener((tab) => {
 })
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  void forgetPageMark(tabId)
   forgetManagedTab(tabId)
   bgState.takenOverTabs.delete(tabId)
   if (bgState.attachedTabs.has(tabId)) {
     bgState.attachedTabs.delete(tabId)
     void interruptTasks(tabId)
-    void persistAttachedTabs()
+    void syncAttachedTabs()
     updateBadge()
     broadcastUiUpdate()
   }
@@ -180,7 +184,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 })
 
 // A user's changes take precedence over our original grouping decision.
-chrome.tabs.onDetached.addListener(tabId => forgetManagedTab(tabId))
+chrome.tabs.onDetached.addListener(tabId => respectManualMove(tabId))
 chrome.tabGroups?.onUpdated.addListener(group => {
   checkManagedGroup(group)
   if (bgState.attachedTabs.size) broadcastUiUpdate()
@@ -188,9 +192,16 @@ chrome.tabGroups?.onUpdated.addListener(group => {
 chrome.tabGroups?.onRemoved.addListener(group => checkManagedGroup(group, true))
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.pinned || (changeInfo.groupId !== undefined && changeInfo.groupId !== bgState.managedTabs.get(tabId)?.id)) {
-    forgetManagedTab(tabId)
+    respectManualMove(tabId)
   }
   if (changeInfo.groupId !== undefined && bgState.attachedTabs.has(tabId)) broadcastUiUpdate()
+  if (changeInfo.status === 'complete') {
+    const task = bgState.tabTasks.get(tabId)
+    if (task?.scope && !task.source && !bgState.manuallyMovedTabs.has(tabId)) {
+      rememberTabTask(tabId, task.scope, undefined, tab.title)
+      if (bgState.attachedTabs.has(tabId)) broadcastUiUpdate()
+    }
+  }
   if (changeInfo.title && bgState.attachedTabs.has(tabId)) updateBadge()
   if (changeInfo.url && bgState.attachedTabs.has(tabId)) {
     try {
@@ -230,16 +241,18 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
   if (Date.now() - opener.lastCommandAt > POPUP_AUTO_ATTACH_WINDOW_MS) return
   // A snapshot or a background status poll is not a reason to group the
   // next link a human opens. Only a recent dispatched gesture qualifies.
-  const groupPopup = !opener.noGroup && Date.now() - (opener.lastInputAt ?? 0) <= POPUP_GROUP_GESTURE_MS
+  const fromAgent = Date.now() - (opener.lastInputAt ?? 0) <= POPUP_GROUP_GESTURE_MS
   const parentGroup = bgState.managedTabs.get(details.sourceTabId)
   void ensureAttached(details.tabId, {
     noGroup: opener.noGroup,
-    openSession: groupPopup ? opener.openSession : undefined,
+    groupTask: fromAgent ? opener.groupTask : undefined,
+    groupTaskLabel: fromAgent ? opener.groupTaskLabel : undefined,
+    openSession: fromAgent ? opener.openSession : undefined,
   })
     .then(async (attachment) => {
-      if (groupPopup) {
+      if (fromAgent && !opener.noGroup) {
         await groupNewTab(details.tabId, {
-          title: parentGroup?.title, color: parentGroup?.color, attachment,
+          title: parentGroup?.slot ? undefined : parentGroup?.title, color: parentGroup?.color, attachment,
         })
       } else if (parentGroup) {
         // Chrome automatically inherits the opener's Tab Group for target=_blank links;
@@ -375,6 +388,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         return {
           active: attached,
           attached,
+          pageMark: tid !== undefined ? bgState.attachedTabs.get(tid)?.pageMark : undefined,
           ...controlPreferences(),
           paused: bgState.config.paused,
           status: 'Active',

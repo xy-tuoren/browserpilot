@@ -37,7 +37,7 @@ import { isPlainObjectCrossRealm, type PageEvaluateExpression } from './page/con
 import { createDemoVideo } from './recorder.js'
 import { formatStylesAsText } from './styles-inspector.js'
 import { BrowserPilotTab } from './tab.js'
-import type { CDPTransport } from './transport.js'
+import type { AttachTabOptions, CDPTransport, CreateTabOptions } from './transport.js'
 import { sleep, waitForFunction, waitForPageLoad, waitForSelector, waitForText, waitForUrl, type WaitSelectorState } from './wait.js'
 
 const requireFromHere = createRequire(import.meta.url)
@@ -162,6 +162,8 @@ export interface SandboxSessionRecord {
 }
 
 export interface SessionExecOptions {
+  groupTask?: string
+  groupTaskLabel?: string
   timeoutMs?: number
   tabId?: number
   tabGroup?: string
@@ -173,17 +175,10 @@ export interface SessionExecOptions {
 export interface SessionSandboxHost {
   readonly transport: CDPTransport
   getOrCreateSession(id: string): SandboxSessionRecord
-  resolveActiveTab(options?: { tabId?: number; sessionId?: string; tabGroup?: string; tabGroupColor?: TabGroupColor }): Promise<BrowserPilotTab>
+  resolveActiveTab(options?: AttachTabOptions & { tabId?: number }): Promise<BrowserPilotTab>
   getTrackedTab(tabId: number): BrowserPilotTab | undefined
   listTabs(): Promise<TabInfo[]>
-  openTab(options?: {
-    url?: string
-    active?: boolean
-    tabGroup?: string
-    tabGroupColor?: TabGroupColor
-    noGroup?: boolean
-    sessionId?: string
-  }): Promise<BrowserPilotTab>
+  openTab(options?: CreateTabOptions): Promise<BrowserPilotTab>
   closeTab(tabId: number): Promise<void>
   readTabsContext(options?: {
     tabIds?: number[]
@@ -239,6 +234,8 @@ export async function executeInSessionSandbox(
       controlFor(tabOrId)?.throwIfAborted()
       return await trackTab(await host.resolveActiveTab({
         tabId: tabOrId ?? options.tabId, sessionId,
+        groupTask: options.groupTask,
+        groupTaskLabel: options.groupTaskLabel,
         tabGroup: options.tabGroup, tabGroupColor: options.tabGroupColor,
       }))
     }
@@ -282,6 +279,8 @@ export async function executeInSessionSandbox(
           const noGroup = Boolean(opts?.noGroup)
           const active = opts?.background === true ? false : opts?.active
           const t = await host.openTab({
+            groupTask: options.groupTask,
+            groupTaskLabel: options.groupTaskLabel,
             url: url ?? 'about:blank',
             active,
             noGroup,

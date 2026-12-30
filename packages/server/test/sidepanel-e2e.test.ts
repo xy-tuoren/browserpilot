@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import path from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { expect, it, vi } from 'vitest'
 import * as agentRegistry from '../src/agent/index.js'
@@ -152,7 +153,7 @@ it.skipIf(!chrome)('keeps independent cues, system appearance and permission set
     await stored('autoAttach', false)
     await panel.click('#sp-row-auto-release')
     await stored('autoRelease', false)
-    await panel.click('#sp-row-groups')
+    await panel.fill('#sp-opt-groups', 'off')
     await stored('groupTabs', false)
     await panel.click('#sec-approval summary')
     await panel.click('#appr-off')
@@ -162,6 +163,7 @@ it.skipIf(!chrome)('keeps independent cues, system appearance and permission set
     await panel.click('#tab-security')
     await panel.wait('document.querySelector("#sec-site-enabled:enabled:checked")')
     expect(await panel.evaluate('document.querySelectorAll("#security-section .switch-input:checked").length')).toBe(1)
+    expect(await panel.evaluate('document.querySelector("#sp-opt-groups").value')).toBe('off')
     expect(await panel.evaluate('document.querySelector("#appr-off").ariaPressed')).toBe('true')
     expect(await panel.evaluate('document.querySelector("#theme-system").ariaPressed')).toBe('true')
     for (const width of [300, 360]) {
@@ -436,6 +438,39 @@ it.skipIf(!chrome)('promotes a scoped MCP batch with snapshot refs and replays i
   }
 }, 30_000)
 
+it.skipIf(!chrome)('keeps a panel conversation in its group across fresh agent processes after other work finishes', async () => {
+  const list = vi.spyOn(agentRegistry, 'listDetectedAgents').mockResolvedValue([{
+    id: 'example', name: 'Example', protocol: 'jsonl', command: process.execPath, available: true,
+    builtin: false, supportsResume: false, supportsPermissions: false,
+  }])
+  try {
+    await withPanel(async ({ daemon, panel, url }) => {
+      await agentRegistry.saveCustomAgentAdapter({
+        id: 'example', name: 'Example', protocol: 'jsonl', command: process.execPath,
+        args: [path.join(import.meta.dirname, 'fixtures/panel-flow-agent.mjs'), url, '{{prompt}}', 'group-check'],
+      })
+      const manager = daemon.getManager()
+      const other = await manager.openTab({ url: url + '-other', active: false })
+      const send = async (text: string, check: string) => {
+        await panel.fill('#chat-input', text)
+        await panel.click('#chat-send')
+        await panel.wait('document.querySelector("#chat-section").innerText.includes("Opened ' + check + '") && !document.querySelector("#chat-send").classList.contains("danger")')
+        return poll(async () => (await manager.listTabs()).find(t => t.url === url + '&check=' + check && !t.attached), 'released chat tab')
+      }
+      await panel.wait('document.querySelector("#chat-agent").value==="example"')
+      await setPanelLanguage(panel, 'zh')
+      const first = await send('请帮我配置运营视图', 'one')
+      expect(first.groupId).toBeDefined()
+      expect(first.groupTitle).toBe('运营视图配置')
+      expect(first.groupId).not.toBe((await manager.listTabs()).find(t => t.tabId === other.tabId)!.groupId)
+      await manager.getTransport().detachTab(other.tabId)
+      const next = await send('Recheck this view', 'two')
+      expect(next.groupId).toBe(first.groupId)
+      expect(next.groupTitle).toBe('运营视图配置')
+    })
+  } finally { list.mockRestore() }
+}, 25_000)
+
 it.skipIf(!chrome)('keeps a normal chat action after its button disappears and refuses private fields or another site', async () => {
   const list = vi.spyOn(agentRegistry, 'listDetectedAgents').mockResolvedValue([{
     id: 'example', name: 'Example', protocol: 'jsonl', command: process.execPath, available: true,
@@ -653,7 +688,12 @@ it.skipIf(!chrome)('keeps busy sessions, pinned tabs and other windows out of id
     expect(await open('a')).toMatchObject({ tabId: first.tabId, reused: true })
     const source = (await manager.listTabs()).find(t => t.tabId === first.tabId)!
     expect(source.groupId).toBeDefined()
-    expect((await manager.listTabs()).find(t => t.tabId === other.tabId)?.groupId).toBe(source.groupId)
+    const parallel = (await manager.listTabs()).find(t => t.tabId === other.tabId)!
+    expect(parallel.groupId).toBeDefined()
+    expect(parallel.groupId).not.toBe(source.groupId)
+    expect(parallel.groupTitle).not.toBe(source.groupTitle)
+    const follow = await executeTool(ctx, 'browser_open_tab', { url: link + '&check=1', background: true, sessionId: 'a' })
+    expect((await manager.listTabs()).find(t => t.tabId === follow.meta?.tabId)?.groupId).toBe(source.groupId)
     await manager.getTransport().detachTab(first.tabId!)
     await panel.evaluate(`chrome.tabs.update(${first.tabId}, {pinned:true})`)
     const next = await open('a')
@@ -665,17 +705,171 @@ it.skipIf(!chrome)('keeps busy sessions, pinned tabs and other windows out of id
     expect(isolated.reused).toBe(false)
     const tab = (await manager.listTabs()).find(t => t.tabId === isolated.tabId)!
     expect(tab.windowId).toBe(second)
-    expect(tab.groupTitle).toBe('browserpilot')
+    expect(tab.groupTitle).toBe(parallel.groupTitle)
     expect(tab.groupId).not.toBe(source.groupId)
   })
 }, 30_000)
+
+it.skipIf(!chrome)('links task names and stable page numbers across Chrome and the activity panel', async () => {
+  await withPanel(async ({ daemon, panel, url }) => {
+    const manager = daemon.getManager()
+    const open = (sessionId: string, view: string) => manager.openTab({
+      sessionId, url: url + '&view=' + view, active: false, reuse: true,
+    })
+    const a = await open('private-config', 'config')
+    const b = await open('private-config', 'review')
+    const c = await open('private-monitor', 'monitor')
+    const tabs = await manager.listTabs()
+    const title = (id: number) => tabs.find(tab => tab.tabId === id)?.groupTitle
+    expect(title(a.tabId)).toBeTruthy()
+    expect(title(b.tabId)).toBe(title(a.tabId))
+    expect(title(c.tabId)).not.toBe(title(a.tabId))
+    await panel.click('#tab-activity')
+    const rows = 'Array.from(document.querySelectorAll("#controlled-tabs .controlled-group"), group => [' +
+      'group.querySelector("h3 bdi").textContent, ...Array.from(group.querySelectorAll(".controlled-focus .page-mark"), el => el.textContent)])'
+    await panel.wait('document.querySelectorAll("#controlled-tabs .controlled-focus .page-mark").length===3')
+    expect(await panel.evaluate(rows)).toEqual(expect.arrayContaining([[title(a.tabId), '01', '02'], [title(c.tabId), '03']]))
+    expect(await panel.evaluate('document.querySelector("#controlled-tabs").innerText')).not.toContain('private-')
+    await manager.endTurn({ sessionId: 'private-config' })
+    await panel.wait('document.querySelectorAll("#controlled-tabs .controlled-focus").length===1')
+    expect((await open('private-config', 'review')).tabId).toBe(b.tabId)
+    await panel.wait('document.querySelectorAll("#controlled-tabs .controlled-focus .page-mark").length===2')
+    expect(await panel.evaluate(rows)).toEqual(expect.arrayContaining([[title(a.tabId), '02'], [title(c.tabId), '03']]))
+  })
+}, 25_000)
+
+it.skipIf(!chrome)('reserves released groups for their task while they still contain pages', async () => {
+  await withPanel(async ({ daemon, url, panel }) => {
+    const manager = daemon.getManager()
+    const ctx = daemon.createToolContext()
+    const open = async (sessionId: string, suffix = '') => {
+      const result = await executeTool(ctx, 'browser_open_tab', { sessionId, url: url + '&task=review' + suffix, background: true })
+      expect(result.isError, result.content[0].text).toBeFalsy()
+      return (await manager.listTabs()).find(t => t.tabId === result.meta?.tabId)!
+    }
+    const groups = () => panel.evaluate('chrome.tabGroups.query({}).then(gs=>gs.map(g=>g.color))')
+    const [config, review] = await Promise.all([open('config'), open('review')])
+    expect(config.groupId).not.toBe(review.groupId)
+    expect(new Set(await groups() as string[]).size).toBe(2)
+    await manager.endTurn()
+    expect((await open('review')).tabId).toBe(review.tabId)
+    expect((await open('config')).tabId).toBe(config.tabId)
+    expect((await open('review', '&check=two')).groupId).toBe(review.groupId)
+    await manager.endTurn()
+    const next = await open('next', '&check=three')
+    expect([config.groupId, review.groupId]).not.toContain(next.groupId)
+    expect(await groups()).toHaveLength(3)
+    expect((await open('config')).tabId).toBe(config.tabId)
+    expect((await open('config', '&check=four')).groupId).toBe(config.groupId)
+    expect((await manager.listTabs()).find(t => t.tabId === next.tabId)).toMatchObject({ groupId: next.groupId, attached: true })
+  })
+}, 25_000)
+
+it.skipIf(!chrome)('keeps independent MCP connections separate while honoring shared explicit CLI and MCP sessions', async () => {
+  await withPanel(async ({ daemon, url }) => {
+    const { host, port, token } = daemon.getConfig()
+    await writeDaemonRuntimeInfo(daemon.getConfig())
+    const manager = daemon.getManager()
+    const clients = [new Client({ name: 'config', version: '1' }), new Client({ name: 'review', version: '1' })]
+    const open = async (client: Client, suffix: string, sessionId?: string) => {
+      const result = await client.callTool({ name: 'browser_open_tab', arguments: { url: url + suffix, background: true, sessionId } })
+      expect(result.isError).toBeFalsy()
+      const { tabId } = result.structuredContent as { tabId: number }
+      return (await manager.listTabs()).find(t => t.tabId === tabId)!
+    }
+    try {
+      await Promise.all(clients.map(c => c.connect(new StreamableHTTPClientTransport(new URL(`http://${host}:${port}/mcp`), {
+        requestInit: { headers: { Authorization: 'Bearer ' + token } },
+      }))))
+      const [first, other] = await Promise.all([open(clients[0], '-config'), open(clients[1], '-review')])
+      expect(first.groupId).toBeDefined()
+      expect(other.groupId).toBeDefined()
+      expect(other.groupId).not.toBe(first.groupId)
+      expect((await open(clients[1], '-recheck')).groupId).toBe(other.groupId)
+      expect((await open(clients[0], '-config')).tabId).toBe(first.tabId)
+      const filled = await clients[0].callTool({ name: 'browser_fill', arguments: {
+        tabId: first.tabId, target: '#notes', value: 'unfinished test draft',
+      } })
+      expect(filled.isError).toBeFalsy()
+      const secondCopy = await open(clients[1], '-config')
+      expect(secondCopy.tabId).not.toBe(first.tabId)
+      expect(secondCopy.groupId).toBe(other.groupId)
+      expect(await (await manager.getOrAttachTab(secondCopy.tabId)).locator('#notes').inputValue()).toBe('')
+      await manager.getTransport().detachTab(first.tabId)
+      expect((await open(clients[0], '-config')).tabId).toBe(first.tabId)
+      expect(await (await manager.getOrAttachTab(first.tabId)).locator('#notes').inputValue()).toBe('unfinished test draft')
+      const exec = async (client: Client, code: string, sessionId?: string) => {
+        const result = await client.callTool({ name: 'browser_exec', arguments: { code, sessionId } })
+        expect(result.isError, JSON.stringify(result.content)).toBeFalsy()
+        return (result.content as { text: string }[])[0].text
+      }
+      await exec(clients[0], "state.note='owner only'; return state.note")
+      expect(await exec(clients[1], "return state.note ?? 'empty'")).toContain('empty')
+      expect(await exec(clients[0], 'return state.note')).toContain('owner only')
+      await exec(clients[0], "state.note='shared'; return state.note", 'shared-script')
+      expect(await exec(clients[1], 'return state.note', 'shared-script')).toContain('shared')
+      const cli = await runCli(process.env.BROWSERPILOT_HOME!, ['open', '--session', 'private-scope', url + '-cli', '--background', '--json'])
+      expect(cli.code, cli.stderr).toBe(0)
+      const fromCli = (await manager.listTabs()).find(t => t.tabId === JSON.parse(cli.stdout).tabId)!
+      expect((await open(clients[0], '-cli-check', 'private-scope')).groupId).toBe(fromCli.groupId)
+      expect(fromCli.groupTitle).not.toContain('private-scope')
+    } finally {
+      await Promise.all(clients.map(c => c.close()))
+    }
+  })
+}, 25_000)
+
+it.skipIf(!chrome)('groups separate Codex CLI and stdio processes by thread without sending raw thread IDs to Chrome', async () => {
+  await withPanel(async ({ daemon, panel, url }) => {
+    await writeDaemonRuntimeInfo(daemon.getConfig())
+    const manager = daemon.getManager()
+    const mcp = new Client({ name: 'config-check', version: '1' })
+    const open = async (thread: string, view: string) => {
+      vi.stubEnv('CODEX_THREAD_ID', thread)
+      const result = await runCli(process.env.BROWSERPILOT_HOME!, ['open', url + view, '--background', '--json'])
+      expect(result.code, result.stderr).toBe(0)
+      return (await manager.listTabs()).find(t => t.tabId === JSON.parse(result.stdout).tabId)!
+    }
+    try {
+      const first = await open('local-thread-config', '-orders')
+      const other = await open('local-thread-login', '-sign-in')
+      expect(first.groupId).toBeDefined()
+      expect(other.groupId).toBeDefined()
+      expect(first.groupId).not.toBe(other.groupId)
+      expect((await open('local-thread-config', '-orders')).tabId).toBe(first.tabId)
+      expect((await open('local-thread-config', '-verify')).groupId).toBe(first.groupId)
+      const { host, port, token } = daemon.getConfig()
+      await mcp.connect(new StdioClientTransport({
+        command: process.execPath, args: [path.resolve(import.meta.dirname, '../dist/cli.js'), 'mcp'],
+        env: {
+          BROWSERPILOT_HOME: process.env.BROWSERPILOT_HOME!, BROWSERPILOT_DAEMON_URL: `http://${host}:${port}`,
+          BROWSERPILOT_DAEMON_TOKEN: token, CODEX_THREAD_ID: 'local-thread-config',
+        },
+      }))
+      const script = await runCli(process.env.BROWSERPILOT_HOME!, ['exec', '-e', "state.stage = 'configured'", '--json'])
+      expect(script.code, script.stderr).toBe(0)
+      const stage = await mcp.callTool({ name: 'browser_exec', arguments: { code: 'return state.stage' } })
+      expect((stage.content as { text: string }[])[0].text).toContain('configured')
+      vi.stubEnv('CODEX_THREAD_ID', 'local-thread-login')
+      const unrelated = await runCli(process.env.BROWSERPILOT_HOME!, ['exec', '-e', "return state.stage ?? 'fresh'", '--json'])
+      expect(unrelated.code, unrelated.stderr).toBe(0)
+      expect(unrelated.stdout).toContain('fresh')
+      const checked = await mcp.callTool({ name: 'browser_open_tab', arguments: { url: url + '-stdio', background: true } })
+      expect(checked.isError).toBeFalsy()
+      const { tabId } = checked.structuredContent as { tabId: number }
+      expect((await manager.listTabs()).find(t => t.tabId === tabId)?.groupId).toBe(first.groupId)
+      expect(await panel.evaluate('chrome.storage.session.get(null).then(r=>JSON.stringify(r))')).not.toContain('local-thread-')
+      expect((await manager.listTabs()).map(t => t.groupTitle).join(' ')).not.toContain('local-thread-')
+    } finally { await mcp.close() }
+  })
+}, 25_000)
 
 it.skipIf(!chrome)('keeps CLI and MCP follow-ups on one tab and groups only new pages unless explicitly named', async () => {
   await withPanel(async ({ daemon, panel, url }) => {
     const { host, port, token } = daemon.getConfig()
     await writeDaemonRuntimeInfo(daemon.getConfig())
     const open = async (link: string, ...flags: string[]) => {
-      const result = await runCli(process.env.BROWSERPILOT_HOME!, ['open', ...flags, link, '--background', '--json'])
+      const result = await runCli(process.env.BROWSERPILOT_HOME!, ['open', '--session', 'shared-review', ...flags, link, '--background', '--json'])
       expect(result.code, result.stderr).toBe(0)
       return JSON.parse(result.stdout) as { tabId: number; reused: boolean }
     }
@@ -691,19 +885,21 @@ it.skipIf(!chrome)('keeps CLI and MCP follow-ups on one tab and groups only new 
       await mcp.connect(new StreamableHTTPClientTransport(new URL(`http://${host}:${port}/mcp`), {
         requestInit: { headers: { Authorization: 'Bearer ' + token } },
       }))
-      const follow = await mcp.callTool({ name: 'browser_open_tab', arguments: { url: link, returnSnapshot: true, background: true } })
+      const follow = await mcp.callTool({ name: 'browser_open_tab', arguments: { url: link, returnSnapshot: true, background: true, sessionId: 'shared-review' } })
       expect(follow.structuredContent).toMatchObject({ tabId: first.tabId, reused: true, operationId: expect.any(String) })
       expect(await open(link)).toMatchObject({ tabId: first.tabId, reused: true })
       expect((await manager.listTabs()).filter(t => t.url === link)).toHaveLength(1)
       const other = await open(link + '#other')
       const copy = await open(link, '--new')
       expect(new Set([first.tabId, other.tabId, copy.tabId]).size).toBe(3)
-      expect(await groups()).toEqual(['browserpilot'])
+      const originalGroups = await groups() as string[]
+      expect(originalGroups).toHaveLength(1)
+      expect(originalGroups[0]).not.toContain('shared-review')
       const all = (await manager.listTabs()).filter(t => t.url.startsWith(link))
       expect(all.every(t => t.groupId === groupId && !t.active)).toBe(true)
       const separate = await open(link, '--tab-group', 'Separate review')
       expect(separate.reused).toBe(false)
-      expect(await groups()).toEqual(['Separate review', 'browserpilot'])
+      expect(await groups()).toEqual(['Separate review', ...originalGroups].sort())
     } finally {
       await mcp.close()
     }
@@ -720,30 +916,158 @@ it.skipIf(!chrome)('groups the first new AI tab by default and resumes grouping 
       if (!tab) throw new Error('Expected tab ' + id + ' to remain open')
       return tab
     }
-    const toggle = async (enabled: boolean) => {
-      await panel.click('#sp-row-groups')
-      await panel.wait('chrome.storage.local.get("browserpilot_config_v1").then(s => s.browserpilot_config_v1?.groupTabs === ' + enabled + ')')
+    const selectMode = async (mode: 'off' | 'new' | 'control') => {
+      await panel.fill('#sp-opt-groups', mode)
+      await panel.wait(`chrome.storage.local.get("browserpilot_config_v1").then(({browserpilot_config_v1:c}) =>
+        c?.groupTabs === ${mode !== 'off'} && c?.groupExistingTabs === ${mode === 'control'})`)
     }
     await panel.click('#tab-security')
     await panel.click('#sec-advanced > summary')
-    await panel.wait('document.querySelector("#sp-opt-groups:checked")')
+    expect(await panel.evaluate('document.querySelector("#sp-opt-groups").value')).toBe('new')
     const first = await open('-first')
     const group = await info(first)
     expect(group.groupTitle).toBe('browserpilot')
     expect(group.groupId).toBeDefined()
+    expect(await panel.evaluate('chrome.tabGroups.get(' + group.groupId + ').then(g=>g.color)')).toBe('blue')
+    const original = (await manager.listTabs()).find(t => t.url === url)!
+    await (await manager.getOrAttachTab(original.tabId)).page.click('#apply')
+    expect((await info(original.tabId)).groupId).toBeUndefined()
 
-    await toggle(false)
+    await selectMode('off')
     const ungrouped = await open('-disabled')
     expect((await info(ungrouped)).groupId).toBeUndefined()
-    await toggle(true)
+    await selectMode('new')
     const next = await open('-resumed')
     expect((await info(next)).groupId).toBe(group.groupId)
     expect((await info(first)).groupId).toBe(group.groupId)
     expect((await info(ungrouped)).groupId).toBeUndefined()
+    const existing = (await manager.listTabs()).find(t => t.url === url)!
+    const { page } = await manager.getOrAttachTab(existing.tabId)
+    await page.click('#apply')
+    expect((await info(existing.tabId)).groupId).toBeUndefined()
+    await selectMode('control')
+    await page.click('#apply')
+    expect((await info(existing.tabId)).groupId).toBe(group.groupId)
+    await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:update-config",patch:{autoAttach:false}})')
+    const scoped = async (n: number) => manager.openTab({ url: url + '-manual-' + n, sessionId: 'review', active: false })
+    const review = await scoped(1)
+    const recheck = await scoped(2)
+    expect((await info(review.tabId)).groupId).not.toBe(group.groupId)
+    expect((await info(recheck.tabId)).groupId).toBe((await info(review.tabId)).groupId)
   })
 }, 20_000)
 
-it.skipIf(!chrome)('keeps existing tabs intact and shares one AI tab group per window under parallel requests', async () => {
+it.skipIf(!chrome)('retains new pages across turns, restores borrowed pages and respects manual removal on later actions', async () => {
+  await withPanel(async ({ daemon, panel, url }) => {
+    await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:update-config",patch:{groupExistingTabs:true}})')
+    const manager = daemon.getManager()
+    const info = async (id: number) => (await manager.listTabs()).find(t => t.tabId === id)!
+    const index = (id: number) => panel.evaluate('chrome.tabs.get(' + id + ').then(t=>t.index)')
+    const existing = (await manager.listTabs()).find(t => t.url === url)!
+    const before = await index(existing.tabId)
+    const opened = await manager.openTab({ url: url + '&ai=1', active: false })
+    const group = (await info(opened.tabId)).groupId
+    expect(group).toBeDefined()
+    const click = async (id: number) => (await manager.getOrAttachTab(id)).page.click('#apply')
+    await click(existing.tabId)
+    expect((await info(existing.tabId)).groupId).toBe(group)
+    await manager.endTurn()
+    await panel.wait('chrome.tabs.get(' + existing.tabId + ').then(t=>t.groupId===-1 && t.index===' + before + ')')
+    expect(await info(opened.tabId)).toMatchObject({ attached: false, groupId: group })
+
+    await click(existing.tabId)
+    expect((await info(existing.tabId)).groupId).toBe(group)
+    await panel.evaluate('chrome.tabs.ungroup(' + opened.tabId + ')')
+    await click(opened.tabId)
+    expect((await info(opened.tabId)).groupId).toBeUndefined()
+    await manager.endTurn()
+    await click(opened.tabId)
+    expect((await info(opened.tabId)).groupId).toBeUndefined()
+  })
+}, 20_000)
+
+it.skipIf(!chrome)('keeps drafts private on existing pages and AI popups when grouping is disabled', async () => {
+  await withPanel(async ({ daemon, browser, page, url, panel }) => {
+    const ctx = daemon.createToolContext()
+    const manager = daemon.getManager()
+    const lookup = async (target: string) => (await manager.listTabs()).find(t => t.url === target)
+    const source = (await lookup(url))!
+    const popupUrl = url + '-no-group'
+    await page.evaluate(`document.body.insertAdjacentHTML("beforeend", '<a id="next" target="_blank">Open</a>')
+      document.querySelector('#next').href = location.href + '-no-group'`)
+    await browser.send('Target.detachFromTarget', { sessionId: page.sessionId })
+    const run = async (name: string, args: Record<string, unknown>) => {
+      const result = await executeTool(ctx, name, args)
+      expect(result.isError, result.content[0].text).toBeFalsy()
+      return result.meta
+    }
+    const options = { tabId: source.tabId, sessionId: 'owner', noGroup: true }
+    await run('browser_snapshot', { tabId: source.tabId })
+    await run('browser_fill', { ...options, target: '#notes', value: 'local draft' })
+    await run('browser_click', { ...options, target: '#next' })
+    const popup = await poll(async () => {
+      const t = await lookup(popupUrl)
+      return t?.attached && t.status === 'complete' ? t : undefined
+    }, 'attached ungrouped AI popup')
+    expect(popup.groupId).toBeUndefined()
+    const pages = await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:get-state"}).then(s=>s.attachedTabs.map(t=>t.taskKey))') as string[]
+    expect(pages).toHaveLength(2)
+    expect(pages[0]).toBeTruthy()
+    expect(pages[1]).toBe(pages[0])
+    await manager.endTurn()
+    for (const original of [source, popup]) {
+      const open = (sessionId: string) => run('browser_open_tab', { url: original.url, sessionId, background: true })
+      expect((await open('other'))?.tabId).not.toBe(original.tabId)
+      expect(await open('owner')).toMatchObject({ tabId: original.tabId, reused: true })
+    }
+  })
+}, 25_000)
+
+it.skipIf(!chrome)('respects noGroup after a cached read and uses the session of the first control action', async () => {
+  await withPanel(async ({ daemon, panel, url }) => {
+    await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:update-config",patch:{groupExistingTabs:true}})')
+    const manager = daemon.getManager()
+    const ctx = daemon.createToolContext()
+    const info = async (id: number) => (await manager.listTabs()).find(t => t.tabId === id)!
+    const tabId = (await manager.listTabs()).find(t => t.url === url)!.tabId
+    const run = async (name: string, extra = {}) => {
+      const result = await executeTool(ctx, name, { tabId, ...extra })
+      expect(result.isError, result.content[0].text).toBeFalsy()
+    }
+    await run('browser_snapshot')
+    await run('browser_click', { target: '#apply', noGroup: true })
+    expect((await info(tabId)).groupId).toBeUndefined()
+    await manager.getTransport().detachTab(tabId)
+    const work = await manager.openTab({ url: url + '-session', active: false, sessionId: 'review' })
+    await run('browser_snapshot')
+    expect((await info(tabId)).groupId).toBeUndefined()
+    await run('browser_click', { target: '#apply', sessionId: 'review' })
+    expect((await info(tabId)).groupId).toBe((await info(work.tabId)).groupId)
+  })
+}, 20_000)
+
+it.skipIf(!chrome)('returns three borrowed Chrome tabs to their original order after out-of-order releases', async () => {
+  await withPanel(async ({ daemon, panel, url }) => {
+    await panel.evaluate('chrome.runtime.sendMessage({type:"browserpilot:update-config",patch:{groupExistingTabs:true}})')
+    const manager = daemon.getManager()
+    const order = async () => (await manager.listTabs()).map(t => t.tabId)
+    const ids = [(await manager.listTabs()).find(t => t.url === url)!.tabId]
+    for (const name of ['second', 'third']) {
+      ids.push(await panel.evaluate(`chrome.tabs.create({active:false,url:${JSON.stringify(url + '-' + name)}}).then(t=>t.id)`) as number)
+    }
+    const task = await manager.openTab({ url: url + '-tail', active: false })
+    const original = await order()
+    for (const id of ids) await (await manager.getOrAttachTab(id)).page.click('#apply')
+    const group = (await manager.listTabs()).find(t => t.tabId === task.tabId)?.groupId
+    expect(group).toBeDefined()
+    expect((await manager.listTabs()).filter(t => t.groupId === group)).toHaveLength(4)
+    for (const i of [1, 0, 2]) await manager.getTransport().detachTab(ids[i])
+    await expect.poll(order).toEqual(original)
+    expect((await manager.listTabs()).filter(t => t.groupId === group).map(t => t.tabId)).toEqual([task.tabId])
+  })
+}, 20_000)
+
+it.skipIf(!chrome)('keeps existing tabs intact and shares one AI group for parallel requests in the same task', async () => {
   await withPanel(async ({ browser, daemon, panel, url }) => {
     const ctx = daemon.createToolContext()
     const clientId = ctx.listClients()[0].clientId
@@ -804,12 +1128,13 @@ it.skipIf(!chrome)('keeps existing tabs intact and shares one AI tab group per w
     }
 
     for (const batch of [1, 2]) {
-      await Promise.all(five.map(i => open('-ai-' + batch + '-' + i, { sessionId: 'task-' + batch + '-' + i })))
+      await Promise.all(five.map(i => open('-ai-' + batch + '-' + i, { sessionId: 'same-task' })))
       const opened = await pages(url + '-ai-')
       expect(opened).toHaveLength(batch * five.length)
       const actual = await groups()
       expect(actual).toHaveLength(1)
-      expect(actual[0].title).toBe('browserpilot')
+      expect(actual[0].title).toBeTruthy()
+      expect(actual[0].title).not.toContain('same-task')
       expect(opened.every(t => t.groupId === actual[0].id)).toBe(true)
     }
 
@@ -819,7 +1144,7 @@ it.skipIf(!chrome)('keeps existing tabs intact and shares one AI tab group per w
     await Promise.all([open('-named1', { tabGroup: 'QA' }), open('-named2', { tabGroup: 'QA' })])
     const named = await pages(url + '-named')
     await run('browser_snapshot', { tabId: named[0].tabId, tabGroup: 'Next task' })
-    expect((await groups()).map(g => g.title).sort()).toEqual(['QA', 'browserpilot'])
+    expect((await groups()).map(g => g.title).sort()).toEqual(['QA', (await pages(url + '-ai-'))[0].groupTitle].sort())
     expect(named[0].groupId).toBe(named[1].groupId)
     expect(named[0].groupTitle).toBe('QA')
 
@@ -869,6 +1194,10 @@ it.skipIf(!chrome)('distinguishes AI and manual popups and never mixes windows o
     const sibling = await manager.openTab({ url: url + '-sibling', active: false })
     const firstWindow = await manager.listTabs()
     expect(firstWindow.find(t => t.tabId === sibling.tabId)?.groupId).toBe(agent.groupId)
+    await manager.getTransport().detachTab(source.tabId)
+    await panel.wait('chrome.tabs.get(' + source.tabId + ').then(t=>t.groupId===-1)')
+    await manager.getTransport().detachTab(agent.tabId)
+    expect(await lookup('-agent')).toMatchObject({ attached: false, groupId: agent.groupId })
     // Moving a tab into a manual group transfers ownership, even if the AI later detaches.
     const manual = await panel.evaluate('chrome.tabs.group({tabIds:[' + human.tabId + ',' + sibling.tabId + ']})')
     await panel.evaluate('chrome.tabGroups.update(' + manual + ', {title:"Research",color:"purple"})')
@@ -963,6 +1292,43 @@ it.skipIf(!chrome)('streams the real CLI page decision to stderr before the sing
       if (cli.exitCode === null) cli.kill()
       await closed
     }
+  })
+}, 20_000)
+
+it.skipIf(!chrome)('links same-title pages to their control bars and task rows without revealing input or changing the page title', async () => {
+  await withPanel(async ({ browser, daemon, page, panel, url }) => {
+    const manager = daemon.getManager()
+    const client = new DaemonClient(daemon.getConfig())
+    const source = (await manager.listTabs()).find(t => t.url === url)!
+    const visible = async (view: typeof page) => {
+      const { nodes } = await browser.send<{ nodes: Array<{ name?: { value: string } }> }>('Accessibility.getFullAXTree', {}, view.sessionId)
+      return nodes.map(n => n.name?.value).filter(Boolean)
+    }
+    await setPanelLanguage(panel, 'en')
+    await client.callTool('browser_fill', { tabId: source.tabId, target: '#notes', value: 'not-for-history' }, undefined, { source: 'cli' })
+    await expect.poll(() => visible(page)).toContain('AI in control')
+    expect(await visible(page)).not.toContain('01')
+    const other = await manager.openTab({ url: url + '-other', active: false })
+    const target = await poll(async () => (await browser.targets()).find(t => t.url === url + '-other'), 'second orders page')
+    const second = await attach(browser, target.targetId)
+    await client.callTool('browser_click', { tabId: other.tabId, target: '#apply' }, undefined, { source: 'mcp' })
+    await panel.click('#tab-activity')
+    await panel.wait('document.querySelectorAll(".task-summary").length === 2')
+    await expect.poll(() => visible(page)).toContain('01')
+    await expect.poll(() => visible(second)).toContain('02')
+    expect(await page.evaluate('document.title')).toBe(await second.evaluate('document.title'))
+    expect(await panel.evaluate('document.querySelector(".task-summary[data-source=cli] .page-mark")?.textContent')).toBe('01')
+    expect(await panel.evaluate('document.querySelector(".task-summary[data-source=mcp] .page-mark")?.textContent')).toBe('02')
+    expect(await panel.evaluate('Array.from(document.querySelectorAll(".controlled-focus"), el => el.innerText)')).toEqual([
+      expect.stringMatching(/01[\s\S]*Fill/), expect.stringMatching(/02[\s\S]*Click/),
+    ])
+    expect(await panel.evaluate('document.querySelector("#sp-main").innerText')).not.toMatch(/private-query|not-for-history/)
+    await panel.click('.task-summary[data-source=mcp] summary')
+    await panel.click('.task-summary[data-source=mcp] .task-locate')
+    await expect.poll(async () => (await manager.listTabs()).find(t => t.active)?.tabId).toBe(other.tabId)
+    await manager.getTransport().detachTab(source.tabId)
+    await expect.poll(() => visible(second)).not.toContain('02')
+    await panel.wait('!document.querySelector("#sp-tabs .page-mark")')
   })
 }, 20_000)
 
@@ -1478,7 +1844,18 @@ it.skipIf(!chrome)('fits the group controls in the popup and refreshes renamed g
       if (await popup.evaluate('document.documentElement.lang') !== language) await popup.click('#btn-lang')
       await popup.wait('document.documentElement.lang === ' + JSON.stringify(language))
       expect(await popup.evaluate('Array.from(document.querySelectorAll("#lbl-groups,.tab-group-pill")).every(el => el.clientWidth >= el.scrollWidth)')).toBe(true)
+      expect(await popup.evaluate(`(() => {
+        const option = document.querySelector('#opt-groups')
+        return option.options.length === 3 && option.getBoundingClientRect().right <= innerWidth &&
+          document.querySelector('#lbl-groups').getBoundingClientRect().height < 22
+      })()`)).toBe(true)
     }
+    await panel.click('#tab-security')
+    await panel.click('#sec-advanced > summary')
+    await popup.fill('#opt-groups', 'off')
+    await panel.wait('document.querySelector("#sp-opt-groups").value === "off"')
+    await panel.fill('#sp-opt-groups', 'control')
+    await popup.wait('document.querySelector("#opt-groups").value === "control"')
     await panel.evaluate('chrome.tabGroups.update(' + groupId + ', {title: "My work"})')
     await popup.wait('document.querySelector(".tab-group-pill")?.textContent === "My work"')
   })

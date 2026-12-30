@@ -69,6 +69,8 @@ export interface ApprovalNotice {
 /** Transport-owned state, never taken from a browser tool's arguments. */
 export interface ToolCallOptions {
   taskId?: string
+  /** Stable across tool calls. A hint for tab reuse and grouping only. Grants no access. */
+  groupTask?: string
   source?: 'cli' | 'mcp'
   signal?: AbortSignal
   deadline?: number
@@ -111,6 +113,8 @@ export interface ToolDispatchContext {
   validateTab?: (tab: BrowserPilotTab, temporary?: boolean) => Promise<void>
   manager: SessionManager
   sessionId?: string
+  groupTask?: string
+  groupTaskLabel?: string
   explicitTabId?: number
   tabGroup?: string
   tabGroupColor?: TabGroupColor

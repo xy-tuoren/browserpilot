@@ -1,4 +1,4 @@
-export const BROWSERPILOT_VERSION = '0.6.1'
+export const BROWSERPILOT_VERSION = '0.6.2'
 export const CDP_PROTOCOL_VERSION = '1.3'
 
 export const DEFAULT_DAEMON_HOST = '127.0.0.1'
@@ -36,11 +36,10 @@ export const TAB_GROUP_COLORS = [
 export type TabGroupColor = (typeof TAB_GROUP_COLORS)[number]
 
 /**
- * Deterministic Chrome Tab Group color: keeps `'green'` for the default `'browserpilot'`
- * fallback group and assigns stable distinct colors to task-named groups.
+ * Match the shared group to the AI indicator. Named groups get a stable color.
  */
 export function colorForGroupName(name: string): TabGroupColor {
-  if (!name || name === DEFAULT_TAB_GROUP_TITLE) return 'green'
+  if (!name || name === DEFAULT_TAB_GROUP_TITLE) return 'blue'
   let hash = 0
   for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) >>> 0
   return TAB_GROUP_COLORS[hash % TAB_GROUP_COLORS.length]

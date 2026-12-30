@@ -6,6 +6,7 @@ import { promisify } from 'node:util'
 import { describe, expect, it, vi } from 'vitest'
 import { ExtensionBridgeTransport, SessionManager, type ExtensionChannel } from '@browserpilot/core'
 import type { BridgeMessage, BridgeRequest } from '@browserpilot/protocol'
+import { ShortcutCapture } from '../src/agent/shortcut-capture.js'
 import {
   BROWSERPILOT_SKILL_DOC,
   buildLinuxSystemdUnit,
@@ -42,7 +43,9 @@ function createMockExtensionChannel() {
         rpcLog.push(req.method)
         queueMicrotask(() => {
           let result: unknown = {}
-          if (req.method === 'tabs.attach') {
+          if (req.method === 'tabs.create') {
+            result = { tabId: 105, url: 'about:blank', title: '', active: false, attached: true }
+          } else if (req.method === 'tabs.attach') {
             const tabId = Number(req.params?.tabId ?? 1)
             result = {
               tabId,
@@ -181,6 +184,48 @@ describe('v1.7 Architecture, Schema Validation, Lifecycle GC, Windows Host & Typ
     const unknownRes = await executeTool(dummyCtx, 'browser_nonexistent_tool', {})
     expect(unknownRes.isError).toBe(true)
     expect(unknownRes.content[0].text).toContain('Unknown tool: browser_nonexistent_tool')
+  })
+
+  it('carries a panel task label to new and existing tabs independently of explicit group names', async () => {
+    const mock = createMockExtensionChannel()
+    const sent = vi.spyOn(mock.channel, 'send')
+    const transport = new ExtensionBridgeTransport(mock.channel)
+    const manager = new SessionManager(transport)
+    const ctx = {
+      getManager: () => manager, listClients: () => [], defaultClientId: 'local',
+      shortcutCapture: new ShortcutCapture('local', 'sp_one', undefined, false, 'conv_demo_1', '订单核对'),
+    }
+    try {
+      const opened = await executeTool(ctx, 'browser_open_tab', { background: true, groupTaskLabel: 'unsafe tool argument' })
+      expect(opened.isError, opened.content[0].text).toBeFalsy()
+      // A previously attached tab can acquire a label once the user states a
+      // clear task. Reject free text even if a caller bypassed the HTTP route.
+      const early = { ...ctx, shortcutCapture: new ShortcutCapture('local', 'sp_early', undefined, false,
+        'conv_demo_1', 'Check orders for alice@example.test') }
+      const first = await executeTool(early, 'browser_select_tab', { tabId: 101, groupTaskLabel: 'Verify orders' })
+      expect(first.isError, first.content[0].text).toBeFalsy()
+      const selected = await executeTool(ctx, 'browser_select_tab', { tabId: 101 })
+      expect(selected.isError, selected.content[0].text).toBeFalsy()
+      await executeTool(ctx, 'browser_select_tab', { tabId: 101 })
+      const messages = sent.mock.calls.map(([message]) => message).filter((m): m is BridgeRequest =>
+        m.type === 'request' && (m.method === 'tabs.attach' || m.method === 'tabs.create'))
+      expect(messages.map(m => m.method)).toEqual(['tabs.create', 'tabs.attach', 'tabs.attach', 'tabs.attach'])
+      expect(messages.map(m => m.params?.groupTaskLabel)).toEqual(['订单核对', '订单核对', undefined, '订单核对'])
+      for (const { params } of messages) {
+        expect(params?.groupTask).toBe('conv_demo_1')
+        expect(params?.tabGroup).toBeUndefined()
+      }
+      const ungrouped = await executeTool(ctx, 'browser_select_tab', { tabId: 102, sessionId: 'review', noGroup: true })
+      expect(ungrouped.isError, ungrouped.content[0].text).toBeFalsy()
+      const selectedTabs = sent.mock.calls.map(([m]) => m).filter((m): m is BridgeRequest =>
+        m.type === 'request' && m.method === 'tabs.attach')
+      expect(selectedTabs.at(-1)?.params).toMatchObject({
+        tabId: 102, noGroup: true, sessionId: 'review', groupTask: 'conv_demo_1', groupTaskLabel: '订单核对',
+      })
+    } finally {
+      manager.dispose()
+      await transport.close()
+    }
   })
 
   it.each(['during', 'after'])('stops the original batch if the user takes over %s a wait', async (when) => {

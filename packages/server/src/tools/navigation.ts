@@ -69,7 +69,7 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
   },
   {
     name: 'browser_open_tab',
-    description: 'Open a URL. In Chrome, reuse an idle exact match in this window when possible. Keep reused pages open.',
+    description: 'Open a URL. In Chrome, reuse an idle exact match in this window if unclaimed or already in this task. Keep reused pages open.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -79,7 +79,7 @@ export const NAVIGATION_TOOL_DEFINITIONS: ToolDefinition[] = [
         active: { type: 'boolean', description: 'Focus the new tab (default true)' },
         background: { type: 'boolean', description: 'Open in background without stealing window focus (alias for active: false)' },
         noGroup: { type: 'boolean', description: 'Do not place the tab into a Chrome Tab Group' },
-        tabGroup: { type: 'string', description: 'Only for a separate group requested by the user. Omit to share the window’s AI group.' },
+        tabGroup: { type: 'string', description: 'Only for a named group requested by the user. Omit for automatic grouping by active task.' },
         tabGroupColor: { type: 'string', description: 'Optional Tab Group color' },
         sessionId: { type: 'string' },
       },
@@ -284,7 +284,7 @@ export async function executeNavigationTool(
   name: string,
   args: Record<string, unknown>,
 ): Promise<ToolExecutionResult | null> {
-  const { manager, sessionId, explicitTabId, resolveTab } = ctx
+  const { manager, sessionId, explicitTabId, resolveTab, groupTask, groupTaskLabel } = ctx
   const markObservation = (tab: BrowserPilotTab) => {
     ctx.observation = { tab, view: tab.page.navigationToken, session: sessionId ? manager.sessionToken(sessionId) : undefined }
   }
@@ -415,6 +415,8 @@ export async function executeNavigationTool(
         tabGroup: noGroup ? undefined : ((args.tabGroup as string | undefined) ?? ctx.tabGroup),
         tabGroupColor: noGroup ? undefined : ((args.tabGroupColor as TabGroupColor | undefined) ?? ctx.tabGroupColor),
         sessionId,
+        groupTask,
+        groupTaskLabel,
       })
       await ctx.validateTab?.(tab)
       if (sessionId) manager.getOrCreateSession(sessionId).activeTabId = tab.tabId
@@ -452,9 +454,9 @@ export async function executeNavigationTool(
       await manager.getTransport().activateTab(targetId)
       const selectNoGroup = Boolean(args.noGroup)
       const selectAttachOpts = selectNoGroup
-        ? { noGroup: true }
-        : ctx.tabGroup || ctx.tabGroupColor || sessionId
-          ? { tabGroup: ctx.tabGroup, tabGroupColor: ctx.tabGroupColor, sessionId }
+        ? { noGroup: true, sessionId, groupTask, groupTaskLabel }
+        : ctx.tabGroup || ctx.tabGroupColor || sessionId || groupTask
+          ? { tabGroup: ctx.tabGroup, tabGroupColor: ctx.tabGroupColor, sessionId, groupTask, groupTaskLabel }
           : undefined
       const tab = await manager.getOrAttachTab(targetId, selectAttachOpts)
       await ctx.validateTab?.(tab)

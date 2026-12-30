@@ -6,6 +6,7 @@ export type ControlPreferences = Partial<Pick<ExtensionConfig,
 export interface ControlBanner extends ControlPreferences {
   active: boolean
   attached?: boolean
+  pageMark?: string
   status?: string
   paused?: boolean
   mode?: 'working' | 'handoff'
@@ -84,7 +85,11 @@ export function mountControlBar(stack: HTMLElement, border: HTMLElement, send: S
   const actions = document.createElement('div')
   actions.className = 'bp-pill-actions'
   actions.append(pause, take)
-  bar.append(icon('terminal'), text, actions)
+  const terminal = icon('terminal')
+  const pageMark = document.createElement('span')
+  pageMark.className = 'bp-page-mark'
+  pageMark.hidden = true
+  bar.append(terminal, pageMark, text, actions)
 
   const notice = document.createElement('div')
   notice.className = 'bp-notice'
@@ -224,6 +229,13 @@ export function mountControlBar(stack: HTMLElement, border: HTMLElement, send: S
     else if (take.contains(event.target as Node)) void request('takeover')
   })
 
+  function setPageMark(mark?: string): void {
+    terminal.toggleAttribute('hidden', !!mark)
+    pageMark.hidden = !mark
+    pageMark.textContent = mark ?? ''
+    pageMark.title = en ? 'Page number in Tasks' : '与侧栏「任务」中的页面编号对应'
+  }
+
   function update(state: ControlBanner, label: string, english: boolean): void {
     en = english
     if (!state.active || state.mode === 'handoff') {
@@ -235,6 +247,7 @@ export function mountControlBar(stack: HTMLElement, border: HTMLElement, send: S
       return
     }
     if (bar.hidden) clearNotice()
+    setPageMark(state.pageMark)
     bar.hidden = false
     border.hidden = state.showEdgeGlow === false
     showActionCaptions = state.showActionCaptions !== false
@@ -261,5 +274,5 @@ export function mountControlBar(stack: HTMLElement, border: HTMLElement, send: S
     return true
   }
 
-  return { update, setActivity }
+  return { update, setActivity, setPageMark }
 }

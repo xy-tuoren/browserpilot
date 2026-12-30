@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createDemoVideo, renderTraceViewerHtml, type ExecSandboxMode, type PdfOptions } from '@browserpilot/core'
@@ -31,6 +32,13 @@ import {
 } from '../shortcuts-memory.js'
 import { enforceActionApproval } from './guardrails.js'
 import { textResult, type ToolDefinition, type ToolDispatchContext, type ToolExecutionResult } from './types.js'
+
+// The sandbox keeps mutable state and a last-used tab. Use the same task
+// boundary as browser_open_tab, without exposing conversation IDs in traces.
+function scriptSession(sessionId?: string, task?: string): string {
+  if (sessionId || !task) return sessionId || 'default'
+  return 'task-' + createHash('sha256').update(task).digest('hex').slice(0, 24)
+}
 
 export const CONTEXT_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
@@ -372,7 +380,7 @@ export const CONTEXT_TOOL_DEFINITIONS: ToolDefinition[] = [
       type: 'object',
       properties: {
         code: { type: 'string' },
-        sessionId: { type: 'string', description: 'Session ID (default "default")' },
+        sessionId: { type: 'string', description: 'Reuse this session for script state across clients. Otherwise state follows the current task.' },
         tabId: { type: 'number' },
         tabGroup: {
           type: 'string',
@@ -425,7 +433,7 @@ export async function executeContextTool(
   name: string,
   args: Record<string, unknown>,
 ): Promise<ToolExecutionResult | null> {
-  const { manager, sessionId, explicitTabId, resolveTab } = ctx
+  const { manager, sessionId, explicitTabId, resolveTab, groupTask, groupTaskLabel } = ctx
 
   switch (name) {
     case 'browser_clipboard': {
@@ -760,7 +768,7 @@ export async function executeContextTool(
         const sc = ctx.shortcutRun ? await ctx.shortcutRun.prepare(saved, tab) : saved
         if (sc.code && (!sc.steps || !sc.steps.length)) {
           ctx.shortcutRun?.start(['script'])
-          const res = await manager.exec(sessionId ?? 'default', sc.code, { tabId: tab.tabId })
+          const res = await manager.exec(scriptSession(sessionId, groupTask), sc.code, { tabId: tab.tabId, groupTask, groupTaskLabel })
           const out = [res.stdout, res.returnValue !== undefined ? JSON.stringify(res.returnValue) : '']
             .filter(Boolean)
             .join('\n')
@@ -1109,7 +1117,7 @@ export async function executeContextTool(
           : rawContent
         const viewerUrl = ctx.registerTraceHtml?.(html)
         if (viewerUrl) {
-          await manager.openTab({ url: viewerUrl, sessionId, tabGroup: ctx.tabGroup, tabGroupColor: ctx.tabGroupColor })
+          await manager.openTab({ url: viewerUrl, sessionId, groupTask, groupTaskLabel, tabGroup: ctx.tabGroup, tabGroupColor: ctx.tabGroupColor })
           return textResult(`Opened Trace Viewer in Chrome -> ${viewerUrl}`, { viewerUrl, path: resolved })
         }
         return textResult(`Loaded trace report (${resolved}, ${(Buffer.byteLength(html, 'utf8') / 1024).toFixed(1)} KB)`, {
@@ -1142,7 +1150,7 @@ export async function executeContextTool(
         if (viewerUrl) {
           stopped.summary.viewerUrl = viewerUrl
           if (args.openViewer) {
-            await manager.openTab({ url: viewerUrl, sessionId, tabGroup: ctx.tabGroup, tabGroupColor: ctx.tabGroupColor }).catch(() => {})
+            await manager.openTab({ url: viewerUrl, sessionId, groupTask, groupTaskLabel, tabGroup: ctx.tabGroup, tabGroupColor: ctx.tabGroupColor }).catch(() => {})
           }
         }
         const lines = [
@@ -1159,7 +1167,9 @@ export async function executeContextTool(
 
     case 'browser_exec': {
       const verboseErrors = Boolean(args.verboseErrors)
-      const res = await manager.exec(sessionId ?? 'default', String(args.code), {
+      const res = await manager.exec(scriptSession(sessionId, groupTask), String(args.code), {
+        groupTask,
+        groupTaskLabel,
         timeoutMs: args.timeoutMs as number | undefined,
         tabId: explicitTabId,
         tabGroup: (args.tabGroup as string | undefined) ?? ctx.tabGroup,

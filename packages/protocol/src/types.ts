@@ -91,7 +91,7 @@ export interface ExtensionConfig {
   profileLabel?: string
   approvalMode?: ApprovalMode
   autoAttach: boolean
-  /** Automatically detach debugging and ungroup temporary AI tabs after a task finishes or goes idle (default true). */
+  /** Release debugging after a task or idle period. Only borrowed tabs return to their previous position. */
   autoRelease?: boolean
   paused: boolean
   showHighlights: boolean
@@ -100,6 +100,8 @@ export interface ExtensionConfig {
   showActionCaptions?: boolean
   showAnimations?: boolean
   groupTabs: boolean
+  /** Opt in to temporarily grouping existing tabs during active control. */
+  groupExistingTabs?: boolean
   daemonUrl: string
   authToken: string
   domainRules: DomainRules
@@ -113,7 +115,13 @@ export interface ExtensionState {
   extensionId: string
   version: string
   config: ExtensionConfig
-  attachedTabs: TabInfo[]
+  /** Local page numbers are visible only while multiple pages are controlled. */
+  attachedTabs: Array<TabInfo & {
+    pageMark?: string
+    /** Display-only identity. Never includes a private connection or conversation ID. */
+    taskKey?: string
+    taskLabel?: string
+  }>
   recentActivity: ActivityLogEntry[]
   recentTasks?: import('./activity.js').TaskSummary[]
   pageApprovals?: import('./activity.js').PageApproval[]

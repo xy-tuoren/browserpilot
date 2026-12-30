@@ -516,8 +516,8 @@ export class BrowserPilotDaemon {
 
   /**
    * Invoked when an agent turn completes (e.g. via host `Stop` hook -> `POST /api/turn-ended`).
-   * Cleans up attached tabs (detaching control capsule / ungrouping BrowserPilot tab groups,
-   * and optionally closing tabs created by the agent during the turn) without failing if no browser is connected.
+   * Releases control and returns temporarily grouped tabs. Closing tabs the agent
+   * created during this turn is optional. An offline browser requires no cleanup.
    */
   async endTurn(options: {
     clientId?: string
@@ -789,6 +789,8 @@ export class BrowserPilotDaemon {
         ctx.call = {
           signal: request.signal,
           source: body.source === 'cli' || body.source === 'mcp' ? body.source : undefined,
+          groupTask: typeof body.groupTask === 'string' && /^(?:thread:[a-f0-9]{32}|mcp:[a-f0-9-]{36})$/i.test(body.groupTask)
+            ? body.groupTask : undefined,
           deadline: typeof body.deadline === 'number' && Number.isSafeInteger(body.deadline) ? body.deadline : undefined,
           onApproval: body.progress === true ? notice => {
             if (res.destroyed || res.writableEnded) return

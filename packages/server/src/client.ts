@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -29,6 +29,13 @@ import { invalidBatchControls } from './tools/batch-controls.js'
 
 const rawDir = path.dirname(fileURLToPath(import.meta.url))
 const __dirname = path.basename(rawDir) === 'chunks' ? path.dirname(rawDir) : rawDir
+
+/** A local Codex thread can invoke fresh CLI and stdio processes every turn.
+ * Keep the original thread identifier out of the daemon request and Chrome. */
+export function localGroupTask(): string | undefined {
+  const thread = process.env.CODEX_THREAD_ID?.trim()
+  return thread ? 'thread:' + createHash('sha256').update(thread).digest('hex').slice(0, 32) : undefined
+}
 
 export class DaemonRequestError extends Error {
   constructor(
@@ -381,6 +388,7 @@ export class DaemonClient {
       const result = await this.request<ToolExecutionResult | null>(
         'POST', route, { name, args: input, batchAttempt: attempt, captureId, ...(execution && {
           source: options?.source, progress: !!options?.onApproval,
+          groupTask: options?.groupTask,
           deadline: Math.min(Date.now() + timeout, options?.deadline ?? Infinity),
         }) },
         { timeoutMs: timeout, signal: options?.signal, onApproval: options?.onApproval },

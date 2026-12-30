@@ -3,6 +3,7 @@ import { pageDigest, type AgentReplies } from './agent/replies.js'
 import {
   resolveAgentPermissionMode,
   isChatCommandName,
+  isTaskLabel,
   shortcutPreview,
   shortcutStepIssue,
   validateShortcutTemplate,
@@ -267,6 +268,9 @@ export async function handleExtendedDaemonRoutes(
         ? (body.previousShortcutSteps as AgentChatRequest['previousShortcutSteps'])
         : undefined
     const chatReq: AgentChatRequest = {
+      conversationId: typeof body.conversationId === 'string' && /^conv_[a-z0-9]{1,20}_[a-z0-9]{1,20}$/i.test(body.conversationId)
+        ? body.conversationId : undefined,
+      groupTaskLabel: isTaskLabel(body.groupTaskLabel) ? body.groupTaskLabel : undefined,
       inspectPageDigest: digest,
       replyId: typeof body.replyId === 'string' ? body.replyId : undefined,
       replyPageDigest: typeof replyDigest === 'string' ? replyDigest : undefined,

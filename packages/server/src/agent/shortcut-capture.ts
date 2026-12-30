@@ -25,6 +25,8 @@ export class ShortcutCapture {
     readonly runId?: string,
     private readonly fallbackSteps?: ReplayFlowStep[],
     private afterAnswer = false,
+    readonly conversationId?: string,
+    readonly groupTaskLabel?: string,
   ) {}
 
   get savedName(): string | undefined {

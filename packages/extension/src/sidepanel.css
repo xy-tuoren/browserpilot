@@ -835,7 +835,8 @@ button.bp-select-opt.is-selected .bp-select-check {
   transform: scale(1);
 }
 
-#tabs-section > .disclosure:first-of-type { border-top: 1px solid var(--divider); }
+#task-current:not(:empty) + #controlled-tabs,
+#wf-history:not(:empty) + #activity-log { border-top: 1px solid var(--divider); }
 .disclosure { border-bottom: 1px solid var(--divider); }
 .disclosure > summary {
   display: flex;

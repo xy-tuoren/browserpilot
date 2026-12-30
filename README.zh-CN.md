@@ -220,7 +220,8 @@ AI Coding Agents (Claude Code / Cursor / Codex / Antigravity / 自定义 SDK)
 - **网站权限**　在侧边栏「设置」顶部切换「允许 AI 操作」，只影响当前域名。在「网站权限管理」中查看禁止、允许和信任名单。禁止规则优先，包括 `*.example.com` 这样的通配规则。允许列表为空时，所有未被禁止的网站都可操作。
 - **操作确认**　新安装的扩展默认使用「高风险确认」，升级时保留已保存的选择。在「安全与权限」中也可以选择自动执行或严格确认。信任网站可跳过常规确认，移除后恢复全局设置。服务进程的 `BROWSERPILOT_APPROVAL_MODE`（`off`、`high-risk`、`strict`）优先于面板选择。
 - **单次授权**　网页操作工具识别到付款、转账、下单或删除时，每次都要单独确认，即使选择自动执行或已信任该网站。识别依赖目标文字等线索，无法覆盖所有网站或任意脚本。请在操作前核对账号、金额和对象。
-- **外观与偏好**　在「控制提示」中分别设置边缘光晕、AI 光标、目标高亮、文字提示和动画。全部关闭后，仍可暂停或接管。标签页自动连接、分组和本地服务配置位于「更多 → 高级设置」。
+- **外观与偏好**　在「控制提示」中分别设置边缘光晕、AI 光标、目标高亮、文字提示和动画。全部关闭后，仍可暂停或接管。
+- **[AI 标签页分组](./docs/zh-CN/agent-control.md#标签页分组)**　默认只将 AI 新开的标签页和弹窗按任务分组。追问和复验沿用同一对话或 `--session`，只要组内页面还开着，就会继续使用原组。在「设置 → 高级设置 → AI 标签页分组」中，可将「仅新建」改为「新建与接管」，让已有页在操作期间临时入组，也可选择「关闭」。
 - **敏感信息默认脱敏**：HTML Trace 与 `browser_network` 详情默认自动对 `Authorization`、`Cookie`、`Set-Cookie`、`X-API-Key`、密码输入、Bearer Token 及 URL 敏感参数做 `<REDACTED>` 脱敏。
 - **Prompt Injection 与受限沙盒护栏**：传 `--wrap-untrusted` 用 `<untrusted_page_content>` 包裹外部网页内容；传 `--restricted-sandbox` 在 `browser_exec` 中拦截 Node 系统模块；双层硬拦截 `Network.clearBrowserCookies` / `Network.clearBrowserCache`。
 - **三端零报错 MV3 门禁**：macOS / Linux / Windows 三端 CI 自动校验真实 Chrome `chrome://extensions` 错误面板，`manifestErrors` / `runtimeErrors` / `runtimeWarnings` 全为 `0`。

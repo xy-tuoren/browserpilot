@@ -130,6 +130,10 @@ export interface AgentChatRequest {
   prompt: string
   /** Optional session ID returned by a previous turn for multi-turn continuation */
   sessionId?: string
+  /** Stable side-panel conversation for grouping tabs, independent of adapter restarts. */
+  conversationId?: string
+  /** Optional canonical task phrase for automatic groups. Never raw conversation text. */
+  groupTaskLabel?: string
   /** Optional client-chosen run ID for cancellation */
   runId?: string
   /** Working directory for the agent process */

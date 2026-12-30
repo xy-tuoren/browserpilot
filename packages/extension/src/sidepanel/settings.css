@@ -138,6 +138,7 @@ summary.setting-row:not(:has(.setting-value))::after { margin-left: auto; }
 .setting-body .seg-btn { height: auto; min-height: 29px; white-space: normal; line-height: 1.4; }
 .setting-body .setting-row { min-height: 38px; padding: 4px 6px 4px 32px; margin-inline: -6px; font-weight: 400; color: var(--text); }
 #sec-cues-hint { margin: 7px 0 0 26px; }
+#sp-groups-hint { margin: 2px 0 8px 26px; }
 .rule-editor { margin-top: 9px; }
 #sec-approval-required { margin: 5px 2px 0; }
 #sec-rules .seg-btn { padding-inline: 3px; font-variant-numeric: tabular-nums; }

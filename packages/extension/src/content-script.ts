@@ -12,6 +12,7 @@ import {
   safeSendRuntimeMessage,
   setOverlayPreferences,
   setOverlayVisible,
+  setPageMark,
   showActivity,
   updateControlBanner,
 } from './content/overlay.js'
@@ -32,6 +33,11 @@ function bootstrapContentScript(): void {
   let receivedBanner = false
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || typeof msg !== 'object') return false
+    if (msg.type === 'browserpilot:page-mark') {
+      setPageMark(msg.mark)
+      sendResponse({ ok: true })
+      return false
+    }
     if (msg.type === 'browserpilot:control-banner') {
       receivedBanner = true
       // The daemon loses its CDP context on detach. Remove the abandoned

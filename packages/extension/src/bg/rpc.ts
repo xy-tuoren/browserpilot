@@ -4,6 +4,7 @@ import {
   DEFAULT_TAB_GROUP_TITLE,
   isBlockedProfileWideCommand,
   isRestrictedUrl,
+  isTaskLabel,
   TAB_GROUP_COLORS,
   type ExtensionConfig,
   type TabGroupColor,
@@ -19,8 +20,8 @@ import {
   controlPreferences,
   saveConfig,
 } from './state.js'
-import { assertCurrentAttachment, assertUrlAllowed, detachTab, ensureAttached, reuseIdlePage } from './tabs.js'
-import { forgetManagedTab, groupNewTab, ungroupTabIfManaged } from './tab-groups.js'
+import { assertCurrentAttachment, assertUrlAllowed, detachTab, ensureAttached, reuseIdlePage, syncAttachedTabs } from './tabs.js'
+import { groupNewTab, groupOnControl, rememberTabTask, respectManualMove, ungroupTabIfManaged } from './tab-groups.js'
 import { executeBookmarkRpc } from './bookmarks.js'
 
 /** Only commit UI state after the content script confirms that it is listening. */
@@ -32,6 +33,22 @@ export async function sendTabMessageEnsureInjected(tabId: number, payload: Recor
   }) as { ok?: boolean } | undefined
   if (!response?.ok) throw new Error('The content script did not confirm the request.')
 }
+
+function taskForGrouping(params: Record<string, unknown>, session: string | null) {
+  if (typeof params.groupTask === 'string' && params.groupTask) return params.groupTask
+  return session && session !== 'default' ? 'session:' + session : undefined
+}
+
+// A snapshot also attaches the debugger. Only explicit interactions, navigation
+// and active debugging count as taking control of a pre-existing page.
+const controlMethods = new Set([
+  'Page.navigate', 'Page.navigateToHistoryEntry', 'Page.reload', 'Debugger.enable',
+  'Fetch.enable', 'DOM.setFileInputFiles', 'Input.insertText', 'Input.dispatchDragEvent',
+])
+const controlActions = new Set([
+  'click', 'dblclick', 'rightClick', 'hover', 'fill', 'type', 'check', 'uncheck', 'select',
+  'tap', 'swipe', 'drag', 'key', 'scroll', 'navigate',
+])
 
 export async function executeBridgeMethod(method: string, params: Record<string, unknown>): Promise<unknown> {
   switch (method) {
@@ -46,19 +63,23 @@ export async function executeBridgeMethod(method: string, params: Record<string,
       const reuse = params.reuse === true && !noGroup && bgState.config.autoAttach &&
         (!params.tabGroup || params.tabGroup === DEFAULT_TAB_GROUP_TITLE)
       const session = typeof params.sessionId === 'string' ? params.sessionId : null
+      const groupTask = taskForGrouping(params, session)
+      const groupTaskLabel = isTaskLabel(params.groupTaskLabel) ? params.groupTaskLabel : undefined
       if (reuse) {
-        const existing = await reuseIdlePage(url, active, session)
+        const existing = await reuseIdlePage(url, active, session, groupTask, groupTaskLabel)
         if (existing) return existing
       }
       const tab = await chrome.tabs.create({ url, active })
       if (tab.id === undefined) throw new Error('Failed to create tab')
       if (!isRestrictedUrl(url)) {
         const attachment = bgState.config.autoAttach
-          ? await ensureAttached(tab.id, { noGroup, openSession: reuse ? session : undefined })
+          ? await ensureAttached(tab.id, { noGroup, groupTask, groupTaskLabel, openSession: reuse ? session : undefined })
           : undefined
+        if (!attachment) rememberTabTask(tab.id, groupTask, groupTaskLabel, tab.title)
         if (!noGroup) await groupNewTab(tab.id, {
           title: typeof params.tabGroup === 'string' ? params.tabGroup : undefined,
           color: params.tabGroupColor as TabGroupColor | undefined,
+          groupTask,
           attachment,
         })
       }
@@ -100,10 +121,35 @@ export async function executeBridgeMethod(method: string, params: Record<string,
       const title = typeof params.tabGroup === 'string' ? params.tabGroup.trim() : ''
       const separate = title !== '' && title !== DEFAULT_TAB_GROUP_TITLE
       const session = typeof params.sessionId === 'string' ? params.sessionId : null
+      const groupTask = taskForGrouping(params, session)
+      const groupTaskLabel = isTaskLabel(params.groupTaskLabel) ? params.groupTaskLabel : undefined
       const record = await ensureAttached(tabId, {
         noGroup,
+        groupTask,
+        groupTaskLabel,
         openSession: noGroup || separate ? undefined : session,
       })
+      // The visual opt-out and the task identity can arrive together after
+      // a cached read. Keep the identity even if this tab will never move.
+      let changed = false
+      if (noGroup && !record.noGroup) {
+        record.noGroup = true
+        changed = true
+      }
+      if (groupTask && !record.groupTask && !record.controlGrouping && !bgState.managedTabs.has(tabId)) {
+        record.groupTask = groupTask
+        record.openSession = session
+        changed = true
+      }
+      if (groupTask && groupTask === record.groupTask && groupTaskLabel && !record.groupTaskLabel) {
+        record.groupTaskLabel = groupTaskLabel
+        changed = true
+      }
+      if (changed) {
+        rememberTabTask(tabId, record.groupTask, record.groupTaskLabel)
+        await syncAttachedTabs()
+        broadcastUiUpdate()
+      }
       // Opening a new tab or an AI popup already groups it at creation.
       // Observing an existing tab must not move it into a new group.
       if (!noGroup && !record.noGroup && separate) {
@@ -131,7 +177,7 @@ export async function executeBridgeMethod(method: string, params: Record<string,
       const color = (typeof params.color === 'string' ? params.color : undefined) as chrome.tabGroups.ColorEnum | undefined
       const collapsed = typeof params.collapsed === 'boolean' ? params.collapsed : undefined
       const groupId = await chrome.tabs.group({ tabIds: rawIds as [number, ...number[]] })
-      rawIds.forEach(forgetManagedTab)
+      rawIds.forEach(respectManualMove)
       if (chrome.tabGroups?.update && (title !== undefined || color !== undefined || collapsed !== undefined)) {
         await chrome.tabGroups.update(groupId, {
           ...(title !== undefined ? { title } : {}),
@@ -147,7 +193,7 @@ export async function executeBridgeMethod(method: string, params: Record<string,
       const rawIds = Array.isArray(params.tabIds) ? (params.tabIds as unknown[]).map(Number).filter(Number.isFinite) : []
       if (!rawIds.length) return { ungrouped: [] }
       await chrome.tabs.ungroup(rawIds as [number, ...number[]])
-      rawIds.forEach(forgetManagedTab)
+      rawIds.forEach(respectManualMove)
       broadcastUiUpdate()
       return { ungrouped: rawIds }
     }
@@ -227,7 +273,7 @@ export async function executeBridgeMethod(method: string, params: Record<string,
         if (!ids.length) continue
         const color = TAB_GROUP_COLORS[colorIdx++ % TAB_GROUP_COLORS.length]
         const groupId = await chrome.tabs.group({ tabIds: ids as [number, ...number[]] })
-        ids.forEach(forgetManagedTab)
+        ids.forEach(respectManualMove)
         const hasActive = groupTabs.some((t) => t.active)
         if (chrome.tabGroups?.update) {
           await chrome.tabGroups.update(groupId, {
@@ -272,16 +318,18 @@ export async function executeBridgeMethod(method: string, params: Record<string,
       assertCurrentAttachment(record)
 
       const target: chrome.debugger.DebuggerSession = sessionId ? { tabId, sessionId } : { tabId }
-      if ((cdpMethod === 'Input.dispatchMouseEvent' && cdpParams?.type === 'mouseReleased') ||
-          (cdpMethod === 'Input.dispatchKeyEvent' && ['keyDown', 'rawKeyDown'].includes(String(cdpParams?.type))) ||
-          (cdpMethod === 'Input.dispatchTouchEvent' && cdpParams?.type === 'touchEnd')) {
-        record.lastInputAt = Date.now()
-      }
+      const gesture = (cdpMethod === 'Input.dispatchMouseEvent' && cdpParams?.type === 'mouseReleased') ||
+        (cdpMethod === 'Input.dispatchKeyEvent' && ['keyDown', 'rawKeyDown'].includes(String(cdpParams?.type))) ||
+        (cdpMethod === 'Input.dispatchTouchEvent' && cdpParams?.type === 'touchEnd')
+      if (gesture) record.lastInputAt = Date.now()
       record.activeCommands = (record.activeCommands ?? 0) + 1
       record.lastCommandAt = Date.now()
       let result: unknown
       try {
         result = await chrome.debugger.sendCommand(target, cdpMethod, cdpParams)
+        if (gesture || controlMethods.has(cdpMethod) || (cdpMethod === 'Input.dispatchMouseEvent' && cdpParams?.type === 'mouseWheel')) {
+          await groupOnControl(record)
+        }
       } finally {
         record.activeCommands = Math.max(0, (record.activeCommands ?? 1) - 1)
         record.lastCommandAt = Date.now()
@@ -346,6 +394,7 @@ export async function executeBridgeMethod(method: string, params: Record<string,
       const attachment = bgState.attachedTabs.get(tabId)
       if (!attachment || attachment.detaching || bgState.config.paused) return { ok: true }
       attachment.lastCommandAt = Date.now()
+      if (controlActions.has(String(params.action))) void groupOnControl(attachment)
       const payload = {
         type: 'browserpilot:highlight',
         action: params.action,

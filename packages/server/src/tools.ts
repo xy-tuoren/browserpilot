@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { ActionabilityError, assertNoPendingUserInput, InputInProgressError, PendingUserInputError, validHandoffChoices } from '@browserpilot/core'
 import { BatchPageChanged, BatchRun, issueOperation, prepareBatch, unavailableBatch } from './tools/batch-operations.js'
-import { activitySummary, waitAssertion, type AssertionDiagnostic, type TabGroupColor } from '@browserpilot/protocol'
+import { activitySummary, isTaskLabel, waitAssertion, type AssertionDiagnostic, type TabGroupColor } from '@browserpilot/protocol'
 import { failedControl } from './tools/receipts.js'
 import { startExternalTask } from './tools/task-events.js'
 import { invalidBatchControls } from './tools/batch-controls.js'
@@ -180,6 +180,9 @@ export async function executeTool(
     }
     if (ctx.accessPolicy === 'browser-only' && manager) tabGuard = new BrowserOnlyTabGuard(manager.getTransport())
     const sessionId = args.sessionId as string | undefined
+    const groupTask = ctx.shortcutCapture?.conversationId ?? (sessionId ? undefined : ctx.call?.groupTask)
+    const groupTaskLabel = ctx.shortcutCapture?.conversationId && isTaskLabel(ctx.shortcutCapture.groupTaskLabel)
+      ? ctx.shortcutCapture.groupTaskLabel : undefined
     const explicitTabId = batchRun?.tabId ?? (typeof args.tabId === 'number' ? args.tabId : undefined)
     const noGroup = Boolean(args.noGroup)
     const explicitTabGroup =
@@ -209,6 +212,8 @@ export async function executeTool(
       },
       manager: manager as ReturnType<ToolRuntimeContext['getManager']>,
       sessionId,
+      groupTask,
+      groupTaskLabel,
       explicitTabId,
       tabGroup: effectiveTabGroup,
       tabGroupColor: effectiveTabGroupColor,
@@ -218,6 +223,8 @@ export async function executeTool(
           requireUnambiguous: name === 'browser_batch' || name === 'browser_shortcuts' || name === 'browser_action_recorder',
           tabId: explicitTabId,
           sessionId,
+          groupTask,
+          groupTaskLabel,
           tabGroup: effectiveTabGroup,
           tabGroupColor: effectiveTabGroupColor,
           ...(noGroup ? { noGroup: true } : {}),

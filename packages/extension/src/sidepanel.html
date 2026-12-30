@@ -146,11 +146,11 @@
 
     <section id="tabs-section" role="tabpanel" aria-labelledby="tab-activity" style="display:none">
       <div id="task-current"></div>
-      <div id="wf-history"></div>
       <details class="disclosure" id="controlled-tabs">
         <summary><span id="tabs-heading">当前受控标签页</span><span class="count" id="sp-tabs-count"></span></summary>
         <div id="sp-tabs" class="empty-box"></div>
       </details>
+      <div id="wf-history"></div>
       <details class="disclosure" id="activity-log">
         <summary><span id="feed-heading">技术记录</span></summary>
         <div class="section-head"><span id="feed-scope" class="muted"></span>
@@ -393,9 +393,10 @@
             <span class="switch"><input id="sp-opt-auto-release" class="switch-input" role="switch" type="checkbox" /><span class="switch-slider"></span></span>
           </label>
           <label class="setting-row" id="sp-row-groups">
-            <span id="sp-lbl-groups">新开的 AI 标签页共用分组</span>
-            <span class="switch"><input id="sp-opt-groups" class="switch-input" role="switch" type="checkbox" /><span class="switch-slider"></span></span>
+            <span id="sp-lbl-groups">AI 标签页分组</span>
+            <select id="sp-opt-groups" class="group-mode" aria-describedby="sp-groups-hint"></select>
           </label>
+          <p class="muted" id="sp-groups-hint"></p>
           <details id="sec-connection" class="setting">
             <summary class="setting-row">
               <span id="sp-lbl-connection">本地服务与连接</span>

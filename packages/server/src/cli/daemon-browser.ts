@@ -276,7 +276,8 @@ export async function runExecCommand(
   }
   const res = await client.callTool('browser_exec', {
     code,
-    sessionId: opts.sessionId ?? '1',
+    // An implicit "1" would hide the actual task from both exec and tabs.open.
+    sessionId: opts.sessionId ?? (client.toolOptions?.groupTask ? undefined : '1'),
     tabId: opts.tabId,
     clientId: opts.clientId,
     ...(opts.tabGroup ? { tabGroup: opts.tabGroup } : {}),

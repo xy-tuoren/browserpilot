@@ -27,18 +27,32 @@ In `doctor --check --json`, `ready` describes the browser connection. If daemon 
 
 ## Tab groups
 
-For follow-up work, keep the same `clientId` and `tabId`. When opening an HTTP(S) URL with the Chrome extension, `browserpilot open` and `browser_open_tab` prefer an idle exact match in the current window, including the query and fragment. The result includes `reused: true` when the page was kept in place without a reload. Leave it open. If several background drafts match, choose a tab ID from `browserpilot tabs`.
+By default, the Chrome extension groups only new AI tabs and AI-triggered popups. Within each window, parallel tasks get separate groups. After release, the group stays reserved for follow-ups as long as it contains pages from the task.
 
-- Use `browserpilot open <url> --new` or `reuse: false` to compare separate copies. A new copy still joins the shared group.
-- Pinned, loading, discarded and busy pages are excluded. A named group or `--no-group` requests a new tab. Direct CDP and earlier extensions keep their original open behavior.
+### Continue a task
 
-**Group new AI tabs** is on by default. The first new AI tab in a window starts a `browserpilot` group. Subsequent tabs and concurrent tasks share it. Reading, selecting or controlling an existing tab preserves its group. If the name belongs to a user group, new tabs stay ungrouped.
+- In the side panel, stay in the same conversation. **Tasks** lists controlled pages by task. Select a page to return to it. With several pages under control, the number on each page’s control bar (`01`, `02`, …) matches its row. When only one page is under control, its number disappears but stays reserved until the tab closes.
+- For the CLI, use the same `--session` across setup, review and rechecks. Give parallel tasks different values. To continue `--session review` via MCP, pass `sessionId: "review"` in the same browser.
+- Without an explicit session, CLI and stdio MCP processes that receive the same `CODEX_THREAD_ID` share a task. Otherwise, stateful MCP connections have separate tasks and unscoped CLI calls share a default context.
+- `browser_exec` keeps script `state` and the last page used by the script in that same task or explicit session, with ordinary CLI `exec` still defaulting to session `1` outside Codex.
 
-- Set `--tab-group "name"` on `browserpilot open` or `session new` only when the user requests a separate group. A one-off command does not change the session default.
-- For quiet lookups, use `browserpilot open <url> --background --no-group`. Changing this setting only affects future tabs.
-- When you move a tab to another group or change a group's name or color, disconnecting preserves your edits. By default, `tabs organize` skips tabs that already belong to a group.
+### Reuse a page
 
-When Chrome automatically pins new groups, closing a window can leave an entry on the bookmarks bar. Disconnecting the tabs in BrowserPilot first removes them from unchanged groups that BrowserPilot created and keeps the pages open. [How Chrome saves and ungroups tabs](https://support.google.com/chrome/answer/2391819?co=GENIE.Platform%3DDesktop&hl=en).
+Keep the same `clientId` and `tabId` for follow-ups. Get tab IDs from `browserpilot tabs` or `browser_tabs`. The short numbers in **Tasks** are for display only.
+
+`browserpilot open` and `browser_open_tab` look for an idle HTTP(S) page in the current window with the same full URL, including its query and fragment. They prefer this task’s own page, then an unclaimed match. They skip pages belonging to independent tasks, including other MCP connections, even after release. Pinned, loading, discarded and busy pages are also excluded. Keep a page marked `reused: true` open. It was reused without reloading.
+
+If several matches are ambiguous, select a tab by ID. To compare two copies in the same task, use `browserpilot open <url> --new` or MCP `reuse: false`.
+
+### Change grouping
+
+Automatic group names use a fixed vocabulary, such as “Check orders”. If no words match, each task gets a stable letter, as in “AI task A” or “AI task B”. Without a session or thread ID, `browserpilot open` uses the `browserpilot` group. Generated names omit raw instructions and session IDs.
+
+Under **Settings → Advanced settings → AI tab groups**, choose **New only** (default), **New & controlled** or **Off**. **New & controlled** temporarily groups existing ungrouped tabs during interaction or debugging and returns them near their original positions on release. Reading or selecting a tab leaves it in place. BrowserPilot respects pinned tabs, manual groups and changes you make to group membership, names or colors. Turning grouping off leaves existing groups intact.
+
+To name a group explicitly, use `--tab-group "name"` on `open` or `session new`. A one-off command keeps the session default. A named group or `--no-group` requests a new page. For a quiet lookup use `browserpilot open <url> --background --no-group`.
+
+To remove a group while keeping its pages open, [ungroup the tabs in Chrome](https://support.google.com/chrome/answer/2391819?co=GENIE.Platform%3DDesktop&hl=en).
 
 ## Observe, Act & Verify
 

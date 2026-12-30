@@ -1,4 +1,5 @@
 import {
+  safeTaskLabel,
   type AgentActiveTabContext,
   type AgentPermissionMode,
   type AgentPermissionOption,
@@ -1301,6 +1302,13 @@ export class SidePanelChatController {
     this.renderMessages({ forceScroll: true })
     this.persistCurrentConversation()
     const original = this.messages.find(message => message.id === assistantMsg.instructionId)
+    // Keep the first recognizable topic across follow-ups. Answers may contain form values.
+    let groupTaskLabel: string | undefined
+    for (const message of requestMessages) {
+      if (message.role !== 'user' || message.answerTitles) continue
+      groupTaskLabel = safeTaskLabel(message.text, this.lang)
+      if (groupTaskLabel) break
+    }
     const task: AgentTask = {
       runId, previousRunId: context?.runId, agent: agent?.name, startedAt: Date.now(), title: taskTitle(original?.text ?? '', this.lang),
       tabId: rawTab.tabId, host: hostOf(rawTab.url),
@@ -1333,6 +1341,8 @@ export class SidePanelChatController {
       await streamDaemonChat(
         {
           agentId: selectedAgentId || undefined,
+          conversationId: task.conversationId,
+          groupTaskLabel,
           ...(task.clientId && { clientId: task.clientId }),
           prompt: promptPayload,
           ...(inspectedPage ? { inspectPageDigest: inspectedPage.pageDigest } : { prepareShortcut: true }),

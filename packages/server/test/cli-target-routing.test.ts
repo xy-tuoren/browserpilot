@@ -288,6 +288,19 @@ describe('CLI browser target routing', () => {
     ).rejects.toThrow(/Provide code with -e/)
   })
 
+  it('preserves the caller task for exec without overriding explicit or standalone sessions', async () => {
+    const callTool = vi.fn(async () => ({ content: [{ type: 'text', text: '(ok)' }] }))
+    const client = { callTool, toolOptions: { groupTask: 'thread:fixture' } } as unknown as DaemonClient
+    const run = (sessionId?: string) => runExecCommand(client, { e: 'return 1' }, { sessionId })
+    await run()
+    expect(callTool).toHaveBeenLastCalledWith('browser_exec', expect.objectContaining({ sessionId: undefined }))
+    await run('review')
+    expect(callTool).toHaveBeenLastCalledWith('browser_exec', expect.objectContaining({ sessionId: 'review' }))
+    client.toolOptions = undefined
+    await run()
+    expect(callTool).toHaveBeenLastCalledWith('browser_exec', expect.objectContaining({ sessionId: '1' }))
+  })
+
   it('deduplicates, truncates, and suppresses noisy CSP browser errors by default on successful exec', async () => {
     const hugeCsp = `Executing inline event handler violates the following Content Security Policy directive: "${'x'.repeat(400)}"`
     const errors = [...Array.from({ length: 12 }, () => hugeCsp), 'TypeError: boom', 'TypeError: boom']

@@ -222,7 +222,7 @@ describe.skipIf(!chromeBin)('@browserpilot/extension long-stability: multi-tab c
     for (const id of [first.tabId, Number(result.returnValue), second.tabId]) await manager.closeTab(id)
   })
 
-  it('controls 3 concurrent tabs across 2 separate Tab Groups with zero leakage and clean auto-ungrouping', async () => {
+  it('releases control without dismantling the two groups of AI-created tabs', async () => {
     if (!transport || !manager) throw new Error('Browser fixture failed to initialize')
 
     const tab1 = await manager.openTab({ url: `${baseUrl}/worker?id=w1`, tabGroup: 'alpha', tabGroupColor: 'blue' })
@@ -263,17 +263,17 @@ describe.skipIf(!chromeBin)('@browserpilot/extension long-stability: multi-tab c
     expect(info3?.groupId).toBeDefined()
     expect(info3?.groupId).not.toBe(info1?.groupId)
 
-    // Detaching all 3 must cleanly ungroup every managed tab
+    // Releasing control ends the debugging session, not the user's workspace.
     await Promise.all([
       transport.detachTab(tab1.tabId),
       transport.detachTab(tab2.tabId),
       transport.detachTab(tab3.tabId),
     ])
     const afterDetach = await transport.listTabs()
-    for (const id of [tab1.tabId, tab2.tabId, tab3.tabId]) {
-      const entry = afterDetach.find((t) => t.tabId === id)
-      expect(entry?.attached).toBe(false)
-      expect(entry?.groupId).toBeUndefined()
+    for (const before of [info1!, info2!, info3!]) {
+      expect(afterDetach.find(t => t.tabId === before.tabId)).toMatchObject({
+        attached: false, groupId: before.groupId, groupTitle: before.groupTitle,
+      })
     }
 
     await manager.closeTab(tab1.tabId)

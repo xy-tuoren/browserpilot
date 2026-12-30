@@ -22,7 +22,7 @@ export type { ExecSandboxMode, SessionExecOptions, SessionExecResult } from './s
 export interface TurnEndCleanupOptions {
   /** Optional session ID to scope cleanup to (omitting cleans up all attached tabs on this manager) */
   sessionId?: string
-  /** Detach attached tabs so in-page capsules disappear and BrowserPilot tab groups ungroup cleanly (default: true) */
+  /** Detach to remove the controls and return temporarily grouped tabs (default: true). */
   detachTabs?: boolean
   /** Close tabs created by the agent during this turn (default: false; never closes pre-existing user tabs) */
   closeOpenedTabs?: boolean
@@ -66,7 +66,7 @@ export class SessionManager {
   private readonly transport: CDPTransport
   private tabs = new Map<number, BrowserPilotTab>()
   private attachedTabIds = new Set<number>()
-  private tabGroupHints = new Map<number, string>()
+  private tabGroupHints = new Map<number, { name?: string; task?: string; label?: string; noGroup?: boolean }>()
   private openedByAgentTabs = new Map<number, { sessionId?: string; openedAt: number }>()
   private sessions = new Map<string, InternalSession>()
   private nextSessionNum = 1
@@ -129,22 +129,25 @@ export class SessionManager {
     options?: AttachTabOptions,
   ): Promise<BrowserPilotTab> {
     assertNoPendingUserInput(this.transport, tabId)
-    const explicitGroup = !options?.noGroup ? options?.tabGroup?.trim() : undefined
+    const name = !options?.noGroup ? options?.tabGroup?.trim() : undefined
+    const task = options?.groupTask ?? options?.sessionId
+    const label = options?.groupTaskLabel
+    const hint = { name, task, label, noGroup: options?.noGroup }
     const existing = this.tabs.get(tabId)
     if (existing?.isInitialized() && this.attachedTabIds.has(tabId)) {
-      if (
-        explicitGroup &&
-        explicitGroup !== DEFAULT_TAB_GROUP_TITLE &&
-        this.tabGroupHints.get(tabId) !== explicitGroup
-      ) {
+      const prior = this.tabGroupHints.get(tabId)
+      // A passive snapshot can initialize the tab before we know the task or
+      // the user's --no-group choice. Forward changes once on the cached path.
+      if ((name && name !== DEFAULT_TAB_GROUP_TITLE && name !== prior?.name) ||
+          (options?.noGroup && !prior?.noGroup) || (task && task !== prior?.task) || (label && label !== prior?.label)) {
         await this.transport.attachTab(tabId, options)
-        this.tabGroupHints.set(tabId, explicitGroup)
+        this.tabGroupHints.set(tabId, hint)
       }
       return existing
     }
     await this.transport.attachTab(tabId, options)
     this.attachedTabIds.add(tabId)
-    if (explicitGroup) this.tabGroupHints.set(tabId, explicitGroup)
+    this.tabGroupHints.set(tabId, hint)
     let tab = this.tabs.get(tabId)
     if (!tab) {
       tab = new BrowserPilotTab(this.transport, tabId)
@@ -243,7 +246,7 @@ export class SessionManager {
       selected.map(async (info): Promise<TabContextItem> => {
         const wasAttached = Boolean(info.attached) || this.tabs.has(info.tabId)
         try {
-          const tab = await this.getOrAttachTab(info.tabId, { noGroup: true })
+          const tab = await this.getOrAttachTab(info.tabId, wasAttached ? undefined : { noGroup: true })
           await options.validateTab?.(tab)
           let content = ''
           if (mode === 'markdown') {
@@ -328,6 +331,7 @@ export class SessionManager {
   }
 
   async openTabWithInfo(options?: CreateTabOptions) {
+    const { groupTask, groupTaskLabel } = options ?? {}
     const session = options?.sessionId ? this.sessions.get(options.sessionId) : undefined
     const tabGroup = options?.noGroup ? undefined : options?.tabGroup?.trim() || session?.tabGroup
     const sessionColor = tabGroup === session?.tabGroup ? session?.tabGroupColor : undefined
@@ -354,7 +358,9 @@ export class SessionManager {
     }
     const tab = await this.getOrAttachTab(
       info.tabId,
-      options?.noGroup || reused ? { noGroup: true } : { tabGroup, tabGroupColor, sessionId: options?.sessionId },
+      options?.noGroup
+        ? { noGroup: true, sessionId: options.sessionId, groupTask, groupTaskLabel }
+        : { tabGroup, tabGroupColor, sessionId: options?.sessionId, groupTask, groupTaskLabel },
     )
     return { tab, reused }
   }
@@ -379,7 +385,7 @@ export class SessionManager {
    * End-of-turn cleanup hook (invoked by host `Stop` hooks via `browserpilot hook turn-ended`):
    * - Optionally closes tabs explicitly opened by the agent during this turn (never pre-existing user tabs).
    * - Cleanly detaches remaining attached tabs in scope, removing the in-page control capsule,
-   *   Chrome's debugger banner, and ungrouping BrowserPilot-managed tab groups.
+   *   Chrome's debugger banner, and returning temporarily grouped pages to their original positions.
    */
   async endTurn(options: TurnEndCleanupOptions = {}): Promise<TurnEndCleanupResult> {
     const detachTabs = options.detachTabs !== false
@@ -448,25 +454,22 @@ export class SessionManager {
    * Resolves the target tab automatically (zero-click!):
    * explicit tabId -> session's activeTabId -> active Chrome tab -> first non-restricted tab -> create new tab.
    */
-  async resolveActiveTab(options?: {
+  async resolveActiveTab(options?: AttachTabOptions & {
     tabId?: number
-    sessionId?: string
-    tabGroup?: string
-    tabGroupColor?: TabGroupColor
-    noGroup?: boolean
     createIfNone?: boolean
     /** A multi-step operation needs a known active page or a single accessible tab. */
     requireUnambiguous?: boolean
   }): Promise<BrowserPilotTab> {
     const session = options?.sessionId ? this.sessions.get(options.sessionId) : undefined
+    const { groupTask, groupTaskLabel } = options ?? {}
     const noGroup = Boolean(options?.noGroup)
     const tabGroup = noGroup ? undefined : options?.tabGroup?.trim() || session?.tabGroup
     const sessionColor = tabGroup === session?.tabGroup ? session?.tabGroupColor : undefined
     const tabGroupColor = noGroup ? undefined : options?.tabGroupColor ?? sessionColor
     const attachOpts = noGroup
-      ? { noGroup: true }
-      : tabGroup || tabGroupColor || options?.sessionId
-        ? { tabGroup, tabGroupColor, sessionId: options?.sessionId }
+      ? { noGroup: true, sessionId: options?.sessionId, groupTask, groupTaskLabel }
+      : tabGroup || tabGroupColor || options?.sessionId || groupTask
+        ? { tabGroup, tabGroupColor, sessionId: options?.sessionId, groupTask, groupTaskLabel }
         : undefined
 
     if (options?.tabId !== undefined) {
@@ -509,7 +512,7 @@ export class SessionManager {
     if (options?.createIfNone !== false) {
       const created = await this.openTab({
         url: 'about:blank', sessionId: options?.sessionId,
-        tabGroup, tabGroupColor, noGroup,
+        tabGroup, tabGroupColor, noGroup, groupTask, groupTaskLabel,
       })
       if (session) session.activeTabId = created.tabId
       return created
@@ -579,7 +582,7 @@ export class SessionManager {
     const sess: InternalSession = {
       identity: Symbol(), id,
       tabGroup: prev?.tabGroup ?? DEFAULT_TAB_GROUP_TITLE,
-      tabGroupColor: prev?.tabGroupColor ?? 'green',
+      tabGroupColor: prev?.tabGroupColor ?? colorForGroupName(prev?.tabGroup ?? DEFAULT_TAB_GROUP_TITLE),
       state: {},
       activeTabId: undefined,
       createdAt: prev?.createdAt ?? Date.now(),

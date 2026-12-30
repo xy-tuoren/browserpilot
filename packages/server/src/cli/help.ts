@@ -41,7 +41,8 @@ Stateful Sessions, Replay, Codegen & Visual Trace:
   browserpilot trace <start|stop|status|open> [path] [--title <str>] [--open] [--json] [--tab <id>]
 
 Session and direct commands accept --browser <name> | --profile <label> | --client <id> to target a browser,
-and --tab-group "<name>" (or BROWSERPILOT_TAB_GROUP) only for a separate group of newly opened tabs.
+and --tab-group "<name>" (or BROWSERPILOT_TAB_GROUP) for an explicitly named group.
+Keep the same --session <id> for follow-ups or to share a task with MCP. Existing tabs stay in place by default.
 
 Direct Quick Commands:
   browserpilot status [--json]
@@ -54,9 +55,9 @@ Direct Quick Commands:
       For a local date at run time, use "inputName":"day","datePreset":"yesterday" on a fill step and its checks.
   browserpilot schedule <list|add|remove|run-now> [name] [--every 30m] [--flow <path>] [--shortcut <name>] [--code <js>] [--agent-prompt "<prompt>"] [--agent <id>] [--headed] [--json]
   browserpilot memory <list|get|set|delete|clear> [domain] [key] [value] [--note <str>] [--json]
-  browserpilot open <url> [--new] [--snapshot] [--background] [--no-group] [--tab-group <name>] [--json]
+  browserpilot open <url> [--session <id>] [--new] [--snapshot] [--background] [--no-group] [--tab-group <name>] [--json]
       The Chrome extension prefers an idle exact URL in this window. Keep reused pages open.
-      Use --new for a separate copy. New tabs share one AI group unless you request a named group.
+      Use --new for a separate copy. Keep --session stable for follow-ups. Parallel sessions use separate groups.
   browserpilot activate [<tabId>] [--tab <id>] [--url <substr>] [--json]
   browserpilot close [<tabId>] [--tab <id>] [--json]
   browserpilot navigate|goto <url> [--snapshot] [--tab <id>] [--json]

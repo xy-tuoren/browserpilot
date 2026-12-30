@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { BROWSERPILOT_VERSION } from '@browserpilot/protocol'
 import { listDetectedAgents } from './agent/index.js'
-import { DaemonClient, DaemonRequestError } from './client.js'
+import { DaemonClient, DaemonRequestError, localGroupTask } from './client.js'
 import { printHelp } from './cli/help.js'
 import { detectSystemLocale } from './cli/locale.js'
 import { parseFlags, resolveCliTarget } from './cli/args.js'
@@ -140,6 +140,7 @@ async function main(): Promise<'keep-alive' | void> {
   const client = await DaemonClient.connectOrStart()
   client.toolOptions = {
     source: 'cli',
+    groupTask: localGroupTask(),
     onApproval: notice => {
       if (flags.json) return console.error(JSON.stringify(notice))
       const seconds = Math.max(0, Math.ceil((notice.expiresAt - Date.now()) / 1000))

@@ -63,7 +63,7 @@ workflowsCtrl.flows.show = () => {
   void workflowsCtrl.refreshShortcuts()
 }
 workflowsCtrl.flows.showTask = () => $('tab-activity').click()
-workflowsCtrl.flows.approvalTitle = id => state?.attachedTabs.find(tab => tab.tabId === id)?.title
+workflowsCtrl.flows.controlledTab = id => state?.attachedTabs.find(tab => tab.tabId === id)
 workflowsCtrl.flows.onTaskChange = () => {
   const flows = workflowsCtrl.flows
   $('tab-activity').classList.toggle('has-dot', !!flows.hasTask)
@@ -203,14 +203,18 @@ const settings = mountSettings(() => activeTab === 'security', refresh)
 function drawControlledTabs(next: ExtensionState) {
   const flows = workflowsCtrl.flows
   const lang = resolveLang(next.config.language)
-  renderControlledTabs($('sp-tabs'), next.attachedTabs, lang, next.recentActivity, () => flows.busy ? flows.current?.target.tabId
-    : flows.runningAgent ? flows.agentTask?.tabId : undefined)
+  renderControlledTabs($('sp-tabs'), next.attachedTabs, lang, next.recentActivity, flows)
 }
 
 systemTheme?.addEventListener('change', () => {
   if (state?.config.theme === 'system') render(state)
 })
 function render(next: ExtensionState): void {
+  // Show the task split as soon as another page joins, even during a chat
+  // or flow. Respect manual collapse on subsequent activity updates.
+  if (next.attachedTabs.length > 1 && (state?.attachedTabs.length ?? 0) < 2) {
+    $<HTMLDetailsElement>('controlled-tabs').open = true
+  }
   state = next
   const lang = resolveLang(next.config.language)
   const t = MESSAGES[lang]

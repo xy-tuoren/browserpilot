@@ -271,7 +271,10 @@ export class AgentRunner {
         const fresh = remembered && Date.now() - remembered.savedAt <= ACP_SESSION_TTL_MS ? remembered : undefined
         const lastSteps = fresh && !fresh.awaitingReply && 'steps' in fresh.draft ? fresh.draft.steps : undefined
         const fallbackSteps = req.previousShortcutSteps?.length ? req.previousShortcutSteps : lastSteps
-        const capture = new ShortcutCapture(req.clientId, runId, req.replyPageDigest ? undefined : fallbackSteps, !!req.replyPageDigest)
+        const capture = new ShortcutCapture(
+          req.clientId, runId, req.replyPageDigest ? undefined : fallbackSteps, !!req.replyPageDigest,
+          req.conversationId, req.groupTaskLabel,
+        )
         if (req.replyRunId && req.replyPageDigest) {
           const original = fresh?.awaitingReply && fresh.runId === req.replyRunId ? fresh : undefined
           capture.continueFrom(original?.draft, original?.tabId === req.activeTab?.tabId ? original?.tabId : undefined)

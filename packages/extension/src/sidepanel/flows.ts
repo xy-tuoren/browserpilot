@@ -4,6 +4,7 @@ import {
   type ActivityLogEntry,
   type AgentActiveTabContext,
   type ExtensionLanguage,
+  type ExtensionState,
   type ShortcutControl,
   type PageApproval,
   type TaskSummary,
@@ -33,7 +34,7 @@ export class PanelFlows {
   summaries: TaskSummary[] = []
   approvals: PageApproval[] = []
   controlledCount = 0
-  approvalTitle?: (tabId: number) => string | undefined
+  controlledTab?: (tabId: number) => ExtensionState['attachedTabs'][number] | undefined
   showTask?: () => void
   openChat?: (task: Pick<AgentTask, 'runId' | 'conversationId' | 'replyId'>) => void
   archivedTitle?: (task: TaskSummary) => string | undefined

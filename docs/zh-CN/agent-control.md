@@ -27,18 +27,32 @@ BrowserPilot 提供幂等的批次执行与回执机制，让 AI Agent 能够以
 
 ## 标签页分组
 
-继续处理同一页面时，沿用原来的 `clientId` 和 `tabId`。通过 Chrome 扩展打开 HTTP(S) 网址时，`browserpilot open` 和 `browser_open_tab` 会优先复用当前窗口里完整网址匹配的空闲页，查询参数和 `#` 后的内容也要一致。结果中的 `reused: true` 表示沿用了已有页面，草稿和分组都保留。任务结束时请保留该页。若有多个无法区分的后台页，先用 `browserpilot tabs` 选定标签 ID。
+Chrome 扩展默认只将 AI 新开的标签页和触发的弹窗按任务分组。同一窗口内，并行任务各用一组。只要组里还有该任务的页面，即使已释放控制，追问和复验也会沿用原组。
 
-- 需要两份页面做对照时，用 `browserpilot open <网址> --new` 或传 `reuse: false`。新页仍加入同一个 AI 组。
-- 固定页、加载中、已被 Chrome 休眠或正在使用的页面会跳过。指定独立组名或 `--no-group` 会新开页面。直连 CDP 和旧版扩展仍沿用原来的新开行为。
+### 继续同一任务
 
-「新开的 AI 标签页共用分组」默认开启。AI 在窗口中新开第一个标签页时会创建 `browserpilot` 组，后续新页和并行任务共用这个组。读取、选择或操作已有标签页会保留原分组。遇到同名的用户组时，新页保持未分组。
+- 在侧栏沿用同一对话。「任务」按任务列出受控页面，点击页面即可返回。多页同时受控时，网页控制条上的编号（`01`、`02` 等）与列表中的编号一一对应。只剩一页受控时编号会隐藏，直到关闭该标签页才会回收。
+- 在 CLI 中，配置、验收和复验沿用同一个 `--session`，并行任务使用不同的值。要在同一浏览器中通过 MCP 继续 CLI 的 `--session review` 任务，传入 `sessionId: "review"`。
+- 未指定会话时，收到相同 `CODEX_THREAD_ID` 的 CLI 与 stdio MCP 进程会沿用同一任务。没有此标识时，有状态的 MCP 客户端按连接区分任务，CLI 命令共用默认上下文。
+- `browser_exec` 的脚本状态 `state` 和脚本最近使用的页面也按上述任务或显式会话区分，未指定会话且没有线程标识的 CLI `exec` 仍默认使用会话 `1`。
 
-- 只有用户要求单独分组时，才在 `browserpilot open` 或 `session new` 中指定 `--tab-group "组名"`。单次命令的组名不会修改会话默认值。
-- 临时查资料可以用 `browserpilot open <网址> --background --no-group`。切换自动分组只影响后续新页。
-- 手动移动页面、更改组名或组色后，断开控制会保留这些调整。使用 `tabs organize` 批量整理时，默认跳过已分组的标签页。
+### 复用已有页面
 
-如果在 Chrome 中启用了自动固定新组，直接关闭带组的窗口可能会在书签栏留下入口。先在 BrowserPilot 断开这些标签页，扩展会取消自己创建且未经用户修改的分组，网页仍会保留。[了解 Chrome 如何保存和取消分组](https://support.google.com/chrome/answer/2391819?co=GENIE.Platform%3DDesktop&hl=zh-Hans)。
+继续操作同一页面时，沿用原来的 `clientId` 和 `tabId`。标签 ID 可通过 `browserpilot tabs` 或 `browser_tabs` 查询。「任务」里的短编号仅供对照。
+
+`browserpilot open` 和 `browser_open_tab` 在当前窗口查找完整网址一致的空闲 HTTP(S) 页面，查询参数和 `#` 后的内容也要一致。优先复用本任务的页面，其次才是尚未归属任何任务的页面。即使已释放控制，独立的 MCP 连接也不会自动复用彼此的页面。其他任务的页面、固定页、加载中、已休眠或正在使用的页面都会跳过。`reused: true` 表示原页面没有重新加载，任务结束时请保留该页。
+
+有多份匹配页面且无法判断目标时，请用标签 ID 指定。需要两份页面做对照时，用 `browserpilot open <网址> --new` 或在 MCP 中传 `reuse: false`。
+
+### 调整分组
+
+自动组名由预设词汇组合而成，例如「订单核对」。没有合适的词时，用固定字母区分任务，例如「AI 任务 A」「AI 任务 B」。未指定会话且没有线程标识时，`browserpilot open` 使用 `browserpilot` 组。自动组名不会直接显示指令原文或会话 ID。
+
+在 **设置 → 高级设置 → AI 标签页分组** 中可选 **仅新建**（默认）、**新建与接管** 或 **关闭**。选择 **新建与接管** 后，操作或调试已有的未分组页面时会临时入组，释放后尽量回到原位。只读和切换页面不会挪动标签。固定页和手动分组保持不变。手动移出标签、改组名或换组色后，扩展会保留你的调整。关闭自动分组会保留已有分组。
+
+需要指定组名时，在 `open` 或 `session new` 中使用 `--tab-group "组名"`。单次命令不会修改会话默认值。指定独立组名或 `--no-group` 会新开页面。临时查资料可以用 `browserpilot open <网址> --background --no-group`。
+
+如果只想移除分组、保留页面，可以[在 Chrome 中取消分组](https://support.google.com/chrome/answer/2391819?co=GENIE.Platform%3DDesktop&hl=zh-Hans)。
 
 ## 观察、执行与核对
 

@@ -1,5 +1,5 @@
 export const TAB_REUSE_GUIDANCE =
-  'Before opening a page, check `browser_tabs` and reuse the matching `tabId` if available. Omit `tabGroup` unless the user asks for a separate group. Keep existing groups intact.'
+  'Reuse a `tabId` from this task or selected by the user. When only the URL is known use `browser_open_tab` for task-aware reuse. Never pick another task’s page from `browser_tabs` just because the URL matches. Omit `tabGroup` unless the user asks for a separate group. Keep existing groups intact. Use the same sessionId for follow-ups and rechecks when a session is already in use.'
 
 /** Keep the adapter prompt consistent with the tools actually offered to MCP hosts. */
 export const BATCH_GUIDANCE =

@@ -25,20 +25,20 @@ export interface CDPSendOptions {
   allowUnsafeBrowserWide?: boolean
 }
 
-export interface CreateTabOptions {
+export interface CreateTabOptions extends AttachTabOptions {
   url?: string
   active?: boolean
   /** The extension may attach an idle exact match in the current window instead. */
   reuse?: boolean
-  sessionId?: string
-  tabGroup?: string
-  tabGroupColor?: TabGroupColor
-  noGroup?: boolean
 }
 
 export type CreateTabResult = TabInfo & { reused?: boolean }
 
 export interface AttachTabOptions {
+  /** Internal conversation/connection key. Keep separate from the execution session. */
+  groupTask?: string
+  /** Allowlisted topic for display only. It never determines task identity. */
+  groupTaskLabel?: string
   /** Only a first attachment can establish the session for future URL reuse. */
   sessionId?: string
   tabGroup?: string

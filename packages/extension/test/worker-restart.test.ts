@@ -5,11 +5,45 @@ import type { AddressInfo } from 'node:net'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { waitForText, type BrowserPilotTab } from '@browserpilot/core'
+import type { ExtensionState } from '@browserpilot/protocol'
 import { chromeAvailable, poll, WorkerRestartHarness } from './helpers/mv3-worker-harness.js'
 
 // Missing Chrome is an explicit Vitest skip, never an early-returning passing test.
 // CI / release verification can require execution with BROWSERPILOT_REQUIRE_EXTENSION_E2E=1.
 const requireChrome = process.env.BROWSERPILOT_REQUIRE_EXTENSION_E2E === '1'
+
+it.skipIf(!chromeAvailable && !requireChrome)('keeps live page numbers, task groups and manual removals across an MV3 worker restart', async () => {
+  const harness = new WorkerRestartHarness()
+  try {
+    await harness.start()
+    const first = harness.freshCore()
+    const open = (sessionId: string) => first.manager.openTab({ url: 'about:blank', active: false, sessionId })
+    const config = await open('config')
+    const review = await open('review')
+    const moved = await open('review')
+    await first.transport.ungroupTabs([moved.tabId])
+    const state = (core: typeof first) => core.transport.rpc<ExtensionState>('extension.getState')
+    const before = (await state(first)).attachedTabs
+    const groups = before.map(t => [t.tabId, t.pageMark, t.groupId, t.taskKey, t.taskLabel])
+    expect(new Set(before.map(t => t.pageMark)).size).toBe(3)
+    expect(new Set(before.map(t => t.taskKey)).size).toBe(2)
+    expect(before.every(t => t.taskKey && t.taskLabel)).toBe(true)
+    const originalGroup = before.find(t => t.tabId === review.tabId)!.groupId
+    expect(originalGroup).toBeDefined()
+    expect(before.find(t => t.tabId === config.tabId)?.groupId).not.toBe(originalGroup)
+    await harness.restartWorker()
+    const second = harness.freshCore()
+    expect((await state(second)).attachedTabs.map(t => [t.tabId, t.pageMark, t.groupId, t.taskKey, t.taskLabel])).toEqual(groups)
+    const check = await second.manager.openTab({ url: 'about:blank', active: false, sessionId: 'review' })
+    await second.transport.detachTab(moved.tabId)
+    await second.manager.getOrAttachTab(moved.tabId)
+    await second.transport.send(moved.tabId, 'Page.reload')
+    const after = await second.manager.listTabs()
+    expect(after.find(t => t.tabId === moved.tabId)?.groupId).toBeUndefined()
+    expect(after.find(t => t.tabId === check.tabId)?.groupId).toBe(originalGroup)
+  } finally { await harness.close() }
+}, 30_000)
+
 const outerSelector = 'iframe[title="Partner transfer console"]'
 const innerSelector = `${outerSelector} >> iframe[title="Transfer entry form"]`
 const documentIdentity = `({ marker: document.documentElement.dataset.documentId,

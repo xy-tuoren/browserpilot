@@ -1,4 +1,5 @@
 import type { ExtensionConfig, ExtensionState } from '@browserpilot/protocol'
+import { mountGroupSetting } from '../group-settings.js'
 import { MESSAGES, resolveLang } from '../i18n.js'
 import { getSitePolicy, normalizeDomainPattern } from '../site-rules.js'
 import { getActiveTabContext, safeSendMessage } from './api.js'
@@ -9,7 +10,7 @@ const cues = {
   glow: 'showEdgeGlow', cursor: 'showGhostCursor', highlights: 'showHighlights',
   captions: 'showActionCaptions', animations: 'showAnimations',
 } as const
-const switches = { ...cues, 'auto-attach': 'autoAttach', 'auto-release': 'autoRelease', groups: 'groupTabs' } as const
+const switches = { ...cues, 'auto-attach': 'autoAttach', 'auto-release': 'autoRelease' } as const
 const choices = {
   approvalMode: { 'appr-off': 'off', 'appr-high': 'high-risk', 'appr-strict': 'strict' },
   theme: { 'theme-system': 'system', 'theme-light': 'light', 'theme-dark': 'dark' },
@@ -63,6 +64,7 @@ export function mountSettings(isActive: () => boolean, refresh: () => Promise<vo
   }
 
   const save = (patch: Partial<ExtensionConfig>) => request({ type: 'browserpilot:update-config', patch })
+  const renderGroupSetting = mountGroupSetting($<HTMLSelectElement>('sp-opt-groups'), save)
 
   function renderSite(): void {
     if (!state) return
@@ -331,7 +333,7 @@ export function mountSettings(isActive: () => boolean, refresh: () => Promise<vo
     setText('sp-lbl-auto-release', cn ? '任务结束后自动释放控制' : 'Auto-release after tasks')
     $('sp-row-auto-release').title = t.autoReleaseTip
     setText('sp-lbl-groups', t.groupTabs)
-    $('sp-row-groups').title = t.groupTabsTip
+    setText('sp-groups-hint', renderGroupSetting(config, t))
     setText('sp-lbl-lang', cn ? '界面语言' : 'Language')
     setText('sp-lbl-theme', cn ? '外观主题' : 'Theme')
     setText('theme-system', cn ? '跟随系统' : 'System')

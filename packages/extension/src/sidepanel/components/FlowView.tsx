@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import type { ExtensionLanguage } from '@browserpilot/protocol'
 import { MESSAGES } from '../../i18n.js'
 import { PanelIllustration } from './PanelIllustration.js'
+import { PageMark } from './ControlledTabs.js'
 import { AgentTaskView, TaskLog } from './AgentTaskView.js'
 import { PageApprovals, requestTitle, sourceLabel, TaskSummaryRow } from './TaskHistory.js'
 import { canReplace, copyFlow } from './CopyFlow.js'
@@ -39,8 +40,9 @@ function Target({ panel, task }: { panel: PanelFlows; task?: PanelRun }) {
   const target = task && (!panel.onRunTab || task.finishedAt) ? task.target : panel.target
   const zh = panel.lang === 'zh'
   if (!target) return <div class="flow-note">{MESSAGES[panel.lang].wfTargetMissing}</div>
+  const page = panel.controlledTab?.(target.tabId)
   return <div class="flow-target">
-    <Icon name="tab" />
+    {page?.pageMark ? <PageMark tab={page} lang={panel.lang} /> : <Icon name="tab" />}
     <div>
       <strong>{target.title || (zh ? '目标页面' : 'Target page')}</strong>
       <span>{target.host && target.host !== target.title && <bdi>{target.host}</bdi>}
@@ -464,9 +466,10 @@ function History({ panel }: { panel: PanelFlows }) {
     </div>
   </div>
   if (!items.length) return null
+  const actionsOnly = items.every(item => 'source' in item && (item.source === 'cli' || item.source === 'mcp'))
   return <div class="flow-history">
     <div class="section-head">
-      <h2>{zh ? '最近任务' : 'Recent tasks'}</h2>
+      <h2>{actionsOnly ? zh ? '最近操作' : 'Recent actions' : zh ? '最近任务' : 'Recent tasks'}</h2>
       <div class="head-actions">
         {items.length > 3 && <button class="fmt-btn" aria-expanded={all} onClick={() => setAll(!all)}>
           {all ? zh ? '收起' : 'Less' : zh ? '全部记录' : 'View all'}

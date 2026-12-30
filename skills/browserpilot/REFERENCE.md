@@ -6,7 +6,7 @@ The default profile advertises 22 tools. Use `--caps` to request additional grou
 
 | Category | Tools | Key Notes |
 | :--- | :--- | :--- |
-| **Browser, Tabs, Bookmarks & Frames** | `browser_status`, `browser_tabs`, `browser_bookmarks`, `browser_frames`, `browser_open_tab`, `browser_close_tab`, `browser_select_tab` | `browser_bookmarks` reads, searches, creates, batch-saves (with `skipDuplicates` + `ensureFolder`), updates, moves, and removes Chrome bookmarks directly via `chrome.bookmarks` (syncing with Google Account Bookmarks). `browser_frames` lists main, same-origin, and cross-origin OOPIF frames. `browser_open_tab` normalizes bare domains (`example.com`, `localhost:3000`) and supports `background: true` (non-focusing) and `noGroup: true` (suppresses Chrome Tab Group creation). With the Chrome extension it prefers an idle page with the same full URL in the current window. Keep `reused: true` pages open. Use `reuse: false` to force a new tab. New tabs share the per-window `browserpilot` group unless a separate group is requested. |
+| **Browser, Tabs, Bookmarks & Frames** | `browser_status`, `browser_tabs`, `browser_bookmarks`, `browser_frames`, `browser_open_tab`, `browser_close_tab`, `browser_select_tab` | `browser_bookmarks` reads, searches, creates, batch-saves (with `skipDuplicates` + `ensureFolder`), updates, moves, and removes Chrome bookmarks directly via `chrome.bookmarks` (syncing with Google Account Bookmarks). `browser_frames` lists main, same-origin, and cross-origin OOPIF frames. `browser_open_tab` normalizes bare domains (`example.com`, `localhost:3000`) and supports `background: true` (non-focusing) and `noGroup: true` (suppresses Chrome Tab Group creation). Keep `reused: true` pages open. Use `reuse: false` to force a new tab. |
 | **Navigation & Perception** | `browser_navigate`, `browser_history`, `browser_snapshot`, `browser_screenshot`, `browser_labeled_screenshot`, `browser_clean_html`, `browser_markdown`, `browser_inspect_element`, `browser_pinned` | `browser_snapshot` supports `frame`, `scope` (with Shadow DOM piercing, ARIA landmark fallback, and Portal dialog empty-tree hints), `search`, and incremental diffs. `browser_screenshot` auto-hides overlays and supports `grid` + `zoom`. `browser_inspect_element` returns `recommendedLocator`. |
 | **Trusted Interaction & Waits** | `browser_click`, `browser_check`, `browser_fill`, `browser_fill_form`, `browser_type`, `browser_press_key`, `browser_hover`, `browser_scroll`, `browser_drag`, `browser_select_option`, `browser_upload_file`, `browser_handle_dialog`, `browser_wait`, `browser_batch`, `browser_handoff` | `browser_click` & `browser_fill` run Playwright-grade auto-waiting retry loops across DOM remounts, animations, overlays, and disabled states, support `strict` mode, and never scroll already-visible popovers. `browser_upload_file` works on both `<input type="file">` AND dynamic off-DOM file-chooser buttons. `browser_check` handles `sr-only` switches wrapped in `<label>`. `browser_wait` supports `selector`+`state`, `text`+`gone`, `url`, `responseUrl`, `fn`, `popup`, and `frame`. |
 | **Context & System Control** | `browser_clipboard`, `browser_pdf`, `browser_init_script`, `browser_permissions`, `browser_emulate`, `browser_cookies`, `browser_storage` | `browser_clipboard` reads/writes plain text & rich HTML. `browser_pdf` exports PDF via CDP `Page.printToPDF`. `browser_init_script` injects scripts before page JS across navigations. `browser_permissions` grants/resets browser permissions. |
@@ -15,6 +15,13 @@ The default profile advertises 22 tools. Use `--caps` to request additional grou
 | **Touch and diagnostics** | `browser_touch`, `browser_gif`, `browser_trace` | Tap or swipe, record visual steps, or inspect an execution trace. |
 | **Saved tasks** | `browser_shortcuts`, `browser_schedule`, `browser_memory` | Save and replay declarative step flows (including direct AI save from Side Panel chat), schedule a workflow, or maintain local per-site notes. |
 | **Downloads, Media & Sandbox** | `browser_downloads`, `browser_action_recorder`, `browser_record`, `browser_exec` | `browser_action_recorder` captures user steps + concurrent XHR/Fetch API calls & dialogs/errors. `browser_exec` exposes fluent `locator()`, `navigate()`, direct function `evaluate(fn, ...args)`, `onResponse`, `mouse`, `keyboard`, and DevTools handles; suppresses noisy page console/CSP errors to a 1-line summary on success unless `verboseErrors: true`. |
+
+### Chrome tab reuse and groups
+
+- `browser_open_tab` and `browserpilot open` prefer an idle exact URL match in the current window, including query and fragment. They prefer the task’s own page, then an unclaimed page. Independent MCP connections skip each other’s pages even after release.
+- Use the same `sessionId` across follow-ups, matching the CLI `--session` to continue a task across clients. With no explicit session, CLI and stdio MCP processes sharing a `CODEX_THREAD_ID` share a task. Use distinct sessions for parallel work.
+- **New only** (default) groups new AI tabs and popups by task in each window. The group stays with its task while its pages remain open. **New & controlled** temporarily includes existing ungrouped pages during interaction or debugging. **Off** leaves existing groups intact.
+- Automatic group titles use a fixed vocabulary or a stable label such as “AI task A”. The side panel lists controlled pages by task. Page numbers appear when several pages are under control and stay reserved until the tabs close. Use actual `tabId` values from `browser_tabs` in tool calls.
 
 ---
 
@@ -64,7 +71,7 @@ browserpilot bookmarks update <id> [--title "<name>"] [--url <url>] [--json]
 browserpilot bookmarks move <id> [--folder <path>] [--parent <id>] [--index <N>] [--ensure-folder] [--json]
 browserpilot bookmarks remove <id> [--recursive] [--json]
 browserpilot frames [--tab <id>]
-browserpilot open <url> [--new] [--snapshot] [--tab-group <name>] [--background] [--no-group] [--json]
+browserpilot open <url> [--session <id>] [--new] [--snapshot] [--tab-group <name>] [--background] [--no-group] [--json]
 browserpilot activate [<tabId>] [--tab <id>] [--url <substr>] [--json]   # alias: focus
 browserpilot navigate <url> [--snapshot] [--tab <id>] [--json]
 browserpilot back | forward | reload [--ignore-cache] [--tab <id>]

@@ -44,6 +44,28 @@ function harness(options: { earlyCreate?: boolean; legacySnapshot?: boolean } = 
 }
 
 describe('extension attachment state hydration', () => {
+  it.each(['new', 'cached'])('keeps task ownership when attaching a %s tab with noGroup', async (kind) => {
+    const { transport, requests } = harness()
+    const manager = new SessionManager(transport)
+    const owner = { noGroup: true, sessionId: 'review', groupTask: 'conv_demo_1', groupTaskLabel: '订单核对' }
+    const options = { ...owner, tabGroup: 'unused', tabGroupColor: 'red' as const }
+    try {
+      if (kind === 'new') {
+        await manager.openTab(options)
+      } else {
+        await manager.getOrAttachTab(1)
+        await manager.resolveActiveTab({ tabId: 1, ...options })
+      }
+      const attach = requests.filter(req => req.method === 'tabs.attach').at(-1)
+      expect(attach?.params).toMatchObject({ tabId: 1, ...owner })
+      expect(attach?.params?.tabGroup).toBeUndefined()
+      expect(attach?.params?.tabGroupColor).toBeUndefined()
+    } finally {
+      manager.dispose()
+      await transport.close()
+    }
+  })
+
   it('retains child targets announced before tabs.create returns and the tab session exists', async () => {
     const { transport } = harness({ earlyCreate: true, legacySnapshot: true })
     const manager = new SessionManager(transport)

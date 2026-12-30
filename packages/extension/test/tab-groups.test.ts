@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { bgState, DEFAULT_CONFIG, type AttachedTabRecord, type ManagedTabGroup } from '../src/bg/state.js'
-import { checkManagedGroup, computeSafeRestoreIndex, groupNewTab, restoreManagedTabs, ungroupTabIfManaged } from '../src/bg/tab-groups.js'
+import { checkManagedGroup, computeSafeRestoreIndex, forgetManagedTab, groupNewTab, rememberTabTask, respectManualMove, restoreManagedTabs, ungroupTabIfManaged } from '../src/bg/tab-groups.js'
+import { restoreAttachedTabsOnBoot } from '../src/bg/tabs.js'
 
 describe('automatic tab group ownership', () => {
   const tabs = new Map<number, { id: number; index: number; groupId: number; windowId: number; pinned: boolean }>()
@@ -49,7 +50,7 @@ describe('automatic tab group ownership', () => {
     nextGroupId = 100
     const session = {}
     ;[1, 2, 3, 4].forEach((id, idx) => tabs.set(id, { id, index: idx, groupId: -1, windowId: 7, pinned: false }))
-    bgState.config = { ...DEFAULT_CONFIG }
+    bgState.config = { ...DEFAULT_CONFIG, groupExistingTabs: true }
     vi.stubGlobal('chrome', {
       tabs: {
         get: async (id: number) => ({ ...tabs.get(id) }),
@@ -62,17 +63,61 @@ describe('automatic tab group ownership', () => {
         get: async (id: number) => ({ ...groups.get(id) }), update,
         query: async ({ windowId }: { windowId?: number }) => [...groups.values()].filter(g => !windowId || g.windowId === windowId),
       },
+      debugger: { getTargets: async () => [] },
       storage: { session: { get: async () => session, set: async (patch: object) => Object.assign(session, patch) } },
     })
   })
 
   afterEach(() => {
+    bgState.tabTasks.clear()
     bgState.managedTabs.clear()
+    bgState.manuallyMovedTabs.clear()
     bgState.attachedTabs.clear()
     tabs.clear()
     groups.clear()
     vi.unstubAllGlobals()
     vi.clearAllMocks()
+  })
+
+  it('separates identical topics and restores ownership after manual changes and worker restart', async () => {
+    rememberTabTask(1, 'one', '订单核对')
+    rememberTabTask(2, 'two', '订单核对')
+    await Promise.all([groupNewTab(1, { groupTask: 'one' }), groupNewTab(2, { groupTask: 'two' })])
+    const first = bgState.managedTabs.get(1)!
+    const second = bgState.managedTabs.get(2)!
+    expect(first.title).toBe('订单核对')
+    expect(second.title).toBe('订单核对 · B')
+    expect(first.id).not.toBe(second.id)
+    respectManualMove(1)
+    bgState.managedTabs.clear()
+    bgState.tabTasks.clear()
+    await restoreManagedTabs()
+    expect(bgState.tabTasks.get(1)?.scope).toBe('one')
+    expect(bgState.managedTabs.has(1)).toBe(false)
+    await groupNewTab(3, { groupTask: 'two' })
+    expect(bgState.managedTabs.get(3)?.id).toBe(second.id)
+    forgetManagedTab(1)
+    bgState.tabTasks.clear()
+    await restoreManagedTabs()
+    expect(bgState.tabTasks.has(1)).toBe(false)
+  })
+
+  it('replaces a generic label once with a verified task subject without moving existing tabs', async () => {
+    const scope = 'private-scope'
+    rememberTabTask(1, scope, 'private-subject')
+    await groupNewTab(1, { groupTask: scope })
+    const first = bgState.managedTabs.get(1)!
+    expect(first.title).not.toContain('private')
+    rememberTabTask(2, scope, '运营视图配置')
+    await groupNewTab(2, { groupTask: scope })
+    rememberTabTask(3, scope, '运营视图复验')
+    await groupNewTab(3, { groupTask: scope })
+    expect(groups.size).toBe(1)
+    expect(groups.get(first.id)?.title).toBe('运营视图配置')
+    for (const id of [1, 2, 3]) {
+      expect(bgState.tabTasks.get(id)?.label).toBe('运营视图配置')
+      expect(bgState.managedTabs.get(id)).toMatchObject({ id: first.id, title: '运营视图配置' })
+    }
   })
 
   it('never creates a fallback group when a join fails and releases the window queue', async () => {
@@ -84,6 +129,28 @@ describe('automatic tab group ownership', () => {
     expect(groups.size).toBe(1)
     expect(tabs.get(2)?.groupId).toBe(-1)
     expect(tabs.get(3)?.groupId).toBe(tabs.get(1)?.groupId)
+  })
+
+  it('returns a borrowed tab if the debugger disappeared while the worker was asleep', async () => {
+    await groupNewTab(4)
+    const groupId = tabs.get(4)!.groupId
+    await groupNewTab(1, { restoreIndex: true })
+    expect(tabs.get(1)?.groupId).toBe(groupId)
+    bgState.managedTabs.clear()
+    await restoreAttachedTabsOnBoot()
+    expect(tabs.get(1)).toMatchObject({ index: 0, groupId: -1 })
+    expect(tabs.get(4)?.groupId).toBe(groupId)
+    expect([...bgState.managedTabs.keys()]).toEqual([4])
+  })
+
+  it('keeps a failed return retryable when Chrome is busy dragging a tab', async () => {
+    await groupNewTab(4)
+    await groupNewTab(1, { restoreIndex: true })
+    ungroup.mockRejectedValueOnce(new Error('Tabs cannot be edited right now'))
+    await ungroupTabIfManaged(1)
+    await ungroupTabIfManaged(1)
+    expect(tabs.get(1)).toMatchObject({ index: 0, groupId: -1 })
+    expect(tabs.get(4)?.groupId).toBeGreaterThanOrEqual(0)
   })
 
   it('rolls back only an unfinished group when labeling or attachment fails', async () => {
@@ -192,5 +259,13 @@ describe('automatic tab group ownership', () => {
     // Origin 2 would land strictly between 20 and 21 (inside group 500) -> shifts cleanly outside group 500
     const safeForSplit = computeSafeRestoreIndex(layout, 30, 2)
     expect(safeForSplit === 1 || safeForSplit === undefined).toBe(true)
+  })
+
+  it.each([[1, 2, 3], [3, 2, 1], [2, 1, 3]])('preserves tab order when releasing concurrent pages starting with %i', async (a, b, c) => {
+    await groupNewTab(4)
+    for (const id of [1, 2, 3]) await groupNewTab(id, { restoreIndex: true })
+    for (const id of [a, b, c]) await ungroupTabIfManaged(id)
+    expect([...tabs.values()].sort((x, y) => x.index - y.index).map(t => t.id)).toEqual([1, 2, 3, 4])
+    expect(tabs.get(4)!.groupId).toBeGreaterThanOrEqual(0)
   })
 })

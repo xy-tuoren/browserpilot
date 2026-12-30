@@ -1,4 +1,5 @@
 import type { ExtensionLanguage, ExtensionState } from '@browserpilot/protocol'
+import { mountGroupSetting } from './group-settings.js'
 import { MESSAGES, resolveLang } from './i18n.js'
 import { resolveTheme, systemTheme } from './theme.js'
 
@@ -13,6 +14,7 @@ const advanced = {
 const saveButton = $<HTMLButtonElement>('btn-save-settings')
 const copyButton = $<HTMLButtonElement>('ext-id-row')
 const feedback = $('popup-feedback')
+const renderGroupSetting = mountGroupSetting($<HTMLSelectElement>('opt-groups'), updateConfig)
 let currentState: ExtensionState | null = null
 const language = () => resolveLang(currentState?.config.language)
 let currentWindowId: number | undefined
@@ -75,7 +77,6 @@ function applyLabels(lang: ExtensionLanguage, isDark: boolean): void {
   $('lbl-cursor').textContent = t.ghostCursor
   $('row-cursor').title = t.ghostCursorTip
   $('lbl-groups').textContent = t.groupTabs
-  $('row-groups').title = t.groupTabsTip
 
   $('lbl-attached-tabs').textContent = t.attachedTabs
   $('btn-detach-all').textContent = t.detachAll
@@ -135,7 +136,7 @@ function render(state: ExtensionState): void {
   $<HTMLInputElement>('opt-auto-attach').checked = state.config.autoAttach
   $<HTMLInputElement>('opt-highlights').checked = state.config.showHighlights
   $<HTMLInputElement>('opt-cursor').checked = state.config.showGhostCursor
-  $<HTMLInputElement>('opt-groups').checked = state.config.groupTabs
+  $('row-groups').title = renderGroupSetting(state.config, t)
 
   // A live tab update should never replace a field being edited, even after blur.
   const { daemonUrl, authToken, domains } = advanced
@@ -163,17 +164,25 @@ function render(state: ExtensionState): void {
     item.className = 'tab-item'
     const info = document.createElement('div')
     info.className = 'tab-info'
-    if (tab.groupTitle) {
+    if (tab.pageMark) {
+      const mark = document.createElement('span')
+      mark.className = 'page-mark'
+      mark.textContent = tab.pageMark
+      mark.title = (lang === 'zh' ? '受控页面 ' : 'Controlled page ') + tab.pageMark
+      info.appendChild(mark)
+    }
+    const label = tab.groupTitle ?? tab.taskLabel
+    if (label) {
       const gp = document.createElement('span')
       gp.className = 'tab-group-pill'
-      gp.textContent = tab.groupTitle
-      gp.title = tab.groupTitle
+      gp.textContent = label
+      gp.title = label
       info.appendChild(gp)
     }
     const meta = document.createElement('div')
     meta.className = 'tab-meta'
     meta.textContent = tab.title || tab.url || `${t.tabPrefix}${tab.tabId}`
-    meta.title = `${tab.groupTitle ? `[${tab.groupTitle}] ` : ''}${tab.url}`
+    meta.title = `${label ? `[${label}] ` : ''}${tab.url}`
     info.appendChild(meta)
     const btn = document.createElement('button')
     btn.type = 'button'
@@ -254,9 +263,6 @@ $('opt-highlights').addEventListener('change', (e) => {
 })
 $('opt-cursor').addEventListener('change', (e) => {
   updateConfig({ showGhostCursor: (e.target as HTMLInputElement).checked })
-})
-$('opt-groups').addEventListener('change', (e) => {
-  updateConfig({ groupTabs: (e.target as HTMLInputElement).checked })
 })
 
 for (const field of Object.values(advanced)) {

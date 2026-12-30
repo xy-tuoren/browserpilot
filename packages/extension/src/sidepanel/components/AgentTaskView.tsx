@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks'
 import type { ExtensionLanguage } from '@browserpilot/protocol'
 import type { PanelFlows } from '../flows.js'
 import { getDaemonConnection } from '../api.js'
+import { PageMark } from './ControlledTabs.js'
 import { matchingActivity, readableAction, taskStatus, type AgentTask } from '../task-model.js'
 
 function Elapsed({ task, lang }: { task: AgentTask; lang: ExtensionLanguage }) {
@@ -78,6 +79,7 @@ export function AgentTaskView({ task, panel }: { task: AgentTask; panel: PanelFl
     <div class="task-kicker"><span>{zh ? '对话任务' : 'Chat task'}{task.agent && ' · ' + task.agent}</span><span class="flow-state" role="status">{taskStatus(status, lang)}</span></div>
     <div class="flow-heading"><h2>{task.title}</h2></div>
     <button class="task-host" onClick={() => void focus()} disabled={!task.clientId} title={zh ? '回到起始页' : 'Go to starting tab'}>
+      <PageMark tab={panel.controlledTab?.(task.tabId)} lang={lang} />
       <bdi>{task.host || (zh ? '起始页' : 'Starting tab')}</bdi><span aria-hidden="true">↗</span>
     </button>
     {missing && <div class="flow-note is-error" role="alert">{zh ? '原页面已关闭或连接已变化。' : 'Tab closed or connection changed.'}</div>}

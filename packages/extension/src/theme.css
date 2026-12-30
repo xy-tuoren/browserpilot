@@ -107,6 +107,34 @@ button { -webkit-tap-highlight-color: transparent; }
 button:focus-visible, summary:focus-visible,
 .switch-input:focus-visible + .switch-slider { outline: 2px solid var(--focus); outline-offset: 2px; }
 
+select.group-mode {
+  margin-left: auto;
+  flex: none;
+  padding: 0 6px;
+  height: 28px;
+  appearance: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+select.group-mode:hover { border-color: var(--border-strong); }
+select.group-mode:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.page-mark {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  padding: 2px 4px;
+  border-radius: var(--radius-sm);
+  color: var(--ai);
+  background: var(--ai-soft);
+  font: 600 11px/16px var(--font-mono);
+  vertical-align: middle;
+}
+
 /* Filled when connected, hollow when offline, two bars while paused. */
 .dot {
   flex: none;

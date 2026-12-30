@@ -484,13 +484,14 @@ describe('@browserpilot/protocol', () => {
       expect(classifyActionRisk({ mode, action: 'fill', target: '#payment' }).requiresOneTimeApproval).not.toBe(true)
     })
 
-    it('derives concise task Tab Group names from prompts while keeping default fallback color green', () => {
+    it('derives concise task Tab Group names and uses blue for the shared AI group', () => {
       expect(deriveTaskTabGroup('http://127.0.0.1:8787/ 使用这个调试一下这个面板')).toBe('调试一下这个面板')
       expect(deriveTaskTabGroup('请帮我总结当前页面核心内容并列出要点')).toBe('总结当前页面核心内容并列出…')
       expect(deriveTaskTabGroup('[Attached Page Diagnostics]\nConsole Errors:\n- boom\n\n检查当前页报错')).toBe('检查当前页报错')
       expect(deriveTaskTabGroup('https://dashboard.example.com/settings')).toBe('dashboard.example.com')
       expect(deriveTaskTabGroup('   ')).toBeUndefined()
-      expect(colorForGroupName(DEFAULT_TAB_GROUP_TITLE)).toBe('green')
+      expect(colorForGroupName(DEFAULT_TAB_GROUP_TITLE)).toBe('blue')
+      expect(colorForGroupName('')).toBe('blue')
       expect(colorForGroupName('调试一下这个面板')).toBeTruthy()
     })
   })

@@ -20,6 +20,12 @@ async function call(name, input) {
   emit({ type: 'tool_result', callId })
   return result
 }
+if (process.argv[4] === 'group-check') {
+  const check = prompt.includes('Recheck') ? 'two' : 'one'
+  await call('browser_open_tab', { url: url + '&check=' + check, background: true })
+  emit({ type: 'done', text: 'Opened ' + check })
+  process.exit(0)
+}
 const creating = prompt.includes('[BrowserPilot reusable flow]')
 if (creating) await call('browser_navigate', { url })
 const snapshot = await call('browser_snapshot', { interactiveOnly: true, showDiffSinceLastCall: false })

@@ -39,6 +39,7 @@ export const DEFAULT_CONFIG: ExtensionConfig = {
   showActionCaptions: true,
   showAnimations: true,
   groupTabs: true,
+  groupExistingTabs: false,
   daemonUrl:
     typeof __BROWSERPILOT_DEFAULT_DAEMON_URL__ === 'string' && __BROWSERPILOT_DEFAULT_DAEMON_URL__
       ? __BROWSERPILOT_DEFAULT_DAEMON_URL__
@@ -55,12 +56,17 @@ export interface ManagedTabGroup {
   windowId: number
   title: string
   color: TabGroupColor
+  /** Assigned only to automatic groups. Never infer ownership from a title. */
+  slot?: number
+  /** Opaque task identity for follow-ups, never used as a visible label. */
+  groupTask?: string
   /** Original tab index captured when grouping an existing user tab so detach can restore it safely. */
   originIndex?: number
 }
 
 export interface AttachedTabRecord {
   tabId: number
+  pageMark?: string
   attachedAt: number
   restoredAt?: number
   lastCommandAt: number
@@ -68,6 +74,9 @@ export interface AttachedTabRecord {
   activeCommands?: number
   handoffActive?: boolean
   noGroup?: boolean
+  groupTask?: string
+  groupTaskLabel?: string
+  controlGrouping?: Promise<void>
   /** Session that first opened or selected the tab. Null means no session ID, undefined disallows reuse. */
   openSession?: string | null
   detaching?: Promise<void>
@@ -112,6 +121,10 @@ export const bgState = {
   pendingRequestsByTab: new Map<string, { url: string; method: string }>(),
   // Only tabs we placed into groups, never entries inferred from a group title.
   managedTabs: new Map<number, ManagedTabGroup>(),
+  // Tab ownership survives debugger release, including when grouping is off.
+  tabTasks: new Map<number, { scope: string; slot: number; label: string; source?: 'chat' | 'page' }>(),
+  // A manual move overrides future automatic grouping for the life of that tab.
+  manuallyMovedTabs: new Set<number>(),
   codegen: {
     active: false,
     tabId: undefined as number | undefined,
@@ -201,7 +214,14 @@ export async function getExtensionState(): Promise<ExtensionState> {
     extensionId: chrome.runtime.id,
     version: BROWSERPILOT_VERSION,
     config: bgState.config,
-    attachedTabs: tabs.filter((t) => t.attached),
+    attachedTabs: tabs.filter(t => t.attached).map(tab => {
+      const task = bgState.tabTasks.get(tab.tabId)
+      const managed = bgState.managedTabs.get(tab.tabId)
+      return {
+        ...tab, pageMark: bgState.attachedTabs.get(tab.tabId)?.pageMark,
+        ...(task?.scope && { taskKey: 'task-' + task.slot, taskLabel: managed?.title ?? task.label }),
+      }
+    }),
     recentActivity: bgState.recentActivity.slice(-80),
     recentTasks: recentTasks(),
     pageApprovals: pendingApprovals(),
@@ -435,6 +455,7 @@ export function pushControlBanner(
     active: opts.active,
     clearDecision: !opts.active || opts.clearDecision === true,
     attached: Boolean(attachment),
+    pageMark: attachment?.pageMark,
     ...controlPreferences(),
     status: opts.status,
     paused: bgState.config.paused,

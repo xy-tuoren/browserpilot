@@ -334,7 +334,7 @@ export function ensureOverlay(): ShadowRoot {
       stroke-linejoin: round;
       stroke-width: 1.7;
     }
-    .bp-pill > svg {
+    .bp-pill > svg, .bp-page-mark {
       width: 27px;
       height: 27px;
       padding: 5px;
@@ -342,6 +342,13 @@ export function ensureOverlay(): ShadowRoot {
       border: 1px solid var(--bp-edge);
       border-radius: 7px;
       stroke-width: 1.9;
+    }
+    .bp-page-mark {
+      flex: none;
+      display: grid;
+      place-content: center;
+      font: 600 12px/1 var(--bp-mono);
+      color: var(--bp-control);
     }
     .bp-pill-text {
       flex: 1;
@@ -459,6 +466,7 @@ export function ensureOverlay(): ShadowRoot {
     @keyframes bp-spinner { to { transform: rotate(360deg); } }
     @media (max-width: 400px) {
       .bp-pill > svg { display: none; }
+      .bp-page-mark { width: 20px; height: 22px; font-size: 11px; }
       .bp-pill { gap: 5px; }
       .bp-pill-btn { padding-inline: 7px; }
     }
@@ -636,6 +644,10 @@ export function setOverlayVisible(visible: boolean): void {
 export function getPickerHoverBox(): HTMLDivElement | null {
   ensureOverlay()
   return pickerHoverBox
+}
+
+export function setPageMark(mark?: string): void {
+  controlBar?.setPageMark(mark)
 }
 
 export function updateControlBanner(opts: ControlBanner): void {

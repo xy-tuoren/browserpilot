@@ -3,7 +3,7 @@ import {
   isRestrictedUrl,
   isUrlAllowedByDomainRules,
 } from '@browserpilot/protocol'
-import { restoreManagedTabs, ungroupTabIfManaged } from './tab-groups.js'
+import { releaseBorrowedTab, rememberTabTask, restoreManagedTabs } from './tab-groups.js'
 import { sendEvent } from './bridge.js'
 import { interruptTasks, pendingApprovals, recentTasks } from './task-history.js'
 import {
@@ -21,6 +21,8 @@ interface PersistedAttachedTab {
   tabId: number
   attachedAt: number
   noGroup?: boolean
+  groupTask?: string
+  groupTaskLabel?: string
   openSession?: string | null
   lastPinnedVar?: string
 }
@@ -53,22 +55,65 @@ export async function detachDisallowedTabs(): Promise<void> {
   }))
 }
 
-/**
- * Persists lightweight attached-tab metadata to `chrome.storage.session` so MV3
- * Service Worker restarts preserve popup preferences and pinned state without
- * accidentally claiming tabs owned by Chrome DevTools or another extension.
- */
-export async function persistAttachedTabs(): Promise<void> {
+// Reservations belong to the tab, even while detached. Only the visible
+// number lives on an attachment, so a single controlled page stays uncluttered.
+const PAGE_MARKS_KEY = 'browserpilot_page_marks_v1'
+const pageMarks = new Map<number, string>()
+
+export async function forgetPageMark(tabId: number): Promise<void> {
+  if (pageMarks.delete(tabId)) {
+    await chrome.storage?.session?.set({ [PAGE_MARKS_KEY]: [...pageMarks] }).catch(() => {})
+  }
+}
+
+async function restorePageMarks(entries: unknown): Promise<void> {
+  if (!Array.isArray(entries) || !entries.length) return
+  // A tab may close while the worker is asleep. A reserved number never
+  // authorizes an attachment, even if the tab is still open.
+  const open = new Set((await chrome.tabs.query({})).map(tab => tab.id))
+  const used = new Set(pageMarks.values())
+  for (const entry of entries) {
+    if (!Array.isArray(entry)) continue
+    const [tabId, mark] = entry
+    if (!Number.isInteger(tabId) || !open.has(tabId) || pageMarks.has(tabId) || typeof mark !== 'string' ||
+        !/^(?:0[1-9]|[1-9]\d+)$/.test(mark) || used.has(mark)) continue
+    pageMarks.set(tabId, mark)
+    used.add(mark)
+  }
+}
+
+/** A short page number links the floating control to the task list. Never
+ * send group names, prompts, Chrome tab IDs or session keys to the page. */
+export async function syncAttachedTabs(): Promise<void> {
+  const active = [...bgState.attachedTabs.values()]
+  const visible = active.length > 1
+  const used = new Set(pageMarks.values())
+  let next = 1
+  for (const record of active) {
+    let mark = visible ? pageMarks.get(record.tabId) : undefined
+    if (visible && !mark) {
+      do { mark = String(next++).padStart(2, '0') } while (used.has(mark))
+      pageMarks.set(record.tabId, mark)
+      used.add(mark)
+    }
+    if (record.pageMark === mark) continue
+    record.pageMark = mark
+    // Only change the marker. Re-sending a full banner would erase the
+    // in-flight action or step count on a sibling page.
+    void chrome.tabs.sendMessage(record.tabId, { type: 'browserpilot:page-mark', mark }).catch(() => {})
+  }
   if (!chrome.storage?.session) return
   try {
-    const entries: PersistedAttachedTab[] = Array.from(bgState.attachedTabs.values()).map((r) => ({
+    const entries: PersistedAttachedTab[] = active.map((r) => ({
       tabId: r.tabId,
       attachedAt: r.attachedAt,
       noGroup: r.noGroup,
+      groupTask: r.groupTask,
+      groupTaskLabel: r.groupTaskLabel,
       openSession: r.openSession,
       lastPinnedVar: r.lastPinnedVar,
     }))
-    await chrome.storage.session.set({ [STORAGE_ATTACHED_KEY]: entries })
+    await chrome.storage.session.set({ [STORAGE_ATTACHED_KEY]: entries, [PAGE_MARKS_KEY]: [...pageMarks] })
   } catch {
     // Best-effort session storage persistence
   }
@@ -109,8 +154,9 @@ export async function restoreAttachedTabsOnBoot(): Promise<void> {
   try {
     const savedByTabId = new Map<number, PersistedAttachedTab>()
     if (chrome.storage?.session) {
-      const stored = await chrome.storage.session.get(STORAGE_ATTACHED_KEY).catch(() => ({}))
-      const list = (stored as Record<string, unknown>)[STORAGE_ATTACHED_KEY]
+      const stored: Record<string, unknown> = await chrome.storage.session.get([STORAGE_ATTACHED_KEY, PAGE_MARKS_KEY]).catch(() => ({}))
+      await restorePageMarks(stored[PAGE_MARKS_KEY]).catch(() => {})
+      const list = stored[STORAGE_ATTACHED_KEY]
       if (Array.isArray(list)) {
         for (const item of list as PersistedAttachedTab[]) {
           if (typeof item?.tabId === 'number') {
@@ -139,6 +185,8 @@ export async function restoreAttachedTabsOnBoot(): Promise<void> {
         restoredAt: Date.now(),
         lastCommandAt: 0,
         noGroup: saved?.noGroup,
+        groupTask: saved?.groupTask,
+        groupTaskLabel: saved?.groupTaskLabel,
         openSession: saved?.openSession,
         lastPinnedVar: saved?.lastPinnedVar,
         childSessions: new Map(),
@@ -146,8 +194,13 @@ export async function restoreAttachedTabsOnBoot(): Promise<void> {
       })
     }
 
+    // A debugger can be detached while the worker is asleep. Reconcile only
+    // after ownership checks, and leave all AI-created tabs in their groups.
+    for (const [tabId, saved] of [...bgState.managedTabs].reverse()) {
+      if (saved.originIndex !== undefined && !bgState.attachedTabs.has(tabId)) await releaseBorrowedTab(tabId)
+    }
     await detachDisallowedTabs()
-    await persistAttachedTabs()
+    await syncAttachedTabs()
   } catch {
     // Best-effort SW state restoration
   }
@@ -195,7 +248,7 @@ function matchesIdlePage(tab: chrome.tabs.Tab, url: string): boolean {
 
 /** Borrow an idle page, or continue an earlier open from this session.
  * Never navigate a tab, drop its draft or use a partial match (including a different view). */
-export async function reuseIdlePage(rawUrl: string, active: boolean, session: string | null) {
+export async function reuseIdlePage(rawUrl: string, active: boolean, session: string | null, groupTask?: string, groupTaskLabel?: string) {
   if (!/^https?:\/\//i.test(rawUrl)) return
   const url = new URL(rawUrl)
   if (url.username || url.password) return
@@ -209,14 +262,18 @@ export async function reuseIdlePage(rawUrl: string, active: boolean, session: st
   const approvals = pendingApprovals()
   const available = pages.filter(({ id }) => {
     if (bgState.inFlightAttaches.has(id) || bgState.takenOverTabs.has(id) || running.some(task => task.tabId === id)) return false
+    const owner = bgState.tabTasks.get(id)?.scope ?? bgState.managedTabs.get(id)?.groupTask
+    if (owner !== undefined && owner !== (groupTask ?? '')) return false
     const rec = bgState.attachedTabs.get(id)
-    if (rec) return rec.openSession === session && canAutoReleaseTab(id, rec)
+    if (rec) return rec.openSession === session && rec.groupTask === groupTask && canAutoReleaseTab(id, rec)
     return !(bgState.codegen.active && bgState.codegen.tabId === id) && !approvals.some(p => p.tabId === id) &&
       !targets.some(t => t.tabId === id && t.attached)
   })
   if (!available.length) return
   const prior = available.filter(t => bgState.attachedTabs.has(t.id))
-  const candidates = prior.length ? prior : available
+  // Prefer a released page from this task to another unclaimed duplicate.
+  const owned = available.filter(t => bgState.tabTasks.has(t.id) || bgState.managedTabs.has(t.id))
+  const candidates = prior.length ? prior : owned.length ? owned : available
   const match = candidates.find(t => t.active) ?? (candidates.length === 1 ? candidates[0] : undefined)
   if (!match) {
     throw new Error('Multiple idle tabs match this URL. Select a tabId from browser_tabs or request a new copy with reuse:false (--new).')
@@ -224,7 +281,7 @@ export async function reuseIdlePage(rawUrl: string, active: boolean, session: st
   const tabId = match.id
   const previous = bgState.attachedTabs.get(tabId)
   const record = previous ? await resumeAttachedTab(previous)
-    : await ensureAttached(tabId, { openSession: session, reuse: { url: url.href, windowId: match.windowId } })
+    : await ensureAttached(tabId, { openSession: session, groupTask, groupTaskLabel, reuse: { url: url.href, windowId: match.windowId } })
   try {
     if (active && !match.active) await chrome.tabs.update(tabId, { active: true })
     const current = await getSingleTabInfo(tabId)
@@ -241,7 +298,7 @@ export async function reuseIdlePage(rawUrl: string, active: boolean, session: st
 
 export async function ensureAttached(
   tabId: number,
-  options?: { noGroup?: boolean; openSession?: string | null; reuse?: { url: string; windowId: number } },
+  options?: { noGroup?: boolean; groupTask?: string; groupTaskLabel?: string; openSession?: string | null; reuse?: { url: string; windowId: number } },
 ): Promise<AttachedTabRecord> {
   await bgState.workerReady
   if (bgState.config.paused) {
@@ -291,6 +348,8 @@ export async function ensureAttached(
       attachedAt: now,
       lastCommandAt: now,
       noGroup: options?.noGroup,
+      groupTask: options?.groupTask,
+      groupTaskLabel: options?.groupTaskLabel,
       openSession: options?.openSession,
       childSessions: new Map(),
     }
@@ -305,9 +364,12 @@ export async function ensureAttached(
       throw err
     }
 
+    if (rec.groupTask || options?.openSession !== undefined) {
+      rememberTabTask(tabId, rec.groupTask, rec.groupTaskLabel, tab.title)
+    }
     await setChildAutoAttach(tabId, true).catch(() => {})
 
-    await persistAttachedTabs()
+    await syncAttachedTabs()
     if (rec.detaching || bgState.attachedTabs.get(tabId) !== rec) throw new Error(`Tab ${tabId} detached while attaching`)
     scheduleIdleReleaseSweep()
     updateBadge()
@@ -408,11 +470,11 @@ export async function detachTab(tabId: number, options?: { userTakeover?: boolea
   if (options?.userTakeover) bgState.takenOverTabs.add(tabId)
   bgState.attachedTabs.delete(tabId)
   void interruptTasks(tabId)
-  void persistAttachedTabs()
+  void syncAttachedTabs()
   pushControlBanner(tabId, { active: false })
   updateBadge()
   broadcastUiUpdate()
   sendEvent('tab.detached', { tabId, reason: options?.userTakeover ? 'user_takeover' : 'requested' })
   logActivity('tab.detach', 'info', `Detached tab #${tabId}`, tabId)
-  await ungroupTabIfManaged(tabId)
+  await releaseBorrowedTab(tabId)
 }

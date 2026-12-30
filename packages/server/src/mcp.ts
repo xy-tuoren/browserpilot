@@ -6,7 +6,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { DirectCDPTransport, SessionManager } from '@browserpilot/core'
 import { BROWSERPILOT_VERSION, DEFAULT_DAEMON_HOST, type BrowserClientInfo, type BrowserTarget } from '@browserpilot/protocol'
-import { DaemonClient, DaemonRequestError } from './client.js'
+import { DaemonClient, DaemonRequestError, localGroupTask } from './client.js'
 import type { ToolCallOptions } from './tools/types.js'
 import { loadOrCreateDaemonConfig } from './config.js'
 import { DEFAULT_MAX_HTTP_BODY_BYTES, HttpRequestError, readJsonBodyWithLimit } from './http-utils.js'
@@ -308,6 +308,8 @@ async function createMcpToolExecutor(options: StartMcpOptions): Promise<{
   dispose: () => Promise<void>
 }> {
   const target = mcpBrowserTarget(process.env.BROWSERPILOT_MCP_URL)
+  // Keep the same opaque hint on reconnect. Never send an MCP session token to Chrome.
+  const groupTask = localGroupTask() ?? 'mcp:' + crypto.randomUUID()
   const captureId = target && new URL(process.env.BROWSERPILOT_MCP_URL!, 'http://localhost').searchParams.get('capture')
   if (target && options.cdpEndpoint) throw new Error('A browser-bound MCP turn cannot switch to standalone CDP.')
   let directManager: SessionManager | null = null
@@ -393,7 +395,7 @@ async function createMcpToolExecutor(options: StartMcpOptions): Promise<{
         const requestArgs = attempt > 0 && DIFF_BASED_DAEMON_READS.has(name)
           ? { ...args, showDiffSinceLastCall: false }
           : args
-        return await client.callTool(name, requestArgs, captureId || undefined, call)
+        return await client.callTool(name, requestArgs, captureId || undefined, { groupTask, ...call })
       } catch (error) {
         if (call?.signal?.aborted) throw error
         if (daemonClient === client) daemonClient = null
@@ -559,6 +561,7 @@ export function createMountedMcpHttpHandler(options: {
                 body.some((m) => m && typeof m === 'object' && (m as { method?: string }).method === 'initialize')))
 
           if (isInit) {
+            const groupTask = 'mcp:' + crypto.randomUUID()
             let currentSid: string | undefined
             const transport = new StreamableHTTPServerTransport({
               sessionIdGenerator: () => crypto.randomUUID(),
@@ -570,7 +573,7 @@ export function createMountedMcpHttpHandler(options: {
             const server = buildMcpServerInstance(advertisedTools, (name, args, call) => {
               const entry = currentSid ? sessions.get(currentSid) : undefined
               return options.callTool(name, applyMcpTarget(name, args, target), {
-                ...call, defaultTabGroup: entry?.defaultTabGroup ?? headerTabGroup, captureId,
+                ...call, groupTask, defaultTabGroup: entry?.defaultTabGroup ?? headerTabGroup, captureId,
               })
             })
             transport.onclose = () => {

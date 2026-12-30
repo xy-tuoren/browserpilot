@@ -6,6 +6,7 @@ import type { PanelFlows } from '../flows.js'
 import { summaryOutcome } from '../flow-copy.js'
 import { readableAction, taskStatus } from '../task-model.js'
 import { TaskLog } from './AgentTaskView.js'
+import { PageMark } from './ControlledTabs.js'
 
 export function sourceLabel(source: TaskSummary['source'], zh: boolean) {
   if (source === 'chat') return zh ? '对话' : 'Chat'
@@ -54,7 +55,9 @@ export function PageApprovals({ panel }: { panel: PanelFlows }) {
   return <>{panel.approvals.map(prompt => {
     const seconds = Math.ceil((prompt.expiresAt - now) / 1000)
     if (seconds <= 0) return null
-    const title = displayLabel(panel.approvalTitle?.(prompt.tabId)).slice(0, 64)
+    const tab = panel.controlledTab?.(prompt.tabId)
+    const title = displayLabel(tab?.title).slice(0, 64)
+    const task = displayLabel(tab?.taskLabel)
     const manual = prompt.action === 'handoff'
     const time = seconds > 59 ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
       : zh ? seconds + ' 秒' : seconds + 's'
@@ -63,9 +66,10 @@ export function PageApprovals({ panel }: { panel: PanelFlows }) {
         <strong role="status">{requestTitle(prompt.action, zh)}</strong>
         <time>{zh ? '剩余 ' + time : time + ' left'}</time>
       </div>
-      <span>{sourceLabel(prompt.source, zh)}
+      <span><PageMark tab={tab} lang={panel.lang} /> {sourceLabel(prompt.source, zh)}
         {!(manual || prompt.action === 'handoff_choice') && ' · ' + readableAction(prompt.action, panel.lang)}
-        {' · '}<bdi>{title || (zh ? '标签页 ' : 'Tab ') + prompt.tabId}</bdi></span>
+        {task && task !== title && <>{' · '}<bdi>{task}</bdi></>}
+        {' · '}<bdi>{title || (zh ? '目标页面' : 'Target page')}</bdi></span>
       <div>
         <button class="primary" disabled={!!locating} onClick={() => void locate(prompt.id)}>{locating === prompt.id
           ? zh ? '正在切换…' : 'Switching…'
@@ -82,6 +86,7 @@ export function TaskSummaryRow({ item, panel }: { item: TaskSummary; panel: Pane
   const { lang } = panel
   const zh = lang === 'zh'
   const source = sourceLabel(item.source, zh)
+  const tab = item.tabId == null ? undefined : panel.controlledTab?.(item.tabId)
   const action = readableAction(item.action, lang)
   const conversation = item.source === 'chat' ? panel.archivedTitle?.(item) : undefined
   const label = conversation || (item.command ? '/' + item.command : action)
@@ -113,6 +118,7 @@ export function TaskSummaryRow({ item, panel }: { item: TaskSummary; panel: Pane
     : taskStatus(state, lang))
   return <details class={'task-summary is-' + state} data-source={item.source}>
     <summary class="flow-history-row">
+      <PageMark tab={tab} lang={lang} />
       <span class="flow-label">
         <strong>{label}</strong>
         <span><time>{new Date(item.startedAt).toTimeString().slice(0, 5)}</time>
@@ -129,8 +135,8 @@ export function TaskSummaryRow({ item, panel }: { item: TaskSummary; panel: Pane
         <button class="task-chat" disabled={panel.busy || panel.runningAgent} onClick={() => panel.openChat?.({
           runId: item.runId, replyId: item.replyId!, conversationId: item.conversationId!,
         })}>{zh ? '回到对话' : 'Open chat'}</button>}
-      {hint && <div class="task-guidance">
-        <span>{hint}</span>
+      {(hint || (item.tabId != null && item.action !== 'close_tab')) && <div class="task-guidance">
+        {hint && <span>{hint}</span>}
         {item.tabId != null && <button type="button" class="task-locate" disabled={locating === 'pending'} onClick={() => void locate()}>
           {locating === 'pending' ? zh ? '正在定位…' : 'Opening…'
             : locating === 'found' ? zh ? '已定位' : 'Tab opened'

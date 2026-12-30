@@ -4,7 +4,17 @@ All notable changes to **BrowserPilot** (`browserpilot-cdp`) are documented in t
 
 > BrowserPilot follows pre-1.0 Semantic Versioning (`0.x.y`) while core APIs, extension UX, and real-world site compatibility continue to mature toward `1.0.0`.
 
-## [Unreleased]
+## [0.6.2] - 2026-12-30
+
+### Changed
+- Group AI-created tabs and popups by task by default. Follow-ups reuse the original group while its pages remain open, even after release. **New & controlled** temporarily groups existing tabs during interaction. Pinned tabs and manual groups stay in place.
+- Generate short group titles from a fixed vocabulary, falling back to a stable label such as “AI task A”. Automatic titles omit raw prompts and session IDs.
+- List controlled pages by task in the side panel. When several pages are under control, match each page to its row by number. The number stays reserved until the tab closes.
+
+### Fixed
+- Keep independent MCP connections from automatically reusing another task’s tab at the same URL. CLI and MCP can continue a shared session, including processes in the same Codex thread.
+- Keep script state and the last page used by `browser_exec` separate for independent tasks. Disabling tab groups preserves task ownership on existing pages and AI-opened popups.
+- Respect manual moves across reattachment and extension worker restarts. Return borrowed pages when their debugger disconnects while the worker is asleep.
 
 ## [0.6.1] - 2026-12-28
 

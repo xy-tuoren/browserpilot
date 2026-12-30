@@ -24,7 +24,7 @@ export interface ExtensionMessages {
   ghostCursor: string
   ghostCursorTip: string
   groupTabs: string
-  groupTabsTip: string
+  groupModes: Record<'off' | 'new' | 'control', { label: string; hint: string }>
   attachedTabs: string
   detachAll: string
   detach: string
@@ -206,13 +206,17 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     autoAttach: '按需接管网页',
     autoAttachTip: 'AI 需要操作网页时，自动连接允许访问的标签页',
     autoRelease: '任务后自动释放控制',
-    autoReleaseTip: 'AI 完成任务或闲置片刻后自动断开调试控制并收回临时分组，消除顶部调试横条',
+    autoReleaseTip: '任务结束或闲置后断开调试，AI 新开的标签页保留分组。',
     highlights: '高亮操作目标',
     highlightsTip: '高亮 AI 正在操作的网页元素',
     ghostCursor: '显示 AI 光标',
     ghostCursorTip: '在网页上显示 AI 的指针',
-    groupTabs: '新开的 AI 标签页共用分组',
-    groupTabsTip: '同一窗口的新页面默认共用一个 AI 组。复用已有页面时保留原分组。',
+    groupTabs: 'AI 标签页分组',
+    groupModes: {
+      off: { label: '关闭', hint: '不再自动分组，保留已有分组。' },
+      new: { label: '仅新建', hint: '只对 AI 新开的页面分组。并行任务分开，追问复用原组。已有页面不移动。' },
+      control: { label: '新建与接管', hint: '并行任务分开，追问复用原组。新页保留分组，已有页面操作时临时加入，释放后归位。' },
+    },
     attachedTabs: '受控标签页',
     detachAll: '全部断开',
     detach: '断开',
@@ -388,13 +392,17 @@ export const MESSAGES: Record<ExtensionLanguage, ExtensionMessages> = {
     autoAttach: 'Auto-attach',
     autoAttachTip: 'Automatically attach to eligible tabs as needed',
     autoRelease: 'Auto-release after tasks',
-    autoReleaseTip: 'Automatically detach debugging and ungroup temporary AI tabs once a task finishes or goes idle',
+    autoReleaseTip: 'Detach after a task ends or goes idle. Tabs opened by AI keep their group.',
     highlights: 'Highlight targets',
     highlightsTip: 'Highlight the element the AI is interacting with',
     ghostCursor: 'Show AI cursor',
     ghostCursorTip: 'Show the AI pointer on the page',
-    groupTabs: 'Group new AI tabs',
-    groupTabsTip: 'New AI tabs share one group per window. Reused tabs keep their existing groups.',
+    groupTabs: 'AI tab groups',
+    groupModes: {
+      off: { label: 'Off', hint: 'Stop automatic grouping. Keep existing groups.' },
+      new: { label: 'New only', hint: 'Group new AI tabs by concurrent task. Follow-ups reuse the group. Existing tabs stay in place.' },
+      control: { label: 'New & controlled', hint: 'Parallel tasks use separate groups. New tabs keep their group. Existing tabs join during interaction and return on release.' },
+    },
     attachedTabs: 'Active Tabs',
     detachAll: 'Detach All',
     detach: 'Detach',
